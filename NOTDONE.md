@@ -38,6 +38,40 @@ that entry has the detail.
     predicates a remote store holds that this process has not read.
   - A name past ASCII is compared byte by byte, where swipl compares
     characters. This one has not been re-checked since 3.3.0.
+- **An embedding library: `libcocolog` with `cocolog.h`** (the owner's ask,
+  2026-11-29). There is no library a C program can link to call cocolog,
+  and no header. swipl ships libswipl and `SWI-Prolog.h`, where
+  `PL_open_query()` and `PL_next_solution()` hand a C program a goal's
+  answers one at a time. The engine already works that way inside, as
+  `test/state.cicili` drives it:
+  - `coco_machine_init`, `coco_store_init` and `coco_engine_init` make a
+    machine, a store and an engine.
+  - `coco_consult` reads program text into the store.
+  - `coco_read_goal` and `coco_engine_ask` read and ask a goal.
+  - `coco_engine_next` computes the next answer only when called: 1 an
+    answer, 0 no more, -1 an error.
+  - `coco_freeze` and `coco_thaw` save the machine as text and resume it.
+
+  What packaging needs:
+  - A header of opaque handles, and a library built by clang in release
+    mode like every binary here: open, consult, ask, next with the answer
+    as text, freeze, thaw, close. The `coco_*` names stay internal, and the
+    header is the stable surface.
+  - An open that does what `cocolog.cicili`'s setup does: it registers the
+    compiled-in modules and preloads the libraries. The test binaries carry
+    only the core engine, with no `format/2`.
+  - A call that runs at most N inferences and returns. A stop at
+    `max_steps` answers -1 with "inference limit reached", and
+    `coco_limit_go` notes that resuming directly after that stop restarts
+    the clause. No test resumes in place. The tested resume is
+    `coco_freeze` then `coco_thaw`, as `cocolog step` does across
+    processes. The green scheduler resumes in place through its quantum
+    (`greenq`, `gstop`), and the call could use that path.
+
+  Until then a coprocess works. A C program writes a goal to `cocolog -s`
+  over a pipe and asks for each answer in turn. Between asks the search
+  waits in `read_term/3` and uses no CPU. Each answer took about 33 µs on
+  the four-vCPU Linux box (2026-11-29).
 
 ## cocolog's own limits
 
