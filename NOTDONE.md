@@ -135,6 +135,27 @@ that entry has the detail.
     slot back at each change of predicate.
   - Restoring `tback` and the probe's doubling of it are stores with no
     lock. A lost store only delays the next attempt by one doubling.
+- **A worker's answers after its turn's commit** (`cocolog work`; found by
+  a kill test, 2026-11-30). A worker writes a turn's answers out after the
+  turn's commit returns (`cmd_step` in cocolog.cicili). The turn itself is
+  safe: the turn and its claim on the machine are one transaction, so a
+  worker killed mid-turn has its turn rolled back, and the next worker does
+  the turn again. The answers are not safe:
+  - A worker killed after the server applied its commit, but before it
+    printed, loses that turn's answers. The machine has moved past them,
+    so no worker computes them again. In the test, worker A ran a
+    30-answer job (`between(1, 30, X), count(300000)` at
+    `--steps 2000000`). A was killed with `kill -9` at nine different
+    moments, and worker B finished each run. No answer came out twice, but
+    in 2 of the 9 runs two answers came out of neither worker.
+  - Nothing flushes a worker's output after a turn. With stdout going to a
+    file or a pipe, a killed worker also loses every answer still in
+    stdio's buffer. In a tenth run, A's log was empty although A had
+    committed three turns and six answers.
+
+  The fix is to write a turn's answers into the store as rows, in the
+  turn's own transaction, and have the consumer read them from there. A
+  flush after each turn would close the second gap on its own.
 
 ## Kept on purpose
 
