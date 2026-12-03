@@ -733,6 +733,30 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     next.
   - **A region is compared as text, a prefix first**: a split of R gives
     R0, R1 (R10 and R11 in halves) and R2, one digit a region.
+  - **An answer row is the query written QUOTED** (3.80.0, `coco_write_term`
+    with 1 in `cmd_step`), so a reader takes it back as the term it was --
+    library(distribute) does; the worker's printed line stays the REPL's,
+    bare.
+  - **`cocolog copy NEW` is a snapshot** (3.80.0, `cmd_copy`): `--kb`'s
+    clause and declaration rows written again under NEW, in ONE transaction
+    begun afresh and read at SNAPSHOT (MVCCS's `init_time`), through the
+    procedures every backend has. The arm without `zg_isolate` copied a
+    write committed mid-copy beside the rows from before it (STATUS.md).
+  - **library(distribute) places the work** (3.80.0, library/distribute.pl,
+    lesson 58): a query in a copy of its own (`KB@NAME`), a pool of
+    processes against a server or one `swarm W1 - W2 - ...` over an
+    embedded store (a MACHINE of `-` is a pool worker's under `--split`,
+    `swarm_thread`), the answers read back from `cocolog answers`.
+  - **An embedded procedure that can WAIT on a row lock takes no guard of
+    its own** (`ce_write_intent` answers 2 for it, the claims 0): the
+    write guard `ce_dispatch` takes for a procedure's whole body is not
+    the one `check_lock` hands back while it waits, and the lock's holder
+    needs the streams to commit -- every such wait was the engine's whole
+    lock wait timeout, 10 s. 3.79.0's `hungry_take` and `hungry_clear` were
+    guarded, and a `swarm` pool met it three runs in four (gdb: the take in
+    `check_lock`, the holder's save at `Streams::lock`). **A new embedded
+    procedure that updates or deletes a row another session may hold is a
+    2**, or it is a deadlock.
 * **Raise the server detached**, with its libraries on the path:
 
   ```sh
@@ -1454,7 +1478,7 @@ path is anchored to the binary, so an installed cocolog loads its own
 libraries, and the last entry is where `library(sort)`, swipl's own file
 read by no start, is found (3.76.0). `library/*.pl` are clauses only (http, httpd, websocket, json,
 async (green threads over the compiled-in green module),
-xml, html, ca, kbs, cowork, main, astar, hex, template, clay_ray, tensor_expr, llm,
+xml, html, ca, kbs, cowork, distribute, main, astar, hex, template, clay_ray, tensor_expr, llm,
 and `library/flow/`: `flow/chart` and
 `flow/debug`, each with its parts beside it, `dbg*.pl` the debugger's);
 `library/*.so` are modules built from `modules/`. A file whose first line
@@ -5822,7 +5846,7 @@ SPKI's contents; `der_wrap(48, K, S)` puts the header back.
 
 ## Tutorials are documentation that runs
 
-`tutorials/` holds 132 files -- `basics/` 13, `library/` 54, `opencv/` 23,
+`tutorials/` holds 133 files -- `basics/` 13, `library/` 55, `opencv/` 23,
 `tensor/` 42 -- and `test/tutorials.pl` runs them all (300 s a lesson, 600 s
 for opencv). **Every claim is a `must/3`**,
 repeated at the bottom of each file so a lesson can be copied anywhere; a

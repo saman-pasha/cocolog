@@ -6,7 +6,7 @@
 %%
 %% THE COCOLOG REWRITE OF index.py, and the Python is gone.
 %%
-%% Nothing here is written by hand except the thirty-eight capability rows and
+%% Nothing here is written by hand except the thirty-four capability rows and
 %% the eight exemplar rows, and the builder validates every path and every
 %% anchor those name. IN PYTHON THEY WERE LIST-OF-DICT LITERALS; here they are
 %% CLAUSES, which is the shape they should always have had -- `listing(ix_capability/5)'
@@ -570,6 +570,11 @@ ix_capability('the knowledge base',
               [kbs], ['cross-process', 'bulk KB write'], kb).
 ix_capability('an embedded store', [embedded, 'single file', 'no server', 'local store'],
               [], ['bulk KB write'], embed).
+ix_capability('one query by many workers',
+              [distribute, distributed, 'distributed search', 'or-parallel',
+               'work stealing', 'many workers', 'many machines', snapshot,
+               'durable execution', 'share a search'],
+              [distribute], ['tier-2 library'], kb).
 ix_capability('a grammar or parser', [parse, grammar, dcg, tokenize, lexer],
               [], [grammar, 'parser: dispatch'], local).
 ix_capability('templating or rendering a page',

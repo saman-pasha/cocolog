@@ -22,11 +22,25 @@
 %%   `work --split' SHARES ONE QUERY AMONG WORKERS: a worker with nothing to
 %%   do says so, and a busy one splits its machine for it at a turn's end.
 %%
+%% And what 3.80.0 added:
+%%
+%%   `cocolog copy NEW' IS A SNAPSHOT: every clause and declaration of the
+%%   knowledge base, in one transaction read at SNAPSHOT, so a write
+%%   committed while the copy runs is not in it.
+%%
+%%   library(distribute) PLACES THE WORK: dist_findall/4 is findall/3 by a
+%%   pool, every piece of the query reading one snapshot, the first error
+%%   raised; over a server and over an embedded store, where the pool is
+%%   `swarm W -', a thread a worker, and waits on no lock it cannot get
+%%   (through 3.79.0's procedures a take and a turn deadlocked there for
+%%   the engine's ten seconds, three runs in four).
+%%
 %% Every child has a ceiling, and the database half SKIPs without a server,
 %% as the other database cases do.
 %%
 %%     cocolog -s test/distribute.pl        from the checkout root
 :- use_module('test/prelude.pl').
+:- use_module(library(distribute)).
 
 main :-
     ( getenv('ZIGURAT_HOST', Host) -> true ; Host = '127.0.0.1' ),
@@ -51,6 +65,9 @@ main :-
     killed_workers(Base, D),
     pool_split(Base, D),
     embedded(D),
+    copy_snapshot(Base, D),
+    library_server(Host, Port),
+    embedded_pool(D),
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -67,7 +84,11 @@ program(File) :-
               'squares(X-Y) :- between(1, 24, X), spin(200), Y is X * X.',
               'pick(X) :- member(X, [a, b, c, d, e, f, g]), spin(300).',
               'late(X) :- member(X, [1, 2, 3]), ( X == 1 -> spin(300), throw(late) ; true ).',
-              'guarded(Y) :- ( between(1, 400, X), X >= 400 -> Y = X ; Y = none ).'
+              'guarded(Y) :- ( between(1, 400, X), X >= 400 -> Y = X ; Y = none ).',
+              'limit(5).',
+              'small(X) :- limit(L), between(1, 9, X), X =< L, spin(300).',
+              ':- dynamic(queue/1).',
+              'odd(\'A b\', "it\'s", [1, 2|T], T).'
             ]).
 
 drop(Base, G) :-
@@ -307,3 +328,112 @@ embedded(D) :-
     answers_of(E, sq, Texts, Last),
     check('every answer once, in Prolog\'s order', Texts, Want),
     check('the query done', Last, 'sq: 24 answer(s), finished').
+
+%% ---- a copy is one moment of the knowledge base -----------------------------
+
+copy_snapshot(Base, D) :-
+    section('cocolog copy is a snapshot of the knowledge base'),
+    sh_join([Base, ' --kb distribute_copy query "assertz(stale(1))" >/dev/null 2>&1'], Stale),
+    cocolog_run(Stale, _, _, 20000),
+    sh_join([Base, ' copy distribute_copy 2>&1'], Copy), cocolog_run(Copy, C1, R1, 60000),
+    check('copy copies', R1, 0),
+    has('and says what', 'clause(s) of', C1),
+    sh_join([Base, ' --kb distribute_copy query "findall(X, ancestor(tom, X), L), length(L, N), write(n(N)), nl" 2>&1'], Q2),
+    cocolog_run(Q2, O2, _, 20000),
+    has('the copy answers as the original', 'n(6)', O2),
+    sh_join([Base, ' --kb distribute_copy query "catch(stale(_), error(E, _), (write(e(E)), nl))" 2>&1'], Q3),
+    cocolog_run(Q3, O3, _, 20000),
+    has('what the copy held before is gone', 'e(existence_error(procedure,stale/1))', O3),
+    sh_join([Base, ' --kb distribute_copy query "catch((queue(_) -> true ; write(empty), nl), error(E, _), (write(e(E)), nl))" 2>&1'], Q4),
+    cocolog_run(Q4, O4, _, 20000),
+    has('a declaration is copied: a dynamic predicate with no clause fails', 'empty', O4),
+    sh_join([Base, ' copy distribute_test 2>&1'], Self), cocolog_run(Self, S5, R5, 20000),
+    check('a copy into itself is refused', R5, 1),
+    has('and says why', 'other than', S5),
+    %% A WRITE COMMITTED WHILE THE COPY RUNS IS NOT IN IT. 400 predicates of
+    %% 50 clauses, the copy taking them in name order, so p0400 last; the
+    %% writer replaces p0400 at once. Read at READ COMMITTED (the arm, 3.80.0)
+    %% the copy took the writer's p0400 beside the other 399 as they were
+    sh_join([D, '/many.pl'], Many),
+    findall(L, ( between(1, 400, P), between(1, 50, I),
+                 N is 10000 + P, atom_number(NA, N), sub_atom(NA, 1, 4, 0, Pad),
+                 format(atom(L), "p~w(~d, old).", [Pad, I]) ), Ls),
+    fixture(Many, Ls),
+    sh_join([Base, ' --kb distribute_many forget >/dev/null 2>&1'], F6), cocolog_run(F6, _, _, 20000),
+    sh_join([Base, ' --kb distribute_many consult ', Many, ' >/dev/null 2>&1'], C6), cocolog_run(C6, _, _, 60000),
+    cocolog(Bin),
+    sh_join([Bin, ' ', Base, ' --kb distribute_many copy distribute_manyc > ', D, '/copy.out 2>&1'], CopyCmd),
+    spawn(CopyCmd, Pid),
+    sh_join([Base, ' --kb distribute_many query "retractall(p0400(_, _)), assertz(p0400(1, new))" >/dev/null 2>&1'], W6),
+    cocolog_run(W6, _, _, 20000),
+    ( proc_wait(Pid, 60000, _) -> true ; proc_stop(Pid) ),
+    sh_join([Base, ' --kb distribute_manyc query "p0400(I, V), write(v(I, V)), nl" 2>&1'], Q6),
+    cocolog_run(Q6, O6, _, 20000),
+    has('the copy holds p0400 as the copy found it begun', 'v(1,old)', O6),
+    sh_join([Base, ' --kb distribute_many query "p0400(I, V), write(v(I, V)), nl" 2>&1'], Q7),
+    cocolog_run(Q7, O7, _, 20000),
+    has('where the original holds the write', 'v(1,new)', O7),
+    forall(member(K, [distribute_copy, distribute_many, distribute_manyc]),
+           ( sh_join([Base, ' --kb ', K, ' forget >/dev/null 2>&1'], FK), cocolog_run(FK, _, _, 20000) )).
+
+%% ---- library(distribute) over the server ------------------------------------
+
+library_server(Host, Port) :-
+    section('library(distribute): findall/3 by a pool, over the server'),
+    O = [host(Host), port(Port), kb(distribute_test), workers(3), steps(150), timeout(120)],
+    dist_findall(X-Y, squares(X-Y), L1, O),
+    findall(A-B, ( between(1, 24, A), B is A * A ), Want),
+    check('every answer once, in Prolog\'s order', L1, Want),
+    dist_findall(odd(P, S, T, U), odd(P, S, T, U), L2, O),
+    ( L2 = [odd(P2, S2, T2, U2)], T2 == [1, 2|U2] -> Shared = shared ; Shared = L2 ),
+    check('an answer comes back as the term it was', P2-S2-Shared, 'A b'-"it's"-shared),
+    %% THE SNAPSHOT: started at limit(5), the knowledge base changed under it
+    dist_start(lib_q, small(_), O),
+    ( dist_query((retract(limit(_)), assertz(limit(9))), O) -> Changed = yes ; Changed = no ),
+    check('the knowledge base changes under the query', Changed, yes),
+    dist_run(lib_q, O),
+    dist_answers(lib_q, A3, E3, O),
+    check('every piece read the snapshot the query began with', A3,
+          [small(1), small(2), small(3), small(4), small(5)]),
+    check('and the query is finished', E3, finished),
+    dist_drop(lib_q, O),
+    dist_query_kb(lib_q, O, QKB),
+    sh_join([' --host ', Host, ' --tcp ', Port, ' --timeout 10 --kb \'', QKB, '\' query "catch(limit(X), error(E, _), (write(e(E)), nl))" 2>&1'], Q4),
+    cocolog_run(Q4, O4, _, 20000),
+    has('the snapshot went with the query', 'e(existence_error(procedure,limit/1))', O4),
+    dist_findall(X5, small(X5), L5, [snapshot(false)|O]),
+    check('without a snapshot, the knowledge base as it stands', L5, [1, 2, 3, 4, 5, 6, 7, 8, 9]),
+    ( dist_query((retract(limit(_)), assertz(limit(5))), O) -> true ; true ),
+    catch(( dist_findall(X6, late(X6), _, O), R6 = none ),
+          error(query_error(_, M6), _), R6 = M6),
+    ( atom(R6), sub_atom(R6, _, _, _, late) -> E6 = said ; E6 = R6 ),
+    check('the first error ends the query, and is raised', E6, said).
+
+%% ---- the pool over an embedded store -----------------------------------------
+
+embedded_pool(D) :-
+    section('a pool over an embedded store: a thread a worker'),
+    sh_join([D, '/pool'], P),
+    sh_join(['--embed ', P, '/store --kb pool'], E),
+    shl(['mkdir -p ', P, '/logs']),
+    sh_join([D, '/dist.pl'], Program),
+    sh_join([E, ' consult ', Program, ' >/dev/null 2>&1'], Consult), cocolog_run(Consult, _, _, 30000),
+    sh_join([E, ' start sq "squares(P)" >/dev/null 2>&1'], Start), cocolog_run(Start, _, _, 30000),
+    sh_join([E, ' --split --steps 150 --answers 0 --out ', P, '/logs swarm p1 - p2 - p3 - 2>&1'], Swarm),
+    cocolog_run(Swarm, S1, R1, 120000),
+    check('three pool workers, threads of one process, finish', R1, 0),
+    ( sub_atom(S1, _, _, _, 'lock wait') -> Waits = S1 ; Waits = none ),
+    check('and none waits on a lock it cannot get', Waits, none),
+    findall(W, ( member(W, [p1, p2, p3]), sh_join([P, '/logs'], LD), log_has(LD, W, ': took ') ), Took),
+    length(Took, NTook),
+    ( NTook >= 2 -> Shared = shared ; Shared = NTook ),
+    check('the work is shared', Shared, shared),
+    squares_want(Want),
+    answers_of(E, sq, Texts, Last),
+    check('every answer once, in Prolog\'s order', Texts, Want),
+    check('the query done', Last, 'sq: 24 answer(s), finished'),
+    sh_join([P, '/store'], Store),
+    O = [embed(Store), workers(3), steps(150), kb(pool)],
+    dist_findall(X-Y, squares(X-Y), L2, O),
+    findall(A-B, ( between(1, 24, A), B is A * A ), Want2),
+    check('dist_findall/4 over the embedded store', L2, Want2).

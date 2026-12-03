@@ -1400,14 +1400,29 @@
     (if (== 0 (strcmp p "cocolog::machine_drop"))    (return 1))
     (if (== 0 (strcmp p "cocolog::answers_forget"))  (return 1))
     (if (== 0 (strcmp p "cocolog::hungry_set"))      (return 1))
-    (if (== 0 (strcmp p "cocolog::hungry_clear"))    (return 1))
-    (if (== 0 (strcmp p "cocolog::hungry_take"))     (return 1))
     ;; NOT the claims: a claim's check_lock WAITS for row locks and must
     ;; release the streams while it does -- under this wrapper its nested
     ;; guard cannot, and the row's holder needs the streams to commit:
     ;; measured as a full-swarm deadlock. A claim missing a just-committed
     ;; machine only polls again, and its own update is protected by the
     ;; row locks its SERIALIZABLE cursor stamps.
+    ;;
+    ;; NOR THE HUNGRY WORKERS' TWO DELETES, FOR THE SAME REASON (3.80.0):
+    ;; 2, a write with no guard of its own. A busy worker's `hungry_take'
+    ;; deletes the row a hungry worker's turn deleted already
+    ;; (`hungry_clear', as the turn begins) and holds to its commit, and
+    ;; under this wrapper the take waited with the streams in hand while
+    ;; the holder needed them to save and commit: the engine's whole lock
+    ;; wait timeout, 10 s, the take's turn lost. A pool of three threads
+    ;; over an embedded store met it in three runs of four (3.79.0's
+    ;; procedures, first run as threads by `swarm W -'; gdb had the take in
+    ;; check_lock under `ce_dispatch''s guard and the holder's save waiting
+    ;; at its Streams::lock). What the guard kept atomic is not wanted
+    ;; here: a row the take's walk found that another delete took since is
+    ;; deleted by nobody twice -- `hungry_delete' looks it up by id first
+    ;; -- and a row set since is the next take's, as on the server.
+    (if (== 0 (strcmp p "cocolog::hungry_clear"))    (return 2))
+    (if (== 0 (strcmp p "cocolog::hungry_take"))     (return 2))
     (return 0))
 
   (decl) (func ce_run ((const char * p) (CeSess * s)) (out int))
@@ -1416,12 +1431,19 @@
   ;; the first cut asked ce_write_intent again after the call, 16 more
   ;; instructions an assert
   (func ce_dispatch ((CeSess * s)) (out int)
-    (let ((const char * p . #'(-> s proc)))
-      (if (== 1 (ce_write_intent p))
+    (let ((const char * p . #'(-> s proc))
+          (int w . #'(ce_write_intent p)))
+      (if (== 1 w)
           (letin* ((streams (Streams (aof ce_mem))))
             (let ((int ok . #'(ce_run p s)))
               (if ok (set ce_wrote 1))
               (return ok))))
+      ;; a write that may wait, its delete's own guard handed back while it
+      ;; does, noted as a guarded one is
+      (if (== 2 w)
+          (let ((int ok . #'(ce_run p s)))
+            (if ok (set ce_wrote 1))
+            (return ok)))
       (return (ce_run p s))))
 
   (func ce_run ((const char * p) (CeSess * s)) (out int)

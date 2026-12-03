@@ -81,6 +81,7 @@ nothing, which is why none is written anywhere in this repository.
 | 55-regex | `library/regex.so` | PCRE2, the full Perl-compatible engine: lookbehind, named groups and their values, captures with `null` for an unset group, every match, `$1` `${name}` `&` `\1` replacement, split, escape, UTF-8 and UCP, `caseless` and `dotall`, and PCRE2's own compile error in a `catch/3` | `sh modules/regex/build.sh` (needs libpcre2; `pkg-config libpcre2-8`) |
 | 56-print_message | `library/print_message.pl` | swipl's `print_message/2`: a message term's text read back with `message_to_string/2` (a format, an ISO error in swipl's words, `Unknown message`), a term of your own given words by `prolog:message//1`, each kind's prefix printed, `message_hook/3` taking a message (the silent kind too), `~N` and the fresh line the console's two streams share, `source_location/2` in a directive, the flag `verbose`, and `sumlist/2` | nothing to load (`library(print_message)` is tier 1 since 2.16.0, preloaded) |
 | 57-sort | `lib/swipl/sort.pl` | swipl's `predsort/3`: sort/2 by a comparator of your own, `=` dropping an element, a comparator's second answer as a second sort and `once/1` against it, the errors (a list that is no list named as a type, a comparator nothing defines), and `locale_sort/2` over `collation_key/2` in the C locale's order | nothing to load: the first call of `predsort/3` reads the library, as swipl's autoloader does (3.76.0) |
+| 58-distribute | `library/distribute.pl` | one query's search by a pool of workers: `dist_findall/4`, findall/3 by three threads over an embedded store, every answer once in Prolog's order; a query that reads the knowledge base as it stood when it started (`cocolog copy`, a snapshot in one transaction) while another process changes it, and the same goal with `snapshot(false)`; the first error raised as `query_error(Name, Message)`, where a sequential findall/3 raises the ball | `process`; a binary with the embedded store (the default `make`) |
 
 22 is the introduction to torch; `../tensor/` is the collection. 37 is the
 odd one out and says so in its header: cocolint is a TOOL under
@@ -93,7 +94,7 @@ path instead.
 **A new library gets a file here in the same commit.** The numbering is
 one per library and a gap is visible, which is the point: a library with
 no tutorial is a library nobody has demonstrated end to end. Each of the
-fifty-seven above found something while being written — a predicate that
+fifty-eight above found something while being written — a predicate that
 did not exist, an arity that was wrong, a return value documented as
 `-1/0/1` and actually `<`/`=`/`>`. 37 found an arithmetic slip in its own
 claim: it asserted that `halt' begins at offset 3 of `"x halt y"' and the

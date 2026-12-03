@@ -26303,3 +26303,105 @@ a pending cut, catch or cleanup can reach; speculative work past an error;
 other choice points given away whole; AND-parallelism; a hungry row left by
 a killed worker; a piece whose worker was killed waiting for its note to
 go stale.
+
+## library(distribute): a query placed on a pool, in a snapshot of its own (3.80.0)
+
+Asked: an outside reviewer's feedback on 3.79.0 -- cocolog distributes
+execution, not state replication; it is closer to durable execution than
+to a replicated state machine; every query should get one snapshot of the
+knowledge base that all its branches inherit; answers should be ordered by
+search-path identifiers; placement and load balancing belong in a layer
+of their own, the engine independent of it -- and "write distribution
+library". The six questions were answered again in that framing (a note
+to the owner, not in the tree).
+
+`cocolog copy NEW` IS A SNAPSHOT (`cmd_copy`). Every clause row and every
+declaration of `--kb`, written again under NEW, NEW's own forgotten first,
+in ONE transaction begun afresh (`zg_rollback`) and read at SNAPSHOT
+(`zg_isolate`): ZiguratIP's SNAPSHOT reads each row as it stood when the
+transaction began (MVCCS's `init_time`; its own test commits beside a
+SNAPSHOT reader, and the reader still sees the store as it was). Through
+the procedures every backend has already -- `predicates_of`, `props_of`,
+`clauses_of` a predicate at a time, `assert_clause` sent in a window of
+128 as the backend's sync sends them (one through an embedded store),
+`declare_dynamic`, `forget_all` -- so it is the server's and the embedded
+store's alike, and a row is copied as it is, its ordinal and its text, a
+consulted clause's `'$from'` with it. Machines, answers and tensors are not
+copied; a copy into itself is refused. 20 000 clauses of one predicate in
+0.63 s over the server, of 400 predicates in 0.49 to 0.87 s, each the
+copying process's whole run.
+
+THE SNAPSHOT, ARMED. 400 predicates of 50 clauses, `p0001` to `p0400`, the
+copy taking them in name order and so `p0400` last; a writer that replaces
+`p0400` committed 0.17 to 0.18 s into the copy, which ended 0.49 to 0.87 s
+in. Five runs of the binary: the copy holds `p0400(1, old)`, the original
+`p0400(1, new)`. The same binary with the `zg_isolate` taken out, in
+alternation with it: two runs of two copied `p0400(1, new)` beside the 399
+as they were -- a copy torn across the write.
+
+library(distribute) PLACES THE WORK (library/distribute.pl, lesson 58).
+Every verb is one `cocolog` command, as library(kbs)'s are, and another
+scheduler could drive the same commands. `dist_start/3` starts a query in a
+copy of the knowledge base, `KB@NAME`, so every piece a split makes is a
+machine of the copy and reads one snapshot (`snapshot(false)` runs in KB
+itself); `dist_run/2` raises the pool -- a process a worker against a
+server, each `work` under `--split`, or ONE `swarm W1 - W2 - ...` process
+over an embedded store, a thread a worker -- and waits for it, stopping
+its workers at the ceiling; `dist_answers/4` reads `cocolog answers` back as
+terms in Prolog's order, with how the query stands (finished, running,
+the error that ended it); `dist_drop/2` drops the query, its pieces, its
+answers and its copy; `dist_findall/4` is the round, findall/3 by a pool,
+raising `query_error(Name, Message)` where the first error ended the
+query. A goal reaches the shell in single quotes, each quote in it closed,
+escaped and opened again.
+
+`swarm WORKER -` (`swarm_thread`): a MACHINE of `-` is whichever is free,
+as `work WORKER` with none named, and under `--split` a pool worker's
+(`cmd_pool`). An embedded store is one process's at a time, so a pool over
+one is threads.
+
+AN ANSWER ROW IS WRITTEN QUOTED (`cmd_step`, `coco_write_term` with 1), so
+a reader takes it back as the term it was: written bare, `'A b'` was `A b`.
+The worker's own line stays the REPL's, bare.
+
+A DEADLOCK OF 3.79.0'S, FOUND BY THE FIRST POOL OF THREADS. Three `swarm`
+pool workers over an embedded store stalled for the engine's whole lock
+wait timeout, 10 s, in three runs of four, and a turn was lost each time
+(`hungry_take: the store refused it: lock wait timeout`). gdb in a stall:
+one thread in `hungry_take`'s delete, sleeping in `check_lock` on a row a
+hungry worker's turn had deleted (`hungry_clear`, as that turn began);
+that turn's thread at its save, waiting for the streams' write lock in
+`ce_dispatch`; the third at a read, waiting for the same lock. The
+embedded store runs a write procedure under ONE exclusive streams guard
+for its whole body (`ce_write_intent`, so a find and its write are
+atomic), and `check_lock` hands back only the guard of the delete it is
+in, never that one -- the comment above the claims had named the hazard,
+and 3.79.0 put the two hungry deletes under the guard all the same. They
+take none now (`ce_write_intent` answers 2: the write noted as a guarded
+one is, `ce_wrote`), and nothing they found needs the guard -- a row
+another delete took since is looked up by id first and deleted by nobody
+twice, a row set since is the next take's. Six runs after: none stalled,
+0.30 to 0.42 s each, the turns shared 11/10/13 to 13/9/9. The server never
+met it -- its procedures hold no such guard -- in four runs of three
+worker processes, 0.37 to 0.55 s.
+
+PROVED, each alone: test/distribute.pl GREEN, 58 checks in 9 s -- 3.79.0's
+35, and a copy that answers as its original, drops what the copy held
+before, carries a declaration and refuses a copy into itself, the write
+committed mid-copy above; dist_findall/4 over the server (24 answers once
+each in Prolog's order; an answer read back as the term it was, `'A b'`, a
+string's codes and a shared variable); a query started at `limit(5)`
+answering by it while another process made it `limit(9)`, its snapshot
+gone with it; the same goal with `snapshot(false)` answering by
+`limit(9)`; the first error raised; and three `swarm W -` threads over an
+embedded store finishing with no lock wait, the work shared, and
+dist_findall/4 there. Lesson 58 alone, 1.3 s. The lint case GREEN, cocolint's
+index given a capability row that routes to the library (tools/cocolint/
+index.pl: an unrouted library is the case's red); argv and groups-embed
+GREEN; the dialect card's cites all anchored. `make test` not run: the
+owner's to ask for.
+
+NOT DONE (NOTDONE.md): a snapshot pinned with no copy needs a transaction
+ZiguratIP can begin at a past version; a query's own writes reach its
+other pieces in commit order, never Prolog's, and are never written back
+to the knowledge base the copy was taken from.

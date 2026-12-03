@@ -155,8 +155,8 @@ is a module of cocolog's own that holds a name swipl has built in: a first
 `open/3` loads `library(stream)`, a first `thread_create/2` `library(thread)`.
 Tier 2 is loaded on demand from `$COCOLOG_LIBRARY`:
 `http`, `httpd`, `websocket`, `json`, `xml`, `html`, `ca`, `kbs`, `cowork`,
-`main`, `astar`, `hex`, `template`, `clay_ray`, `tensor_expr`, `llm`, plus the
-family below -- `library/flow/`.
+`distribute`, `main`, `astar`, `hex`, `template`, `clay_ray`, `tensor_expr`,
+`llm`, plus the family below -- `library/flow/`.
 
 **The modules** (twenty-one; `sh modules/NAME/build.sh`, not part of `make`):
 
@@ -172,7 +172,7 @@ wrappers every build uses); `bench/langs.sh` and `bench/concurrency.sh` (the
 benchmarks against CPython, Go, Rust, asyncio and the reference Prolog),
 and `bench/tokens.pl` (what a model spends writing the same programs in
 cocolog and in Python);
-`tutorials/` (132 lessons that run); `test/` (the suite).
+`tutorials/` (133 lessons that run); `test/` (the suite).
 
 ## Solutions to real problems
 
@@ -191,6 +191,12 @@ Each turn writes its answers into the store in its own transaction, so
 whichever worker found them, and a worker killed at any moment loses none.
 Three workers ran twelve costly answers 2.0 to 2.4 times as fast as three
 taking turns ([MORE.md](MORE.md#one-query-several-workers-at-once)).
+`library(distribute)` places the work: `dist_findall/4` is findall/3 by a
+pool -- processes against a server, or threads over an embedded store --
+every piece of the query reading one snapshot of the knowledge base
+(`cocolog copy`, one transaction at SNAPSHOT isolation). Cocolog distributes
+execution, not state: what persists is the proof itself, and the store's one
+commit a turn makes each answer exactly once, though a turn may run twice.
 
 **Knowledge that must be durable and fast.** A clause is a row; a keyed lookup
 is an index probe. On the language benchmark's store lane, a thousand keyed

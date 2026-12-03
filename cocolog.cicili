@@ -450,6 +450,7 @@
         (if (== 0 (strcmp a "drop"))    (return 1))
         (if (== 0 (strcmp a "split"))   (return 1))
         (if (== 0 (strcmp a "answers")) (return 1))
+        (if (== 0 (strcmp a "copy"))    (return 1))
         (return 0))
 
   ;;; THE VERSION, AND THE ONE PLACE IT IS WRITTEN.
@@ -463,7 +464,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "3.79.0"))
+  (func coco_version_text () (out const char *) (return "3.80.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -485,6 +486,8 @@
         (fprintf stderr "  cocolog [options] finish NAME\n")
         (fprintf stderr "  cocolog [options] work WORKER [MACHINE]\n")
         (fprintf stderr "  cocolog [options] swarm WORKER MACHINE [WORKER MACHINE...]\n")
+        (fprintf stderr "                                each worker a thread; a MACHINE of\n")
+        (fprintf stderr "                                `-' takes any, a pool's under --split\n")
         (fprintf stderr "  cocolog [options] forget [NAME ARITY]\n")
         (fprintf stderr "  cocolog [options] vacuum\n")
         (fprintf stderr "  cocolog [options] list\n")
@@ -496,7 +499,11 @@
         (fprintf stderr "                                share its answers, in Prolog's order\n")
         (fprintf stderr "  cocolog [options] answers NAME [forget]\n")
         (fprintf stderr "                                a query's answers from the store,\n")
-        (fprintf stderr "                                every piece's, in Prolog's order\n\n")
+        (fprintf stderr "                                every piece's, in Prolog's order\n")
+        (fprintf stderr "  cocolog [options] copy NEW    --kb's clauses and declarations into\n")
+        (fprintf stderr "                                NEW, its own replaced, in one\n")
+        (fprintf stderr "                                transaction read at SNAPSHOT: the\n")
+        (fprintf stderr "                                knowledge base at one moment\n\n")
         (fprintf stderr "  --kb NAME     knowledge base            (default main)\n")
         (fprintf stderr "  --host HOST   (default 127.0.0.1)\n")
         (fprintf stderr "  --tcp [PORT]  the binary protocol, in the clear (default 2160)\n")
@@ -2361,10 +2368,14 @@
               (if (!= rc 1) break)
               (set n (+ n 1))
               (show_answer (aof e) n (aof out))
-              ;; and noted for the store, at its place in Prolog's order
+              ;; and noted for the store, at its place in Prolog's order --
+              ;; QUOTED (3.80.0), so a reader takes the row back as the term
+              ;; it was (library(distribute)'s answers: `'A b'' printed bare
+              ;; is no term), where the worker's own line above is the
+              ;; REPL's, bare
               (let ((coco_strbuf b))
                 (coco_sb_init (aof b))
-                (coco_write_term ($ e m) (aof b) ($ e query) 0 0)
+                (coco_write_term ($ e m) (aof b) ($ e query) 1 0)
                 (if (not (turn_answer_note (aof ans) (aof e) 0 ($ b s))) (set unnoted 1))
                 (coco_sb_free (aof b)))
               (if (and (!= ($ opts answers) 0) (>= n ($ opts answers)))
@@ -3008,7 +3019,12 @@
                 ;; line buffered, so a frozen or killed swarm still shows in
                 ;; its logs how far every worker actually got
                 (if (!= wlog nil) (setvbuf wlog nil _IOLBF 0))))
-          (set (-> j rc) (cmd_work (-> j worker) (-> j machine)))
+          ;; A MACHINE OF `-' (3.80.0) is whichever is free, as `work WORKER'
+          ;; with none named; under --split, a pool worker's (`cmd_pool'): an
+          ;; embedded store is one process's, so a pool over it is threads
+          (if (== 0 (strcmp (-> j machine) "-"))
+              (set (-> j rc) (? ($ opts split) (cmd_pool (-> j worker)) (cmd_work (-> j worker) nil)))
+            (set (-> j rc) (cmd_work (-> j worker) (-> j machine))))
           (if (!= wlog nil) (block (fclose wlog) (set wlog nil)))
           (zg_close db)
           (set db nil)
@@ -3347,6 +3363,223 @@
           (if (not (zg_commit db))
               (block (fprintf stderr "cocolog: commit failed: %s\n" (zg_error db)) (return 1)))
           (if forget (printf "%s: %lld row(s) forgotten\n" name (cast llong gone)))
+          (return 0)))
+
+  ;;; ---- copy: a knowledge base's snapshot (3.80.0) ------------------------
+  ;;;
+  ;;; EVERY ROW OF --kb WRITTEN AGAIN UNDER NEW, IN ONE TRANSACTION THAT READS
+  ;;; AT SNAPSHOT. ZiguratIP's SNAPSHOT reads each row as it stood when the
+  ;;; transaction began (MVCCS's `init_time'; the engine's own test commits
+  ;;; beside a SNAPSHOT reader, and the reader still sees the store as it
+  ;;; was), and the copy begins its transaction afresh, so what NEW holds is
+  ;;; --kb at one moment, whatever another writer commits while the copy
+  ;;; runs. NEW's own rows are forgotten in the same transaction, and nothing
+  ;;; of the copy stands until its commit does.
+  ;;;
+  ;;; WHAT IT IS FOR: the snapshot every piece of a query inherits
+  ;;; (library(distribute)'s snapshot(true)). A query started in NEW, and
+  ;;; every piece a split makes of it, is a machine of NEW, and reads NEW
+  ;;; turn after turn; one started in a knowledge base everybody writes
+  ;;; reads it as each turn finds it. A pin of the versions a query began
+  ;;; at, with no copy, would need a transaction begun at a past version,
+  ;;; which ZiguratIP does not offer (NOTDONE.md).
+  ;;;
+  ;;; A row is copied as it is -- its ordinal and its text, a consulted
+  ;;; clause's `'$from'' with it -- through the procedures every backend has
+  ;;; already (`predicates_of', `clauses_of', `props_of', `assert_clause',
+  ;;; `declare_dynamic', `forget_all'), a predicate at a time, its rows sent
+  ;;; in a window as the backend's sync sends them. Machines, answers and
+  ;;; tensors are not copied. 0 copied; 1 refused or failed, said, and
+  ;;; nothing written.
+  (struct copy_pred
+    (member char name [256])
+    (member i32  arity)
+    (member i32  dyn))
+
+  (struct copy_row
+    (member i64    ord)
+    (member char * body))
+
+  (func copy_pred_cmp ((const void * x) (const void * y)) (out int)
+        (let ((const copy_pred * a . #'(cast (const copy_pred *) x))
+              (const copy_pred * b . #'(cast (const copy_pred *) y))
+              (int c . #'(strcmp (-> a name) (-> b name))))
+          (if (!= c 0) (return c))
+          (if (!= (-> a arity) (-> b arity)) (return (? (< (-> a arity) (-> b arity)) -1 1)))
+          (return 0)))
+
+  ;;; A row of PROC over KB -- `predicates_of' (name, arity, ordinal: a row a
+  ;;; clause) or `props_of' (name, arity, dynamic) -- into *V, the same
+  ;;; predicate twice in a row once. 0 when the call broke; a growth refused
+  ;;; reads the rest of the answer past, so the connection stays whole, and
+  ;;; sets *OOM.
+  (func copy_preds ((const char * proc) (const char * kb) (copy_pred ** v)
+                    (size_t * n) (size_t * cap) (int * oom)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (int ok . 1))
+          (if (not (and (zg_call db proc) (zg_write_string db kb))) (return 0))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((char nm [256]) (i32 ar . 0) (i32 third . 0) (i64 ord . 0))
+                 (if (not (and (zg_read_string db nm (sizeof nm) nil)
+                               (zg_read_int db (aof ar) nil)))
+                     (block (set ok 0) break))
+                 (if (== 0 (strcmp proc "cocolog::predicates_of"))
+                     (block (if (not (zg_read_long db (aof ord) nil)) (block (set ok 0) break)))
+                   (if (not (zg_read_int db (aof third) nil)) (block (set ok 0) break)))
+                 (if (and (not (cof oom))
+                          (not (and (> (cof n) 0)
+                                    (== ($ (nth (- (cof n) 1) (cof v)) arity) ar)
+                                    (== 0 (strcmp ($ (nth (- (cof n) 1) (cof v)) name) nm)))))
+                     (block
+                      (if (== (cof n) (cof cap))
+                          (let ((size_t c2 . #'(? (== (cof cap) 0) 64 (* 2 (cof cap))))
+                                (copy_pred * grown . #'(cast (copy_pred *)
+                                                            (realloc (cast (void *) (cof v))
+                                                                     (* c2 (sizeof copy_pred))))))
+                            (if (== grown nil)
+                                (set (cof oom) 1)
+                              (block (set (cof v) grown) (set (cof cap) c2)))))
+                      (if (not (cof oom))
+                          (let ((copy_pred * p . #'(aof (nth (cof n) (cof v)))))
+                            (snprintf (-> p name) (sizeof (-> p name)) "%s" nm)
+                            (set (-> p arity) ar)
+                            (set (-> p dyn) third)
+                            (set (cof n) (+ (cof n) 1))))))))
+              ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
+              (#t (block))))
+          (return ok)))
+
+  ;;; One predicate's rows of KB, (ordinal, text), into *V; 0 when the call
+  ;;; broke. A growth refused reads the rest past and sets *OOM.
+  (func copy_rows ((const char * kb) (const copy_pred * p) (copy_row ** v)
+                   (size_t * n) (size_t * cap) (int * oom)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (int ok . 1))
+          (set (cof n) 0)
+          (if (not (and (zg_call db "cocolog::clauses_of")
+                        (and (zg_write_string db kb)
+                             (and (zg_write_string db (-> p name)) (zg_write_int db (-> p arity))))))
+              (return 0))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((i64 ord . 0) (char * body . nil))
+                 (if (not (and (zg_read_long db (aof ord) nil)
+                               (zg_read_text_alloc db (aof body) nil nil)))
+                     (block (free body) (set ok 0) break))
+                 (if (and (not (cof oom)) (== (cof n) (cof cap)))
+                     (let ((size_t c2 . #'(? (== (cof cap) 0) 64 (* 2 (cof cap))))
+                           (copy_row * grown . #'(cast (copy_row *)
+                                                      (realloc (cast (void *) (cof v))
+                                                               (* c2 (sizeof copy_row))))))
+                       (if (== grown nil)
+                           (set (cof oom) 1)
+                         (block (set (cof v) grown) (set (cof cap) c2)))))
+                 (if (or (cof oom) (== body nil))
+                     (block (free body) (if (== body nil) (set (cof oom) 1)))
+                   (block (set ($ (nth (cof n) (cof v)) ord) ord)
+                          (set ($ (nth (cof n) (cof v)) body) body)
+                          (set (cof n) (+ (cof n) 1))))))
+              ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
+              (#t (block))))
+          (return ok)))
+
+  ;;; ROWS written under TO, a window of calls standing on the wire -- one
+  ;;; through an embedded store, whose calls cannot stand -- as the
+  ;;; backend's sync writes a predicate; 0 when a call broke.
+  (func copy_write ((const char * to) (const copy_pred * p) (copy_row * rows) (size_t n)) (out int)
+        (let ((size_t head . 0) (size_t tail . 0) (i64 id . 0)
+              (size_t window . #'(? (zg_embedded db) 1 128)))
+          (while (< tail n)
+            (if (and (< head n) (< (- head tail) window))
+                (block
+                 (if (not (zg_call_send db "cocolog::assert_clause")) (return 0))
+                 (if (not (and (zg_write_string db to)
+                               (and (zg_write_string db (-> p name))
+                                    (and (zg_write_int db (-> p arity))
+                                         (and (zg_write_long db ($ (nth head rows) ord))
+                                              (zg_write_text db ($ (nth head rows) body)))))))
+                     (return 0))
+                 (set head (+ head 1)))
+              (block
+               (if (not (zg_call_wait db "cocolog::assert_clause")) (return 0))
+               (if (not (db_long_result (aof id))) (return 0))
+               (set tail (+ tail 1)))))
+          (return 1)))
+
+  (func cmd_copy ((const char * to)) (out int)
+        (let ((copy_pred * preds . nil) (size_t np . 0) (size_t pcap . 0)
+              (copy_pred * props . nil) (size_t nd . 0) (size_t dcap . 0)
+              (copy_row * rows . nil) (size_t nr . 0) (size_t rcap . 0)
+              (size_t clauses . 0) (size_t decls . 0) (size_t u . 0)
+              (int oom . 0) (int ok . 1) (i64 gone . 0) (i64 one . 0)
+              (const char * why . "the store would not answer"))
+          (if ($ opts local)
+              (block (fprintf stderr "cocolog: copy needs a database\n") (return 1)))
+          (if (!= ($ opts http) nil)
+              (block (fprintf stderr "cocolog: copy cannot go over Zeytun; use the binary protocol or --embed\n")
+                     (return 1)))
+          (if (or (== (nth 0 to) (cast char 0)) (== 0 (strcmp to ($ opts kb))))
+              (block (fprintf stderr "cocolog: copy needs a knowledge base other than '%s' to copy into\n"
+                              ($ opts kb))
+                     (return 1)))
+          ;; THE SNAPSHOT BEGINS HERE: a transaction begun afresh, at SNAPSHOT
+          (if (not (and (zg_rollback db) (zg_isolate db ZG_SNAPSHOT))) (set ok 0))
+          (if ok
+              (set ok (and (zg_call db "cocolog::forget_all")
+                           (and (zg_write_string db to) (db_long_result (aof gone))))))
+          (if ok (set ok (copy_preds "cocolog::predicates_of" ($ opts kb)
+                                     (aof preds) (aof np) (aof pcap) (aof oom))))
+          (if ok (set ok (copy_preds "cocolog::props_of" ($ opts kb)
+                                     (aof props) (aof nd) (aof dcap) (aof oom))))
+          ;; `predicates_of' answers a row a clause, in no order: each
+          ;; predicate once
+          (if (and ok (not oom) (> np 1))
+              (block
+               (qsort (cast (void *) preds) np (sizeof copy_pred) copy_pred_cmp)
+               (set u 1)
+               (for ((size_t i . 1)) (< i np) ((++ i))
+                 (if (!= 0 (copy_pred_cmp (cast (const void *) (aof (nth i preds)))
+                                          (cast (const void *) (aof (nth (- u 1) preds)))))
+                     (block (if (!= i u) (set (nth u preds) (nth i preds)))
+                            (set u (+ u 1)))))
+               (set np u)))
+          (for ((size_t i . 0)) (and ok (not oom) (< i np)) ((++ i))
+            (set ok (copy_rows ($ opts kb) (aof (nth i preds)) (aof rows) (aof nr) (aof rcap) (aof oom)))
+            (if (and ok (not oom))
+                (block (set ok (copy_write to (aof (nth i preds)) rows nr))
+                       (set clauses (+ clauses nr))))
+            (for ((size_t k . 0)) (< k nr) ((++ k)) (free ($ (nth k rows) body)))
+            (set nr 0))
+          (for ((size_t i . 0)) (and ok (not oom) (< i nd)) ((++ i))
+            (if (!= ($ (nth i props) dyn) 0)
+                (block
+                 (set ok (and (zg_call db "cocolog::declare_dynamic")
+                              (and (zg_write_string db to)
+                                   (and (zg_write_string db ($ (nth i props) name))
+                                        (and (zg_write_int db ($ (nth i props) arity))
+                                             (db_long_result (aof one)))))))
+                 (set decls (+ decls 1)))))
+          (free (cast (void *) preds))
+          (free (cast (void *) props))
+          (free (cast (void *) rows))
+          (if oom (block (set ok 0) (set why "out of memory")))
+          (if (and ok (not (zg_commit db)))
+              (block (fprintf stderr "cocolog: commit failed: %s\n" (zg_error db)) (return 1)))
+          (if (not ok)
+              (let ((const char * e . #'(zg_error db)))
+                (if (and (not oom) (!= e nil) (!= (nth 0 e) (cast char 0))) (set why e))
+                (fprintf stderr "cocolog: copy: %s; nothing was copied\n" why)
+                (if (zg_is_open db) (zg_rollback db))
+                (return 1)))
+          (printf "copied '%s' into '%s': %llu clause(s) of %llu predicate(s), %llu declaration(s)\n"
+                  ($ opts kb) to (cast ullong clauses) (cast ullong np) (cast ullong decls))
           (return 0)))
 
   ;;; ---- the command line ---------------------------------------------------
@@ -3803,6 +4036,10 @@
                  (if (and (< (+ i 2) argc) (!= 0 (strcmp (nth (+ i 2) argv) "forget")))
                      (block (fprintf stderr "cocolog: answers NAME [forget]\n") (set rc 1))
                    (set rc (cmd_answers (nth (+ i 1) argv) (< (+ i 2) argc))))))
+              ((== 0 (strcmp cmd "copy"))
+               (if (>= (+ i 1) argc)
+                   (block (fprintf stderr "cocolog: copy needs the knowledge base to copy into\n") (set rc 1))
+                 (set rc (cmd_copy (nth (+ i 1) argv)))))
               (#t (block (fprintf stderr "cocolog: unknown command %s\n" cmd)
                          (usage) (set rc 1))))))
 

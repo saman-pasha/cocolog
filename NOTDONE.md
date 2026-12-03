@@ -138,19 +138,27 @@ that entry has the detail.
 - **What a query's pieces cannot do apart** (3.79.0: `cocolog split`,
   `work --split`, STATUS.md's entry). A split shares one query's search
   between machines, and these are the parts of the problem left open:
-  - **One snapshot for all the pieces.** Each turn is one transaction and
-    reads the knowledge base as committed when the turn begins. The pieces
-    of a query take their turns at different times, so a write committed
-    between two turns is seen by one piece and not by another. Inside one
-    process, Prolog's logical update view gives a call the clauses as they
-    stood when the call began. Pinning a query to the snapshot it started
-    at needs ZiguratIP: a transaction takes its snapshot stamp when the
-    one before it ends (`transaction_reset`'s `init_time` in
+  - **One snapshot for all the pieces, without a copy.** Each turn is one
+    transaction and reads the knowledge base as committed when the turn
+    begins. The pieces of a query take their turns at different times, so
+    in a knowledge base others write, a write committed between two turns
+    is seen by one piece and not by another. Since 3.80.0
+    library(distribute) gives a query a knowledge base of its own, a copy
+    taken in one SNAPSHOT transaction (`cocolog copy`), so every piece
+    reads one snapshot -- at the copy's cost, 0.5 to 0.9 s for 20 000
+    clauses over the server. Pinning a query to the snapshot it started at
+    with no copy needs ZiguratIP: a transaction takes its snapshot stamp
+    when the one before it ends (`transaction_reset`'s `init_time` in
     MVCCS-cicili), and no call sets an earlier one. The versions such a
     snapshot would read are kept until a vacuum. The change would be a
     transaction that begins at a stamp the client names, refused when a
     vacuum has passed that stamp; the query would record its stamp at
     `start`.
+  - **A query's own writes, seen by its other pieces in commit order.** In
+    its snapshot a query's asserts and retracts land in the copy, and a
+    piece sees another's once that piece's turn commits: commit order, not
+    Prolog's. They are never written back to the knowledge base the copy
+    was taken from.
   - **Side effects in Prolog's order.** A piece's asserts, retracts and
     output happen when its turn runs and commit with its turn. A sequential
     run would order them by the search. Aurora and Muse hold a branch's

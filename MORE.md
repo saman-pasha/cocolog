@@ -193,7 +193,7 @@ library/               THE LIBRARY PATH, and what ships on it: http.pl
                        starts, as an SVG and an XML), flow/debug.pl and
                        its parts in flow/dbg*.pl (what a query did, drawn
                        over its chart: the path, the failures, the values
-                       that crossed), kbs.pl, cowork.pl,
+                       that crossed), kbs.pl, cowork.pl, distribute.pl,
                        main.pl, astar.pl, hex.pl, template.pl (text with
                        holes: values, conditions, loops, ranges and
                        queries, escaped for text, HTML, XML or JSON),
@@ -599,6 +599,7 @@ a tool rather than a library.
 | [49-websocket](tutorials/library/49-websocket.pl) | tier 2 | `websocket`: RFC 6455 — the handshake's arithmetic, a frame byte by byte as the RFC prints one, masking, and a session talking to itself over loopback; a server is an httpd page that answers `websocket(Goal)`, a client is `ws_open/2` |
 | [50-flowchart](tutorials/library/50-flowchart.pl) | tier 2 | `flow/chart`: a word count by a grammar, charted without running it — each predicate's modes and how it can end, a call pattern a panel, where every failure goes; the `is det` its comment promises, found broken and the goal that breaks it named; the XML an agent reads, naming each goal's line and the box the SVG draws for it; the picture cut to a depth, every builtin a box of its own that the chart does not go inside, while the XML keeps everything; and a worker thread fed down a channel: a lane for each thread, what each copies, the channel followed into the thread and its receive, and the thread nobody joins; then a question sent down one channel with the channel for its answer, followed into the thread that answers, a join that waits for a thread made in another clause, and each send tied to the receive that takes it; a clause given a name already taken, apart from its predicate's others (the `discontiguous` finding); a predicate defined twice, an error; and a file of a several-file program charted with `load(Files)`, its sibling's predicates defined |
 | [51-flowdebug](tutorials/library/51-flowdebug.pl) | tier 2 | `flow/debug`: a basket total that fails, run and drawn over its chart — each call the box it is, no clause even tried for a banana nothing prices, the values that crossed by their source names, the call the failure began at; then 402 inferences seen through a window of the last 20, and a visit counter in a file replayed without a journal (a second visit, diverged) and with one (the probe's visit, the file written once); the basket's failure read back by `flow_why/2`, and when a list of squares first held a 16 (`flow_when/4`, inference 12, `is/2` making 16 of 4*4); the basket's run as text, a line a call (`txt(true)`); where its failure got furthest, where 402 inferences went (`profile(P)`), where a run's time went (`time(T)`: a sort of 20 000 one inference of eight hundred and the most time of any, at the step its call was made, and count/1's two outermost calls of 402), the whole run's own time by predicate (`flow_run_time/3`: the sort again on top, and no row for a guard), and the basket against a program that prices a banana (`flow_diff/3`: the first difference is price/2) |
+| [58-distribute](tutorials/library/58-distribute.pl) | tier 2 | `distribute`: findall/3 by a pool of three threads over an embedded store, the answers once each in Prolog's order; a query that read the knowledge base as it stood when it started while another process changed it, and the same goal without a snapshot; the first error raised, as a sequential findall/3 raises it |
 | [52-template](tutorials/library/52-template.pl) | tier 2 | `template`: text with holes — `{{ expression }}` for a value, `if`/`else`, `for` with a `loop` object and `range`, functions (`upper`, `join`, `default`, …), and a `query` that runs the program's own predicates once per solution; escaped for text, HTML, XML or JSON; a compiled template parsed once, and `template_file/3,4`; a missing name is false in a condition and an error in an output, and every syntax error names what it was reading |
 
 **The numbering is one per library, so a gap is visible** — a library
@@ -701,6 +702,7 @@ worse.
 | `library(regex)` | PCRE2: `rx_match`, `rx_first`, `rx_captures`, `rx_named`, `rx_all`, `rx_replace`, `rx_split`, `rx_escape` -- lookbehind, named groups, Unicode properties and `$1` `${name}` replacement, with atom spellings beside the code-list ones. |
 | `library(os)` | `os_is/1`, `os_has/1`, `os_which/2`, `os_lib_path_var/1`. One answer on Linux and macOS, where `uname -s` and `command -v` gave two. |
 | `library(kbs)` | many knowledge bases from one SCRIPT -- seed one, grind another, read both back. Every `kb_*` goal is one process-proof over the wire, deliberately: a store half exists to show a SECOND process sees the rows, and a library that proved it in-process would quietly stop making that claim. |
+| `library(distribute)` | one query's search by a pool of workers: `dist_findall/4` is findall/3 run by processes against a server or threads over an embedded store, every piece reading one snapshot of the knowledge base, the answers in Prolog's order. |
 
 **What that buys, concretely.** A comparison is `Got == Want` on TERMS
 rather than a string match on a process's output, and the value is the
@@ -1645,10 +1647,38 @@ was rolled back, or its answers were committed with it. Read in order, the
 first error ends the query, as it would end a sequential run.
 
 On this box, three workers ran that query 2.0 to 2.4 times as fast as three
-taking turns on it; STATUS.md has the runs. What the pieces cannot do apart
-is in NOTDONE.md: they do not share one snapshot of the knowledge base, their
-side effects are not put in Prolog's order, and a choice point a pending cut
-could reach is not split at all.
+taking turns on it; STATUS.md has the runs.
+
+**`library(distribute)` places the work** (3.80.0): the same round from a
+program, every verb one `cocolog` command.
+
+```prolog
+:- use_module(library(distribute)).
+
+?- dist_findall(X-Y, squares(X-Y), L, [kb(demo), workers(3), steps(1500000)]).
+L = [1-1, 2-4, 3-9, 4-16, 5-25, 6-36, 7-49, 8-64, 9-81, 10-100, 11-121, 12-144].
+```
+
+It starts the query in a SNAPSHOT of the knowledge base -- `cocolog copy`,
+every clause and declaration copied in one transaction read at SNAPSHOT
+isolation, so a write another process commits meanwhile is not in it -- and
+every piece of the query, being a machine of the copy, reads that one
+snapshot. It raises the pool: a process a worker against a server, or one
+`swarm W1 - W2 - ...` process over an embedded store, a thread a worker. It
+waits, reads the answers back as terms in Prolog's order, raises the first
+error as `query_error(Name, Message)`, and drops the query, its pieces, its
+answers and its snapshot. Lesson
+[58](tutorials/library/58-distribute.pl) runs it over an embedded store.
+
+What it promises is what the store does: an answer is a row of the
+transaction that found it, so the committed effects are exactly once even
+where a turn runs twice -- a worker killed, its turn rolled back and run
+again. What a goal does outside the store, a file or a socket, happens once
+per run; keep it idempotent, or out of a distributed goal. What the pieces
+still cannot do apart is in NOTDONE.md: their side effects are not put in
+Prolog's order, a choice point a pending cut could reach is not split at
+all, and the snapshot is a copy -- pinning the version a query began at
+without one needs a transaction ZiguratIP can begin in the past.
 
 ## Prolog that trains
 
