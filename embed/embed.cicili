@@ -100,6 +100,39 @@
   (define-COCOLOG_TENSORS)
   (define-COCOLOG_TENSORS_SEQ)
 
+  ;; THE TABLES OF 3.79.0, WRITTEN HERE AND NOT IMPORTED: a query's answers,
+  ;; the hungry workers and the pieces' sequence. The generated copies above
+  ;; live in ZiguratIP's checkout, which this repository does not change
+  ;; (parsi/build.sh copies only over what it carries), so these are what
+  ;; the Parsi compiler emits for 01-schema.parsi's three, by hand and to the
+  ;; letter -- `make schema' writes the same into $ZIGURATIP_HOME/ld.
+  (DEFMACRO define-COCOLOG_ANSWERS ()
+    '($$$
+      (deftable COCOLOG::ANSWERS ID (TEXT KB) (TEXT GRP) (TEXT PLACE) SEQ PART KIND (TEXT BODY))
+      (defindex IDX_COCOLOG_ANSWERS_ID COCOLOG::ANSWERS ID 1 65)
+      (defindex IDX_COCOLOG_ANSWERS_KB_GRP COCOLOG::ANSWERS (KB GRP) 0 65)
+      ))
+  (DEFMACRO define-COCOLOG_ANSWERS_SEQ ()
+    '($$$
+      (defsequence COCOLOG::ANSWERS_SEQ 1 9223372036854775807 1)))
+  (DEFMACRO define-COCOLOG_HUNGRY ()
+    '($$$
+      (deftable COCOLOG::HUNGRY ID (TEXT KB) (TEXT WORKER))
+      (defindex IDX_COCOLOG_HUNGRY_ID COCOLOG::HUNGRY ID 1 65)
+      (defindex IDX_COCOLOG_HUNGRY_KB COCOLOG::HUNGRY KB 0 65)
+      ))
+  (DEFMACRO define-COCOLOG_HUNGRY_SEQ ()
+    '($$$
+      (defsequence COCOLOG::HUNGRY_SEQ 1 9223372036854775807 1)))
+  (DEFMACRO define-COCOLOG_PIECES_SEQ ()
+    '($$$
+      (defsequence COCOLOG::PIECES_SEQ 1 9223372036854775807 1)))
+  (define-COCOLOG_ANSWERS)
+  (define-COCOLOG_ANSWERS_SEQ)
+  (define-COCOLOG_HUNGRY)
+  (define-COCOLOG_HUNGRY_SEQ)
+  (define-COCOLOG_PIECES_SEQ)
+
   ;; ---- the one store this process holds ----------------------------
 
   (var pthread_mutex_t ce_open_access . PTHREAD_MUTEX_INITIALIZER)
@@ -520,7 +553,7 @@
     (member const char * kb)           ;; nil = any
     (member const char * name)         ;; nil = any
     (member const char * status)       ;; nil = any
-    (member int emit)                  ;; 1 machine_find, 2 machine_list
+    (member int emit)                  ;; 1 machine_find, 2 machine_list, 3 machine_owners
     (member int first_only)
     (member int got)
     (member COCOLOG_MACHINES row))
@@ -550,6 +583,13 @@
             (emit_str (-> c s) CE_TDB_STRING (($ (-> r NAME) c_str)))
             (emit_str (-> c s) CE_TDB_STRING (($ (-> r STATUS) c_str)))
             (emit_num (-> c s) CE_TDB_INT (-> r CHUNKS))))
+      ;; machine_owners (3.79.0)
+      (if (== (-> c emit) 3)
+          (block
+            (emit_result (-> c s) CE_FETCH)
+            (emit_str (-> c s) CE_TDB_STRING (($ (-> r NAME) c_str)))
+            (emit_str (-> c s) CE_TDB_STRING (($ (-> r STATUS) c_str)))
+            (emit_str (-> c s) CE_TDB_STRING (($ (-> r NOTE) c_str)))))
       (return #t)))
 
   ;; ---- machine state -------------------------------------------------
@@ -992,6 +1032,231 @@
     (emit_num s CE_TDB_LONG 1)
     (emit_result s CE_DONE))
 
+  ;; ---- a query's answers, the hungry workers, the pieces (3.79.0) -----
+  ;; 02-procedures.parsi's bodies over the tables written at the head of
+  ;; this file. A delete collects the ids under the walk and deletes after
+  ;; it, through the ID index, as every other table here does: a free
+  ;; under a walk mutates what the walk stands on.
+
+  (struct AnswersCtx
+    (member CeSess * s)
+    (member const char * kb)
+    (member const char * grp)
+    (member int emit)                  ;; 1 (place, seq, part, kind, body)
+    (member int collect)
+    (member int64_t count)
+    (member CeIds ids))
+
+  (func answers_cb ((void * u) (COCOLOG_ANSWERS * r)) (out bool)
+    (let ((AnswersCtx * c . #'(cast (AnswersCtx *) u)))
+      (if (!= 0 (strcmp (($ (-> r KB) c_str)) (-> c kb))) (return #t))
+      (if (!= 0 (strcmp (($ (-> r GRP) c_str)) (-> c grp))) (return #t))
+      (set (-> c count) (+ (-> c count) 1))
+      (if (== (-> c emit) 1)
+          (block
+            (emit_result (-> c s) CE_FETCH)
+            (emit_str (-> c s) CE_TDB_TEXT (($ (-> r PLACE) c_str)))
+            (emit_num (-> c s) CE_TDB_LONG (-> r SEQ))
+            (emit_num (-> c s) CE_TDB_INT (-> r PART))
+            (emit_num (-> c s) CE_TDB_INT (-> r KIND))
+            (emit_str (-> c s) CE_TDB_TEXT (($ (-> r BODY) c_str)))))
+      (if (== (-> c collect) 1) (ce_ids_push (aof (-> c ids)) (-> r ID)))
+      (return #t)))
+
+  (struct AnswerRowCtx
+    (member COCOLOG_ANSWERS row)
+    (member int got))
+
+  (func answer_row_cb ((void * u) (COCOLOG_ANSWERS * r)) (out bool)
+    (let ((AnswerRowCtx * c . #'(cast (AnswerRowCtx *) u)))
+      (set (-> c row) (cof r))
+      (set (-> c got) 1)
+      (return #t)))
+
+  (func answers_walk ((AnswersCtx * c)) (out void)
+    (IDX_COCOLOG_ANSWERS_KB_GRP_equal (aof ce_mem) (std::string (-> c kb))
+                                      (std::string (-> c grp))
+                                      (cast (void *) c) answers_cb))
+
+  (func run_answer_put ((CeSess * s)) (out void)
+    (let ((int64_t id . #'(COCOLOG_ANSWERS_SEQ_next)))
+      (let ((COCOLOG_ANSWERS row))
+        (set ($ row ID) id)
+        (set ($ row KB) (std::string (arg_str s 0)))
+        (set ($ row GRP) (std::string (arg_str s 1)))
+        (set ($ row PLACE) (std::string (arg_str s 2)))
+        (set ($ row SEQ) (arg_num s 3))
+        (set ($ row PART) (arg_num s 4))
+        (set ($ row KIND) (arg_num s 5))
+        (set ($ row BODY) (std::string (arg_str s 6)))
+        (COCOLOG_ANSWERS_insert (aof ce_mem) (aof row)))
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG id)
+      (emit_result s CE_DONE)))
+
+  (func run_answers_of ((CeSess * s)) (out void)
+    (let ((AnswersCtx c))
+      (set ($ c s) s)
+      (set ($ c kb) (arg_str s 0))
+      (set ($ c grp) (arg_str s 1))
+      (set ($ c emit) 1)
+      (set ($ c collect) 0)
+      (set ($ c count) 0)
+      (set ($ ($ c ids) v) nil) (set ($ ($ c ids) n) 0) (set ($ ($ c ids) cap) 0)
+      (emit_open s "place, seq, part, kind, body")
+      (answers_walk (aof c))
+      (emit_result s CE_CLOSE)
+      (emit_result s CE_DONE)))
+
+  (func run_answers_forget ((CeSess * s)) (out void)
+    (let ((AnswersCtx c))
+      (set ($ c s) s)
+      (set ($ c kb) (arg_str s 0))
+      (set ($ c grp) (arg_str s 1))
+      (set ($ c emit) 0)
+      (set ($ c collect) 1)
+      (set ($ c count) 0)
+      (set ($ ($ c ids) v) nil) (set ($ ($ c ids) n) 0) (set ($ ($ c ids) cap) 0)
+      (answers_walk (aof c))
+      (let ((int i . 0))
+        (while (< i ($ ($ c ids) n))
+          (let ((AnswerRowCtx rc))
+            (set ($ rc got) 0)
+            (IDX_COCOLOG_ANSWERS_ID_equal (aof ce_mem) (nth i ($ ($ c ids) v))
+                                          (cast (void *) (aof rc)) answer_row_cb)
+            (if (== ($ rc got) 1)
+                (COCOLOG_ANSWERS_delete (aof ce_mem) (aof ($ rc row)))))
+          (set i (+ i 1))))
+      (ce_ids_free (aof ($ c ids)))
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG ($ c count))
+      (emit_result s CE_DONE)))
+
+  (struct HungryCtx
+    (member const char * kb)
+    (member const char * worker)       ;; nil matches every worker
+    (member int64_t count)
+    (member int64_t first)             ;; the least id, 0 for none
+    (member char firstw [256])          ;; and its worker's name
+    (member CeIds ids))
+
+  (func hungry_cb ((void * u) (COCOLOG_HUNGRY * r)) (out bool)
+    (let ((HungryCtx * c . #'(cast (HungryCtx *) u)))
+      (if (!= 0 (strcmp (($ (-> r KB) c_str)) (-> c kb))) (return #t))
+      (if (!= (-> c worker) nil)
+          (if (!= 0 (strcmp (($ (-> r WORKER) c_str)) (-> c worker))) (return #t)))
+      (set (-> c count) (+ (-> c count) 1))
+      ;; the least id: the worker that has waited longest (3.79.0)
+      (if (or (== (-> c first) 0) (< (-> r ID) (-> c first)))
+          (block (set (-> c first) (-> r ID))
+                 (snprintf (-> c firstw) 256 "%s" (($ (-> r WORKER) c_str)))))
+      (ce_ids_push (aof (-> c ids)) (-> r ID))
+      (return #t)))
+
+  (struct HungryRowCtx
+    (member COCOLOG_HUNGRY row)
+    (member int got))
+
+  (func hungry_row_cb ((void * u) (COCOLOG_HUNGRY * r)) (out bool)
+    (let ((HungryRowCtx * c . #'(cast (HungryRowCtx *) u)))
+      (set (-> c row) (cof r))
+      (set (-> c got) 1)
+      (return #t)))
+
+  ;; the rows of KB (of WORKER, when it is not nil), their ids in C
+  (func hungry_walk ((HungryCtx * c) (const char * kb) (const char * worker)) (out void)
+    (set (-> c kb) kb)
+    (set (-> c worker) worker)
+    (set (-> c count) 0)
+    (set (-> c first) 0)
+    (set (nth 0 (-> c firstw)) (cast char 0))
+    (set ($ (-> c ids) v) nil) (set ($ (-> c ids) n) 0) (set ($ (-> c ids) cap) 0)
+    (IDX_COCOLOG_HUNGRY_KB_equal (aof ce_mem) (std::string kb)
+                                 (cast (void *) c) hungry_cb))
+
+  (func hungry_delete ((int64_t id)) (out void)
+    (let ((HungryRowCtx rc))
+      (set ($ rc got) 0)
+      (IDX_COCOLOG_HUNGRY_ID_equal (aof ce_mem) id (cast (void *) (aof rc)) hungry_row_cb)
+      (if (== ($ rc got) 1)
+          (COCOLOG_HUNGRY_delete (aof ce_mem) (aof ($ rc row))))))
+
+  (func run_hungry_set ((CeSess * s)) (out void)
+    (let ((HungryCtx c) (int64_t id . 0))
+      (hungry_walk (aof c) (arg_str s 0) (arg_str s 1))
+      (set id ($ c first))
+      (ce_ids_free (aof ($ c ids)))
+      (if (== id 0)
+          (let ((COCOLOG_HUNGRY row))
+            (set id (COCOLOG_HUNGRY_SEQ_next))
+            (set ($ row ID) id)
+            (set ($ row KB) (std::string (arg_str s 0)))
+            (set ($ row WORKER) (std::string (arg_str s 1)))
+            (COCOLOG_HUNGRY_insert (aof ce_mem) (aof row))))
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG id)
+      (emit_result s CE_DONE)))
+
+  (func run_hungry_clear ((CeSess * s)) (out void)
+    (let ((HungryCtx c))
+      (hungry_walk (aof c) (arg_str s 0) (arg_str s 1))
+      (let ((int i . 0))
+        (while (< i ($ ($ c ids) n))
+          (hungry_delete (nth i ($ ($ c ids) v)))
+          (set i (+ i 1))))
+      (ce_ids_free (aof ($ c ids)))
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG ($ c count))
+      (emit_result s CE_DONE)))
+
+  ;; the first hungry worker's name, its rows deleted, or '' -- as the Parsi
+  ;; procedure answers it
+  (func run_hungry_take ((CeSess * s)) (out void)
+    (let ((HungryCtx c) (char who [256]))
+      (hungry_walk (aof c) (arg_str s 0) nil)
+      (snprintf who (sizeof who) "%s" ($ c firstw))
+      (ce_ids_free (aof ($ c ids)))
+      (if (!= (nth 0 who) (cast char 0))
+          (let ((HungryCtx w))
+            (hungry_walk (aof w) (arg_str s 0) who)
+            (let ((int i . 0))
+              (while (< i ($ ($ w ids) n))
+                (hungry_delete (nth i ($ ($ w ids) v)))
+                (set i (+ i 1))))
+            (ce_ids_free (aof ($ w ids)))))
+      (emit_result s CE_RETURN)
+      (emit_str s CE_TDB_STRING who)
+      (emit_result s CE_DONE)))
+
+  ;; every machine of a kb with its note: the pool's read, waiting on nobody
+  (func run_machine_owners ((CeSess * s)) (out void)
+    (let ((MachinesCtx c))
+      (set ($ c s) s)
+      (set ($ c kb) (arg_str s 0))
+      (set ($ c name) nil)
+      (set ($ c status) nil)
+      (set ($ c emit) 3)
+      (set ($ c first_only) 0)
+      (set ($ c got) 0)
+      (emit_open s "name, status, note")
+      (machines_walk (aof c))
+      (emit_result s CE_CLOSE)
+      (emit_result s CE_DONE)))
+
+  ;; one machine's note, '' for none
+  (func run_machine_note ((CeSess * s)) (out void)
+    (let ((COCOLOG_MACHINES row))
+      (emit_result s CE_RETURN)
+      (if (== 1 (machine_by_name (arg_str s 0) (aof row)))
+          (emit_str s CE_TDB_STRING (($ ($ row NOTE) c_str)))
+        (emit_str s CE_TDB_STRING ""))
+      (emit_result s CE_DONE)))
+
+  (func run_piece_next ((CeSess * s)) (out void)
+    (emit_result s CE_RETURN)
+    (emit_num s CE_TDB_LONG (COCOLOG_PIECES_SEQ_next))
+    (emit_result s CE_DONE))
+
   ;; ---- the tensor procedures -----------------------------------------
   ;; 02-procedures.parsi's tensor bodies over the generated VECTOR
   ;; column. Put only appends -- the caller clears the name first
@@ -1072,6 +1337,14 @@
     (cast void r)
     (let ((int64_t * n . #'(cast (int64_t *) u)))
       (set (cof n) (+ (cof n) 1)) (return #t)))
+  (func vac_answers_cb ((void * u) (COCOLOG_ANSWERS * r)) (out bool)
+    (cast void r)
+    (let ((int64_t * n . #'(cast (int64_t *) u)))
+      (set (cof n) (+ (cof n) 1)) (return #t)))
+  (func vac_hungry_cb ((void * u) (COCOLOG_HUNGRY * r)) (out bool)
+    (cast void r)
+    (let ((int64_t * n . #'(cast (int64_t *) u)))
+      (set (cof n) (+ (cof n) 1)) (return #t)))
 
   ;; The engine's truncate over the five tables, then a count of what is
   ;; left alive -- the same answer `cocolog::vacuum' returns on the wire,
@@ -1088,11 +1361,15 @@
       (COCOLOG_CLAUSES_truncate (aof ce_mem))
       (COCOLOG_PROPS_truncate (aof ce_mem))
       (COCOLOG_TENSORS_truncate (aof ce_mem))
+      (COCOLOG_ANSWERS_truncate (aof ce_mem))
+      (COCOLOG_HUNGRY_truncate (aof ce_mem))
       (COCOLOG_CLAUSES_cursor (aof ce_mem) (cast (void *) (aof live)) vac_clauses_cb)
       (COCOLOG_PROPS_cursor (aof ce_mem) (cast (void *) (aof live)) vac_props_cb)
       (COCOLOG_MACHINES_cursor (aof ce_mem) (cast (void *) (aof live)) vac_machines_cb)
       (COCOLOG_MACHINE_STATE_cursor (aof ce_mem) (cast (void *) (aof live)) vac_state_cb)
       (COCOLOG_TENSORS_cursor (aof ce_mem) (cast (void *) (aof live)) vac_tensors_cb)
+      (COCOLOG_ANSWERS_cursor (aof ce_mem) (cast (void *) (aof live)) vac_answers_cb)
+      (COCOLOG_HUNGRY_cursor (aof ce_mem) (cast (void *) (aof live)) vac_hungry_cb)
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG live)
       (emit_result s CE_DONE)))
@@ -1121,6 +1398,10 @@
     (if (== 0 (strcmp p "cocolog::machine_save"))    (return 1))
     (if (== 0 (strcmp p "cocolog::machine_release")) (return 1))
     (if (== 0 (strcmp p "cocolog::machine_drop"))    (return 1))
+    (if (== 0 (strcmp p "cocolog::answers_forget"))  (return 1))
+    (if (== 0 (strcmp p "cocolog::hungry_set"))      (return 1))
+    (if (== 0 (strcmp p "cocolog::hungry_clear"))    (return 1))
+    (if (== 0 (strcmp p "cocolog::hungry_take"))     (return 1))
     ;; NOT the claims: a claim's check_lock WAITS for row locks and must
     ;; release the streams while it does -- under this wrapper its nested
     ;; guard cannot, and the row's holder needs the streams to commit:
@@ -1165,6 +1446,15 @@
         ((== 0 (strcmp p "cocolog::machine_claim"))      (run_machine_claim s 0))
         ((== 0 (strcmp p "cocolog::machine_claim_named")) (run_machine_claim s 1))
         ((== 0 (strcmp p "cocolog::machine_release"))    (run_machine_release s))
+        ((== 0 (strcmp p "cocolog::answer_put"))         (run_answer_put s))
+        ((== 0 (strcmp p "cocolog::answers_of"))         (run_answers_of s))
+        ((== 0 (strcmp p "cocolog::answers_forget"))     (run_answers_forget s))
+        ((== 0 (strcmp p "cocolog::hungry_set"))         (run_hungry_set s))
+        ((== 0 (strcmp p "cocolog::hungry_clear"))       (run_hungry_clear s))
+        ((== 0 (strcmp p "cocolog::hungry_take"))        (run_hungry_take s))
+        ((== 0 (strcmp p "cocolog::piece_next"))         (run_piece_next s))
+        ((== 0 (strcmp p "cocolog::machine_owners"))     (run_machine_owners s))
+        ((== 0 (strcmp p "cocolog::machine_note"))       (run_machine_note s))
         ((== 0 (strcmp p "cocolog::tensor_put"))         (run_tensor_put s))
         ((== 0 (strcmp p "cocolog::tensor_piece"))       (run_tensor_piece s))
         ((== 0 (strcmp p "cocolog::tensors_forget"))     (run_tensors_forget s))
@@ -1746,6 +2036,17 @@
                   (IDX_COCOLOG_TENSORS_KB_NAME_rebuild (aof ce_mem)))
               (if (== 1 (IDX_COCOLOG_MACHINES_KB_attach (aof ce_mem)))
                   (IDX_COCOLOG_MACHINES_KB_rebuild (aof ce_mem)))
+              ;; 3.79.0's two tables, each of whose indexes a store made
+              ;; before meets for the first time -- over no rows, so the
+              ;; rebuild is the empty tree, written once
+              (if (== 1 (IDX_COCOLOG_ANSWERS_ID_attach (aof ce_mem)))
+                  (IDX_COCOLOG_ANSWERS_ID_rebuild (aof ce_mem)))
+              (if (== 1 (IDX_COCOLOG_ANSWERS_KB_GRP_attach (aof ce_mem)))
+                  (IDX_COCOLOG_ANSWERS_KB_GRP_rebuild (aof ce_mem)))
+              (if (== 1 (IDX_COCOLOG_HUNGRY_ID_attach (aof ce_mem)))
+                  (IDX_COCOLOG_HUNGRY_ID_rebuild (aof ce_mem)))
+              (if (== 1 (IDX_COCOLOG_HUNGRY_KB_attach (aof ce_mem)))
+                  (IDX_COCOLOG_HUNGRY_KB_rebuild (aof ce_mem)))
               ;; the machines' name index is UNIQUE, and the one rebuild
               ;; that can refuse rows: a store holding two machines under
               ;; one name -- which only a store from before the twin fix
@@ -1773,6 +2074,9 @@
               (COCOLOG_MACHINES_SEQ_attach (aof ce_mem))
               (COCOLOG_MACHINE_STATE_SEQ_attach (aof ce_mem))
               (COCOLOG_TENSORS_SEQ_attach (aof ce_mem))
+              (COCOLOG_ANSWERS_SEQ_attach (aof ce_mem))
+              (COCOLOG_HUNGRY_SEQ_attach (aof ce_mem))
+              (COCOLOG_PIECES_SEQ_attach (aof ce_mem))
               ;; the open transaction the first session inherits is not
               ;; wanted -- sessions begin their own; a rebuild above
               ;; lands with it

@@ -76,11 +76,20 @@ echo
 # the embedded engine, which went on being built from the previous tables.
 # So the copy is here, where the emission is, under the one rule that maps
 # every name: the `_' fence off, lower case, `::' and `_' to `-'.
+#
+# ONLY OVER A TABLE THAT CHECKOUT ALREADY CARRIES (3.79.0). The directory is
+# ZiguratIP's, and its repository tracks the copies -- the embedded store is
+# built from them before this step ever runs on a fresh box, which is the
+# installers' order. A table added since (the answers, the hungry workers,
+# the pieces' sequence) is defined by embed/embed.cicili itself, in this
+# repository, so the embedded store builds without it and ZiguratIP's
+# `git status' stays empty after `make schema' (CLAUDE.md).
 if [ -n "$ZIGURATIP" ] && [ -d "$ZIGURATIP/MVCCS-cicili/generated" ]; then
   for f in "$ZIGURATIP_HOME"/ld/_COCOLOG::*_.cicili; do
     [ -e "$f" ] || continue
     b=$(basename "$f" .cicili)
     n=$(printf '%s' "$b" | sed -e 's/^_//' -e 's/_$//' | tr 'A-Z' 'a-z' | sed -e 's/::/-/g' -e 's/_/-/g')
+    [ -e "$ZIGURATIP/MVCCS-cicili/generated/$n.cicili" ] || continue
     cp "$f" "$ZIGURATIP/MVCCS-cicili/generated/$n.cicili"
   done
   echo "Emitted tables copied into $ZIGURATIP/MVCCS-cicili/generated/"

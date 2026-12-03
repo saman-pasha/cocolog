@@ -135,27 +135,60 @@ that entry has the detail.
     slot back at each change of predicate.
   - Restoring `tback` and the probe's doubling of it are stores with no
     lock. A lost store only delays the next attempt by one doubling.
-- **A worker's answers after its turn's commit** (`cocolog work`; found by
-  a kill test, 2026-11-30). A worker writes a turn's answers out after the
-  turn's commit returns (`cmd_step` in cocolog.cicili). The turn itself is
-  safe: the turn and its claim on the machine are one transaction, so a
-  worker killed mid-turn has its turn rolled back, and the next worker does
-  the turn again. The answers are not safe:
-  - A worker killed after the server applied its commit, but before it
-    printed, loses that turn's answers. The machine has moved past them,
-    so no worker computes them again. In the test, worker A ran a
-    30-answer job (`between(1, 30, X), count(300000)` at
-    `--steps 2000000`). A was killed with `kill -9` at nine different
-    moments, and worker B finished each run. No answer came out twice, but
-    in 2 of the 9 runs two answers came out of neither worker.
-  - Nothing flushes a worker's output after a turn. With stdout going to a
-    file or a pipe, a killed worker also loses every answer still in
-    stdio's buffer. In a tenth run, A's log was empty although A had
-    committed three turns and six answers.
-
-  The fix is to write a turn's answers into the store as rows, in the
-  turn's own transaction, and have the consumer read them from there. A
-  flush after each turn would close the second gap on its own.
+- **What a query's pieces cannot do apart** (3.79.0: `cocolog split`,
+  `work --split`, STATUS.md's entry). A split shares one query's search
+  between machines, and these are the parts of the problem left open:
+  - **One snapshot for all the pieces.** Each turn is one transaction and
+    reads the knowledge base as committed when the turn begins. The pieces
+    of a query take their turns at different times, so a write committed
+    between two turns is seen by one piece and not by another. Inside one
+    process, Prolog's logical update view gives a call the clauses as they
+    stood when the call began. Pinning a query to the snapshot it started
+    at needs ZiguratIP: a transaction takes its snapshot stamp when the
+    one before it ends (`transaction_reset`'s `init_time` in
+    MVCCS-cicili), and no call sets an earlier one. The versions such a
+    snapshot would read are kept until a vacuum. The change would be a
+    transaction that begins at a stamp the client names, refused when a
+    vacuum has passed that stamp; the query would record its stamp at
+    `start`.
+  - **Side effects in Prolog's order.** A piece's asserts, retracts and
+    output happen when its turn runs and commit with its turn. A sequential
+    run would order them by the search. Aurora and Muse hold a branch's
+    side effects back until the branch is leftmost. cocolog does not, so a
+    query whose answers depend on what other parts of its search wrote
+    should not be split.
+  - **Choice points a pending cut, catch or cleanup can reach.** A split
+    refuses them: the taker's work could be pruned by the cut, or unwound
+    by a throw, in a sequential run. The leftmost rule would split them
+    anyway and treat the taker's work as speculative until the cut is
+    passed or the catch is left. So a search inside an if-then-else's
+    condition, or under catch/3 or setup_call_cleanup/3, is not split.
+  - **Speculative work is not stopped.** After the first error in Prolog's
+    order, the pieces past it run on to their end. `cocolog answers` does
+    not say what they find, but they spend the turns.
+  - **Most choice points' alternatives are given away whole.** A split
+    divides between/3's and member/2's remaining alternatives between two
+    pieces, half each (`coco_split_divide`). Any other choice point goes to
+    one piece whole: the remaining clauses of a fact table, nth0/3 and
+    nth1/3 enumerating, select/3, append/3 splitting a list, a program's own
+    recursive generator. Over such a choice point the pieces form a chain,
+    each split leaving the keeper its current alternative and the taker
+    all the rest, so a piece starts one alternative after the one before
+    it. Measured on between/3 before the halves, three workers ran twelve
+    costly answers 1.7 to 1.8 times as fast as three taking turns, where
+    the halves run them 2.0 to 2.4 times as fast. A clause frame's
+    remaining clauses could be divided by changing its `clause_ix` and
+    `cend`, once the selection's walk under an index is followed to the
+    middle candidate.
+  - **A piece whose worker was killed waits for its note to go stale.**
+    A pool worker's saves note the machine as its own (`by:`, stale after
+    60 s), and a split notes a piece as the hungry worker's (`for:`, stale
+    after 5 s). No other pool worker takes the machine before then.
+  - **No AND-parallelism.** The goals of a conjunction run in order in one
+    machine. Running independent goals apart would need them to share no
+    unbound variable at run time, and their answers combined.
+  - **A worker killed while hungry leaves its row** in `cocolog::hungry`.
+    Busy workers split for it until one of them takes the row.
 
 ## Kept on purpose
 
@@ -191,6 +224,10 @@ These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
 
 - `print_message/2` and `sumlist/2` (2.16.0).
+- A worker's answers after its turn's commit, found by a kill test on
+  2026-11-30 (3.79.0): each answer is a row of the turn's own transaction,
+  `cocolog answers NAME` reads them from the store, and a worker flushes
+  its output after each turn.
 - `term_to_atom/2` of a text with more after its term (`'1.0 x'`) raises
   swipl's `syntax_error(operator_expected)` with swipl's
   `string("1.0 x . ", 3)` (since 3.10.0). Checked on 3.78.21.

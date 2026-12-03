@@ -704,6 +704,35 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
   turns it off; a case that holds stderr to the letter either takes the
   backtrace into what it expects or compares the message's lines alone
   (test/engine.pl, test/directives.pl's swipl diff).
+* **One query's search can be shared among workers** (3.79.0; STATUS.md's
+  entry, test/distribute.pl). A turn writes its answers as rows of its own
+  transaction (`cocolog::answers`; `turn_answer_note`, `turn_answers_put`
+  in `cmd_step`), each at its place in Prolog's order -- the machine's
+  region, `dplace`, kept in section `P` of a frozen machine -- and `cocolog
+  answers NAME` reads them back sorted. `cocolog split NAME` and `--split
+  work W` give the oldest choice point a split may take to a piece of its
+  own (`coco_split_find` in lib/state.cicili, asked of a THAWED copy: an
+  environment is no continuation it can read), between/3's and member/2's
+  alternatives in halves (`coco_split_divide`). What bites:
+  - **A new construct that cuts goes into `coco_split_goal_floor`**, or a
+    split gives away a choice point the construct's cut would take, and the
+    taker finds answers a sequential run never reaches; **a new kind of
+    choice frame goes into `coco_split_below_ok`** (a catch, a cleanup and a
+    `$/0` guard may stand below no choice point given away).
+  - **A turn's machine is collected before it is saved** (`coco_heap_collect`
+    in `cmd_step`): the loop collects only past four million cells, and
+    through 3.78.22 a turn froze every cell its run had made.
+  - **A new table of the store is defined in embed/embed.cicili by hand**
+    (`define-COCOLOG_ANSWERS` and its kin): ZiguratIP tracks its copies of
+    the generated tables in MVCCS-cicili/generated, and `make schema` copies
+    only over a copy that is there (parsi/build.sh), so its `git status`
+    stays empty.
+  - **A pool worker claims by name** (`cmd_pool`, `pool_pick`, the `by:`
+    and `for:` notes): `cocolog::machine_claim` takes whichever machine is
+    free, and a piece made for a hungry worker would go to whoever claimed
+    next.
+  - **A region is compared as text, a prefix first**: a split of R gives
+    R0, R1 (R10 and R11 in halves) and R2, one digit a region.
 * **Raise the server detached**, with its libraries on the path:
 
   ```sh
@@ -725,8 +754,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 66 `.pl` cases in `pl_names/1`
--- **73 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 67 `.pl` cases in `pl_names/1`
+-- **74 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -793,7 +822,8 @@ line said only `BUILD FAILED`, over a tail ending on clang's command line.
   (`test/stream.pl`).
 * **`red: 0` does not mean the suite passed.** Database cases SKIP rather
   than fail with no server -- `zigurat`, `shared`, `tunnel`, `tensors`,
-  `zigurat-lib`, `kbs`, `zigurat-tls`, `groups`, `ruler` -- and others SKIP
+  `zigurat-lib`, `kbs`, `zigurat-tls`, `groups`, `distribute`, `ruler` --
+  and others SKIP
   for a missing tool (`files` and `trace` want `swipl`, `ray` raylib and a
   live screen, `tensorflow`, `numpy`, `opencv` their libraries,
   `torch-replay` a CUDA toolkit). **`files` wants the REFERENCE swipl

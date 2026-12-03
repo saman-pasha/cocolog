@@ -1597,6 +1597,59 @@ walk salvages a torn tail — what a kill catches in flight never reached
 its commit sync, so by shadow paging's own rule it never happened — keeps
 every parseable record, and refrees the rest.
 
+## One query, several workers at once
+
+The twelve above share machines by taking turns. Since 3.79.0 one query's
+search can also be split, so several workers run parts of it at the same
+time:
+
+```console
+$ cat squares.pl
+spin(0) :- !.
+spin(K) :- K1 is K - 1, spin(K1).
+squares(X-Y) :- between(1, 12, X), spin(3000000), Y is X * X.
+
+$ cocolog --kb demo consult squares.pl
+consulted 3 clause(s) into 'demo'
+$ cocolog --kb demo start sq "squares(P)"
+started 'sq'
+$ for w in p1 p2 p3; do
+>   cocolog --kb demo --split --steps 1500000 --answers 0 work $w > $w.log &
+> done; wait
+$ cocolog --kb demo answers sq
+  1. squares(1-1)
+  2. squares(2-4)
+  ...
+  12. squares(12-144)
+sq: 12 answer(s), finished
+$ grep -h 'split;' p?.log
+sq: split; 'sq#344' takes the first 5 of a choice point's alternatives, 'sq#345' the other 6
+sq#345: split; 'sq#346' takes the first 2 of a choice point's alternatives, 'sq#347' the other 3
+sq#344: split; 'sq#348' takes the first 1 of a choice point's alternatives, 'sq#349' the other 1
+```
+
+Each worker keeps the machine it runs. One with nothing to do says so in a
+table of the store, and a busy worker whose machine has run two full turns
+since its last split gives it a piece at the end of a turn: the oldest choice
+point no pending cut, catch or cleanup can reach. Here that is between/3's,
+whose remaining alternatives go to two pieces, half each. The pieces are
+copies, each with its own heap and trail, and between them they cover the
+search once.
+
+**Every answer is a row of the turn that found it**, written in that turn's
+transaction. `cocolog answers` reads them from the store and sorts them into
+Prolog's order: each piece knows where its part of the search stands in the
+tree. So the answers come out once each and in order, whichever worker found
+them and whenever, and a worker killed at any moment loses none: its turn
+was rolled back, or its answers were committed with it. Read in order, the
+first error ends the query, as it would end a sequential run.
+
+On this box, three workers ran that query 2.0 to 2.4 times as fast as three
+taking turns on it; STATUS.md has the runs. What the pieces cannot do apart
+is in NOTDONE.md: they do not share one snapshot of the knowledge base, their
+side effects are not put in Prolog's order, and a choice point a pending cut
+could reach is not split at all.
+
 ## Prolog that trains
 
 **Coco is a Prolog that trains.** Most languages bolt machine learning

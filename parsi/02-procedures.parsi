@@ -203,7 +203,7 @@ END
 -- the same is what says there was nothing left to reclaim.
 PROCEDURE cocolog::vacuum()
 RETURNS Long
-REQUIRES cocolog::clauses, cocolog::props, cocolog::machines, cocolog::machine_state, cocolog::tensors
+REQUIRES cocolog::clauses, cocolog::props, cocolog::machines, cocolog::machine_state, cocolog::tensors, cocolog::answers, cocolog::hungry
 BEGIN
     DECLARE total AS Long = 0;
 
@@ -214,12 +214,16 @@ BEGIN
     TRUNCATE cocolog::clauses;
     TRUNCATE cocolog::props;
     TRUNCATE cocolog::tensors;
+    TRUNCATE cocolog::answers;
+    TRUNCATE cocolog::hungry;
 
     SELECT total = total + 1 FROM cocolog::clauses;
     SELECT total = total + 1 FROM cocolog::props;
     SELECT total = total + 1 FROM cocolog::machines;
     SELECT total = total + 1 FROM cocolog::machine_state;
     SELECT total = total + 1 FROM cocolog::tensors;
+    SELECT total = total + 1 FROM cocolog::answers;
+    SELECT total = total + 1 FROM cocolog::hungry;
 
     RETURN total;
 END
@@ -458,6 +462,124 @@ BEGIN
     TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
     RETURN found;
+END
+
+-- ---------------------------------------------------------------------------
+-- A query's answers, and the pieces a split makes of it (3.79.0)
+-- ---------------------------------------------------------------------------
+
+-- One piece of one answer, written by the turn that found it, in that
+-- turn's transaction. 01-schema.parsi says what each column is.
+PROCEDURE cocolog::answer_put(p_kb AS String, p_grp AS String, p_place AS Text,
+                              p_seq AS Long, p_part AS Int, p_kind AS Int, p_body AS Text)
+RETURNS Long
+REQUIRES cocolog::answers, cocolog::answers_seq
+BEGIN
+    DECLARE id AS Long = cocolog::answers_seq::NEXT();
+    INSERT INTO cocolog::answers VALUES (id, p_kb, p_grp, p_place, p_seq, p_part, p_kind, p_body);
+    RETURN id;
+END
+
+-- Every answer row of one query. Sorted by the client: place as text, then
+-- seq, then part.
+PROCEDURE cocolog::answers_of(p_kb AS String, p_grp AS String)
+RETURNS Void
+REQUIRES cocolog::answers
+BEGIN
+    SELECT place, seq, part, kind, body FROM cocolog::answers
+    WHERE kb == p_kb AND grp == p_grp;
+END
+
+-- Forgets one query's answers: `start' does, so a query started again under
+-- a name does not read the last run's, and `answers NAME forget' does.
+PROCEDURE cocolog::answers_forget(p_kb AS String, p_grp AS String)
+RETURNS Long
+REQUIRES cocolog::answers
+BEGIN
+    DECLARE total AS Long = 0;
+    SELECT total = total + 1 FROM cocolog::answers WHERE kb == p_kb AND grp == p_grp;
+    DELETE FROM cocolog::answers WHERE kb == p_kb AND grp == p_grp;
+    RETURN total;
+END
+
+-- A worker says it has nothing to do. Once: a second call while its row is
+-- there adds none.
+PROCEDURE cocolog::hungry_set(p_kb AS String, p_worker AS String)
+RETURNS Long
+REQUIRES cocolog::hungry, cocolog::hungry_seq
+BEGIN
+    DECLARE found AS Long = 0;
+    SELECT found = id FROM cocolog::hungry WHERE kb == p_kb AND worker == p_worker;
+    IF found == 0 BEGIN
+        SET found = cocolog::hungry_seq::NEXT();
+        INSERT INTO cocolog::hungry VALUES (found, p_kb, p_worker);
+    END
+    RETURN found;
+END
+
+-- A worker has work again.
+PROCEDURE cocolog::hungry_clear(p_kb AS String, p_worker AS String)
+RETURNS Long
+REQUIRES cocolog::hungry
+BEGIN
+    DECLARE total AS Long = 0;
+    SELECT total = total + 1 FROM cocolog::hungry WHERE kb == p_kb AND worker == p_worker;
+    DELETE FROM cocolog::hungry WHERE kb == p_kb AND worker == p_worker;
+    RETURN total;
+END
+
+-- A busy worker takes one hungry worker's row, to split its machine for it:
+-- the worker's name, or '' when nobody is waiting. The piece the split makes
+-- is that worker's (its note says so, `by:WORKER@TIME'). Two busy workers
+-- that take the same row both split, and the piece whose commit comes second
+-- is the one its worker takes -- the other waits for its owner's note to age,
+-- and is anybody's then: work queued, never work lost.
+PROCEDURE cocolog::hungry_take(p_kb AS String)
+RETURNS String
+REQUIRES cocolog::hungry
+BEGIN
+    DECLARE found AS String = '';
+    DECLARE empty AS String = '';
+    -- THE WORKER THAT HAS WAITED LONGEST, the row of the least id: the
+    -- cursor reads `low' as each row passes, so the WHERE keeps the least.
+    -- Kept as the last row the walk met, the first worker to say it was
+    -- hungry was never the one taken -- one worker of three took no turn.
+    DECLARE low AS Long = 9223372036854775807;
+    SELECT low = id, found = worker FROM cocolog::hungry WHERE kb == p_kb AND id < low;
+    IF found <> empty BEGIN
+        DELETE FROM cocolog::hungry WHERE kb == p_kb AND worker == found;
+    END
+    RETURN found;
+END
+
+-- The machines of a knowledge base with their notes: what a pool worker
+-- reads, at the default level and so without waiting on anybody's turn, to
+-- find a machine that is its own or nobody's. 01-schema.parsi's note column.
+PROCEDURE cocolog::machine_owners(p_kb AS String)
+RETURNS Void
+REQUIRES cocolog::machines
+BEGIN
+    SELECT name, status, note FROM cocolog::machines WHERE kb == p_kb;
+END
+
+-- One machine's note: what a pool worker that has just claimed a machine
+-- reads, to see whether another worker made it its own meanwhile.
+PROCEDURE cocolog::machine_note(p_name AS String)
+RETURNS String
+REQUIRES cocolog::machines
+BEGIN
+    DECLARE found AS String = '';
+    SELECT found = note FROM cocolog::machines WHERE name == p_name;
+    RETURN found;
+END
+
+-- The number for a new piece's name.
+PROCEDURE cocolog::piece_next()
+RETURNS Long
+REQUIRES cocolog::pieces_seq
+BEGIN
+    DECLARE id AS Long = cocolog::pieces_seq::NEXT();
+    RETURN id;
 END
 
 -- ---------------------------------------------------------------------------

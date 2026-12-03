@@ -26132,3 +26132,174 @@ NOT DONE. What the final pass holds could be cut in Cicili, which is frozen:
 its `sp` arguments, would keep a few conses a position where it keeps the
 whole stack. Proposed to the owner, not applied. Until then the heap a
 build wants grows with the C.
+
+## One query's search shared among workers, its answers rows of its turns (3.79.0)
+
+Asked: NOTDONE.md's entry on a worker's answers after its turn's commit,
+and the six questions of the post on distributed reasoning, built as the
+post answered them -- a split at the oldest choice point a split may take;
+disjoint pieces, transactional turns and answers as rows against
+duplicates; each turn and each split one transaction; copies that share
+no binding; work stealing at turn ends, a branch earning its split.
+
+A TURN'S ANSWERS ARE ROWS OF ITS OWN TRANSACTION. Through 3.78.22 a worker
+printed a turn's answers after its commit returned, and a worker killed
+between the two lost them: the turn had happened, and its answers were
+nowhere (2 runs in 9 of NOTDONE.md's kill test; a tenth lost six more in
+stdio's buffer). `cmd_step` now notes each answer as it comes -- the query
+written as the worker writes it, where it stands in Prolog's order, a
+count -- and writes the turn's answers into `cocolog::answers` in the
+turn's transaction, after its clauses and before its machine
+(`answer_put`, a row a 4000-byte part, cut on a character's boundary). The
+error that ended a piece is a row of its own (kind 1). `cocolog answers
+NAME [forget]` reads the rows of the query and every piece of it, sorts
+them into Prolog's order, says them up to the first error -- what a piece
+found past it is work a sequential run never did -- and says whether the
+query is done: none of its machines left. A worker flushes its output
+after each turn. `start` again under a name forgets the last run's rows
+and pieces, and `drop NAME` drops its pieces.
+
+A SPLIT GIVES ONE CHOICE POINT TO A MACHINE OF ITS OWN (`coco_split_find`,
+`coco_split_child`, `coco_split_parent` in lib/state.cicili, over a thawed
+copy, whose continuations are `'$k'` frames alone). The keeper is the
+machine with the choice point dead in place under a mark; the taker is a
+copy wound back to it, every frame below it dead, its next run a retry of
+it. Between them they cover the search once, and each has its own heap and
+trail. The choice point is the oldest of the frames no pending cut can
+take away -- in the continuation or in a frame above it, read through
+`,`, `;`, `|`, `->` and `*->` and their `'$cut'`s -- and no cut in its own
+continuation below it, with nothing below it but clause frames, walks,
+dead frames and the program's own goal frames (no catch, no cleanup, no
+`$/0` guard), no catch above it that backtracking would revive below it,
+and no inference or depth limit, nor a printer, on the machine. `cocolog
+split NAME` splits a suspended machine by hand.
+
+WHERE AN ANSWER STANDS. A machine carries a region of the search tree,
+`r` at the start, and its marks (section `P` of a frozen machine, after
+`D`; a blob with none is `r` with no marks, so an older machine thaws as it
+was). A split of region R leaves R0 to the part above the choice point, R1
+to the taker and R2 to the part below; the keeper moves to the region below
+a mark when backtracking passes the mark's frame (`coco_split_cross`, asked
+before each answer is noted). Sorted by region as text, a prefix first,
+then by the piece's count and the part, the rows of every piece are the
+answers one process would have printed.
+
+BETWEEN/3'S AND MEMBER/2'S ALTERNATIVES GO TO TWO PIECES
+(`coco_split_count`, `coco_split_divide`). Given away whole, a generator's
+alternatives made a chain: between(1, 12, X) split at X = 1 left the keeper
+one answer and the taker eleven, the taker split at X = 2 kept one and gave
+ten away, so a piece began one alternative after the one before it. The
+taker of `'$between_n'(N, L, X)` -- whose N answers after the one given
+are L+1 to L+N -- is now two copies, the frame's goal rewritten to
+`'$between_n'(K, L, X)` and to `'$between_n'(N-K, L+K, X)`, K = N // 2,
+the frame's heap mark raised over the new goal (a retry winds the heap back
+to the mark before it reads its goal); and of `'$member_'(T, X, H)` a new
+list of T's first K elements and the tail after them as it stands. Their
+regions are R10 and R11. The first half is the hungry worker's, the rest
+nobody's, and the next worker with nothing to do takes it.
+
+THE POOL, `cocolog --split work W` with no machine named (`cmd_pool`). A
+worker keeps the machine it runs, turn after turn, its saves noting it as
+its own (`by:W@T`). One with none says it is hungry (`cocolog::hungry`, a
+row a worker, said again every twenty polls), and a busy worker whose
+machine has run two full turns since it began or since its last split
+takes the oldest row at its turn's end (`hungry_take`) and splits for that
+worker, the piece noted `for:` it, in the turn's own transaction. A worker
+picks a machine by reading the machines and their notes (`machine_owners`,
+`pool_pick`): its own, else one nobody's, else one whose owner's note has
+gone stale (`for:` after 5 s, `by:` after 60 s), and claims it by name; a
+claim that waited on another worker's turn finds that worker's fresh note
+and lets the machine go. It stops when the knowledge base has no machine.
+A turn that failed ends its machine, not the worker. The pieces are named
+`NAME#N` (`cocolog::pieces_seq`), and a name holding `#` starts no query.
+
+A TURN'S MACHINE IS SAVED WITHOUT ITS GARBAGE. A run collects only once its
+heap passes the collector's floor, four million cells (32 MB), so a turn of
+a hundred thousand inferences ended with every cell its run had made, and
+the freeze wrote them into the store as text: a turn of spin/1 saved 95
+chunks, the next 169, where 11 were live. `cmd_step` now collects a machine
+stopped at its budget before it saves it or splits it -- at a step's end,
+its continuation flushed, holding no cell but the engine's `query`. Every
+turn of that query saves 11 chunks, and one worker ran it (24 answers,
+`--steps 100000`) in 2.0 s where it took 3.7 (COCOLOG_GC_CELLS=20000, the
+check before the change: 2.4 s).
+
+THE STORE. `cocolog::answers` and `cocolog::hungry` with their sequences
+and `cocolog::pieces_seq` (parsi/01-schema.parsi); `answer_put`,
+`answers_of`, `answers_forget`, `hungry_set`, `hungry_clear`,
+`hungry_take`, `piece_next`, `machine_owners` and `machine_note`
+(parsi/02-procedures.parsi); `vacuum` takes the two tables. The embedded
+store defines the tables by hand (embed/embed.cicili): ZiguratIP tracks
+its copies of the generated tables in MVCCS-cicili/generated, so `make
+schema` now copies only over a copy that is there (parsi/build.sh), and
+ZiguratIP's tree stays clean.
+
+MEASURED. On this box (4 vCPUs, the server on 2160), each round the
+arrangements back to back. One worker sleeps 20 ms after each turn
+(`COCO_YIELD_US`), which workers taking turns hide.
+
+| query | one worker | three taking turns | three `--split`, whole | three `--split`, halves |
+|---|---|---|---|---|
+| 24 answers of 200 000 inferences, `--steps 100000`, before the collection | 3.64-3.69 s | 2.67-2.93 s | 2.93-3.17 s | -- |
+| the same, collected | 2.00 s | 1.14-1.15 s | 1.27-1.28 s | -- |
+| 12 answers of 12 million, `--steps 3000000` | 4.85-5.09 s | 3.96-4.64 s | 2.27-2.48 s | 1.68-2.12 s |
+| the same, `--steps 1000000` | -- | 5.92-6.20 s | -- | 2.15-2.41 s |
+
+Every `--split` run gave its answers once each, in Prolog's order. On the
+first query a turn's work is 2.7 ms of a turn of about 20: the store's
+work dominates, and splitting gains nothing. On the second a turn computes
+some 80 ms: whole, the split pieces formed the chain above (11 splits,
+turns 15 to 25 a worker); in halves, 3 or 4 splits and 14 to 24 turns a
+worker, 2.0 to 2.4 times the speed of three taking turns (five rounds),
+and 2.5 to 2.8 times at `--steps 1000000`, where taking turns pays the
+store's work three times as often.
+
+A READING REFUTED. A development version of the pool claimed through
+`cocolog::machine_claim`, and a worker waited 60 s on a machine another
+worker held while a free one stood beside it; read then as the claim's
+SERIALIZABLE walk waiting on every held row. On the finished code the
+same experiment -- a worker holding one machine through turns of 4 million
+inferences, a second `work` with no machine named and turns of 10 -- took
+the free machine 1 157 times in 60 s and never waited, and a held machine
+saved last, or first, made no difference. The wait was the development
+version's, and the claim is by name for the reasons `cmd_pool`'s comment
+gives.
+
+THE SIX QUESTIONS, AS BUILT.
+1. Partitioning: the oldest choice point a split may take, at a turn's
+   end; between/3's and member/2's alternatives halved.
+2. Duplicates: the pieces cover the search once; a turn is one
+   transaction, so a turn done again is a turn rolled back; an answer is a
+   row of its turn.
+3. MVCC: a split is one transaction with its turn -- the keeper's save,
+   the taker's insert, the hungry row taken. One snapshot for all the
+   pieces is NOT DONE: it needs ZiguratIP (NOTDONE.md).
+4. Failure during a commit: nothing of a turn, its answers or its split
+   stands until the commit does; the kill test below.
+5. Shared bindings: a piece is a copy with its own heap and trail; nothing
+   bound after the split crosses.
+6. Load balance: work stealing at turn ends, two full turns to earn a
+   split, halves for the two generators.
+
+PROVED. test/distribute.pl, a case of its own (8 sections, 35 checks;
+SKIPs with no server): the answers of a query read back from the store in
+order; a split's pieces and their pieces' pieces, three splits deep, give
+24 answers once each in Prolog's order; member/2's six alternatives three
+and three; the first error ends the query where a sequential run ends it
+(the pieces past it found answers, which are not said); a choice point
+under an if-then-else's condition is refused and the query is the one it
+was; four workers killed with `kill -9` at 90, 150, 260 and 330 ms lose
+no answer and repeat none; three `--split` workers share a query, a busy
+one splitting for the others, and leave no piece; and the same through an
+embedded store. Each case run alone, GREEN: lint (79 s), distribute (5 s),
+groups (12 s), store-lock (238 s, its refusal sweeps over `step`), the
+`state` and `zigurat` binaries, engine (35 s), vacuum, ruler and meter.
+`cocolog vacuum` and `answers ... forget` through an embedded store by
+hand. `make test` not run: the owner's to ask for.
+
+NOT DONE. NOTDONE.md's entry, "What a query's pieces cannot do apart": one
+snapshot for all the pieces; side effects in Prolog's order; choice points
+a pending cut, catch or cleanup can reach; speculative work past an error;
+other choice points given away whole; AND-parallelism; a hungry row left by
+a killed worker; a piece whose worker was killed waiting for its note to
+go stale.

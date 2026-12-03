@@ -73,6 +73,32 @@
   (decl) (func coco_thaw ((coco_engine * e) (coco_machine * m) (coco_store * st)
                         (const char * text)) (out int))
 
+  ;;; A SPLIT (3.79.0), below: the choice point of E a split may give away
+  ;;; -- the oldest no pending cut, catch, cleanup or guard can reach -- or
+  ;;; -1. Asked of a thawed machine, whose continuations are frames alone.
+  (decl) (func coco_split_find ((coco_engine * e)) (out i64))
+  ;;; E, a copy of the machine, made the piece that takes choice point I:
+  ;;; wound back to it, every frame below it dead, and its next run a retry
+  ;;; of it. Its place among the pieces is its caller's to set.
+  (decl) (func coco_split_child ((coco_engine * e) (size_t i)) (out int))
+  ;;; E, the machine itself, made the piece that keeps the rest: choice
+  ;;; point I dead in place under a mark, the region it stood in cut in
+  ;;; three. The taker's region into CHILD, malloc'd. 0 when memory refused.
+  (decl) (func coco_split_parent ((coco_engine * e) (size_t i) (char ** child)) (out int))
+  ;;; The marks backtracking has passed taken off, the machine's region the
+  ;;; one below the last: asked before each answer is placed.
+  (decl) (func coco_split_cross ((coco_engine * e)))
+  ;;; The region M stands in.
+  (decl) (func coco_split_place ((coco_machine * m)) (out const char *))
+  ;;; How many alternatives choice point I of E holds that a split may
+  ;;; divide between two pieces: between/3's and member/2's, two or more;
+  ;;; 0 for any other.
+  (decl) (func coco_split_count ((coco_engine * e) (size_t i)) (out u64))
+  ;;; Choice point I of E, a taker's (`coco_split_child'), rewritten to hold
+  ;;; the first K of its alternatives (PART 0) or the rest (PART 1). 0 when
+  ;;; memory refused.
+  (decl) (func coco_split_divide ((coco_engine * e) (size_t i) (u64 k) (int part)) (out int))
+
   ) ; decl-state
 
 
@@ -289,6 +315,25 @@
           (coco_sb_put_sz b (cast size_t (-> (-> e m) dclev))) (coco_sb_putc b (cast char 32))
           (coco_sb_put_sz b (cast size_t (-> (-> e m) dlptag))) (coco_sb_putc b (cast char 32))
           (coco_sb_put_sz b (cast size_t (-> e dbase))) (coco_sb_putc b (cast char 10))
+
+          ;; WHERE THE MACHINE STANDS AMONG ITS QUERY'S PIECES (3.79.0): its
+          ;; region of the search, the answers it has put out, its inference
+          ;; count at its last split, the splits it made, and the mark of
+          ;; each choice point it gave away -- its height, its tag and the
+          ;; region below it (`coco_split_*' below). Last, as `D' is.
+          (coco_sb_put b "P ")
+          (let ((const char * pl . #'(? (== (-> m dplace) nil) "r" (-> m dplace))))
+            (coco_sb_put_name b pl (strlen pl)))
+          (coco_sb_putc b (cast char 32))
+          (coco_sb_put_sz b (cast size_t (-> m dseq)))    (coco_sb_putc b (cast char 32))
+          (coco_sb_put_sz b (cast size_t (-> m dlast)))   (coco_sb_putc b (cast char 32))
+          (coco_sb_put_sz b (cast size_t (-> m dsplits))) (coco_sb_putc b (cast char 32))
+          (coco_sb_put_sz b (-> m dnm)) (coco_sb_putc b (cast char 10))
+          (for ((size_t i . 0)) (< i (-> m dnm)) ((++ i))
+            (coco_sb_put_sz b ($ (nth i (-> m dms)) at))  (coco_sb_putc b (cast char 32))
+            (coco_sb_put_sz b (cast size_t ($ (nth i (-> m dms)) tag))) (coco_sb_putc b (cast char 32))
+            (coco_sb_put_name b ($ (nth i (-> m dms)) below) (strlen ($ (nth i (-> m dms)) below)))
+            (coco_sb_putc b (cast char 10)))
 
           (return (? (== ($ (cof b) s) nil) 0 1))))
 
@@ -648,6 +693,40 @@
                     (set (-> e dbase) (coco_scan_u64 (aof z) 10))
                     (if (!= on 0) (coco_depth_on e)))))
 
+          ;; ---- where it stands among its query's pieces (3.79.0), if it
+          ;; says; the root region before, with no answers put out and no
+          ;; split made, which every machine frozen until then was ----
+          (if (and ok (not ($ z bad)))
+              (if (coco_scan_section (aof z) 80)           ; `P'
+                  (block
+                   (if (not (coco_scan_name (aof z) (aof nm))) (set ok 0))
+                   (if ok
+                       (block
+                        (set (-> m dplace) (strdup (? (== ($ nm s) nil) "r" ($ nm s))))
+                        (if (== (-> m dplace) nil) (set ok 0))))
+                   (if ok
+                       (let ((size_t nm2 . 0))
+                         (set (-> m dseq) (coco_scan_u64 (aof z) 10))
+                         (set (-> m dlast) (coco_scan_u64 (aof z) 10))
+                         (set (-> m dsplits) (coco_scan_u64 (aof z) 10))
+                         (set nm2 (cast size_t (coco_scan_u64 (aof z) 10)))
+                         ;; a count no image this reads could have written
+                         (if (> nm2 (-> e nchoices)) (set ok 0))
+                         (if (and ok (> nm2 0))
+                             (block
+                              (set (-> m dms) (cast (coco_dmark *) (calloc nm2 (sizeof coco_dmark))))
+                              (if (== (-> m dms) nil) (set ok 0) (set (-> m dcap) nm2))))
+                         (for ((size_t i . 0)) (and ok (< i nm2)) ((++ i))
+                           (let ((size_t at . #'(cast size_t (coco_scan_u64 (aof z) 10)))
+                                 (u64 tag . #'(coco_scan_u64 (aof z) 10)))
+                             (if (not (coco_scan_name (aof z) (aof nm))) (block (set ok 0) break))
+                             (set ($ (nth i (-> m dms)) at) at)
+                             (set ($ (nth i (-> m dms)) tag) tag)
+                             (set ($ (nth i (-> m dms)) below)
+                                  (strdup (? (== ($ nm s) nil) "r" ($ nm s))))
+                             (if (== ($ (nth i (-> m dms)) below) nil) (block (set ok 0) break))
+                             (set (-> m dnm) (+ i 1)))))))))
+
           (coco_sb_free (aof nm))
           ;; AN OPEN CALL WHOSE PREDICATE COULD NOT BE READ BACK (2.11.1):
           ;; its frame names positions in a clause list the knowledge base
@@ -668,6 +747,449 @@
           (if (not (-> m ids_ready)) (coco_ids_fill m))
           (set (-> e dgh) (-> e nchoices))
           (coco_det_unwound e)
+          (return 1)))
+
+  ;;; ---- splitting a machine's search (3.79.0) ------------------------------
+  ;;;
+  ;;; A SPLIT GIVES ONE CHOICE POINT'S ALTERNATIVES TO A MACHINE OF THEIR OWN.
+  ;;; A machine's remaining search is, in Prolog's order, the work above a
+  ;;; choice point I (the current branch and every frame above I), then I's
+  ;;; alternatives, then the frames below I. The piece that keeps the rest
+  ;;; is the machine with I dead in place; the piece that takes I is a copy
+  ;;; wound back to I with every frame below it dead, whose next run is a
+  ;;; retry of I. The two cover the search once between them, so no answer
+  ;;; comes twice, and each copy has its own heap and trail: bindings made
+  ;;; before the split are in both, and none made after it crosses.
+  ;;;
+  ;;; WHAT MAY NOT BE SPLIT is what the two halves cannot do apart:
+  ;;;   - a cut that would take I away -- in the continuation or in a frame
+  ;;;     above I, at a height of I or below -- since the taker would then
+  ;;;     find answers a sequential run never reaches; nor one in I's own
+  ;;;     continuation below I, which would prune the keeper's frames
+  ;;;     (`$cut', `$softcut' and the `!' of an if-then-else's condition,
+  ;;;     `once/1', `\+' among them: each is a cut of its frame's height);
+  ;;;   - a catch, a cleanup (setup_call_cleanup/3) or a $/0 guard below
+  ;;;     I, or a catch above I that backtracking would revive below it: a
+  ;;;     ball the taker raised would have unwound the keeper's frames;
+  ;;;   - a machine under call_with_inference_limit/3 or a depth limit,
+  ;;;     whose count is one search's.
+  ;;; Everything is read from the frames as they stand, so the check is a
+  ;;; thawed machine's -- no environment, every continuation `'$k'' frames.
+
+  ;;; THE LOWEST HEIGHT A CUT IN GOAL G MAY CUT TO, B its word's height:
+  ;;; `!' to B, `'$cut'(H)' and `'$softcut'(H)' to H, and the parts of a
+  ;;; construct a cut passes into -- `,' `;' `|' `->' `*->', a condition's
+  ;;; too, which only refuses more -- each read the same way. Every other
+  ;;; goal is opaque to a cut (call/N, catch/3, \+, findall/3: their goals
+  ;;; run under a barrier of their own). All ones for none; a goal too big
+  ;;; to read through sets BAD, which refuses the split.
+  (static)
+  (func coco_split_goal_floor ((coco_machine * m) (size_t g) (u64 b) (int * bad)) (out u64)
+        (let ((u64 lo . #'(cast u64 -1)) (size_t n . 1) (size_t seen . 0)
+              (size_t st [256]))
+          (set (nth 0 st) g)
+          (while (> n 0)
+            (set n (- n 1))
+            (set seen (+ seen 1))
+            (if (> seen 100000) (block (set (cof bad) 1) (return 0)))
+            (let ((size_t c . #'(coco_deref m (nth n st)))
+                  (u64 w . 0))
+              (set w (nth c (-> m heap)))
+              (cond
+                ((coco-tag-is ATOM w)
+                 (if (and (== (cast u64 (coco-payload w)) (coco-id m "!")) (< b lo))
+                     (set lo b)))
+                ((coco-tag-is FUN w)
+                 (let ((u64 nid . #'(coco_name_of m c)) (u32 ar . #'(coco_arity m c)))
+                   (cond
+                     ((and (== ar 1) (or (== nid (coco-id m "$cut")) (== nid (coco-id m "$softcut"))))
+                      (let ((u64 h . #'(cast u64 (coco-signed-payload
+                                                  (nth (coco_deref m (coco_arg m c 0)) (-> m heap))))))
+                        (if (< h lo) (set lo h))))
+                     ((and (== ar 2) (or (== nid (coco-id m ",")) (== nid (coco-id m ";"))
+                                         (== nid (coco-id m "|")) (== nid (coco-id m "->"))
+                                         (== nid (coco-id m "*->"))))
+                      (block
+                       (if (> (+ n 2) 256) (block (set (cof bad) 1) (return 0)))
+                       (set (nth n st) (coco_arg m c 0))
+                       (set (nth (+ n 1) st) (coco_arg m c 1))
+                       (set n (+ n 2))))))))))
+          (return lo)))
+
+  ;;; Continuations share their tails, so the floor of each `'$k'' frame read
+  ;;; is kept, by its cell, in a table of its own.
+  (struct coco_split_memo
+    (member size_t * keys)
+    (member u64 *    vals)
+    (member size_t   cap)
+    (member size_t   n)
+    ;; set where a continuation could not be read through: no split then
+    (member int      bad))
+
+  (static)
+  (func coco_split_memo_slot ((coco_split_memo * mm) (size_t key)) (out size_t)
+        ;; the high bits of the product: a frame's cells are four apart, and
+        ;; the low bits of their keys' products would use a quarter of the
+        ;; table
+        (let ((size_t i . #'(bitand (>> (* (cast u64 key) (cast u64 0x9E3779B97F4A7C15)) 29)
+                                    (- (-> mm cap) 1))))
+          (while (and (!= (nth i (-> mm keys)) 0) (!= (nth i (-> mm keys)) (+ key 1)))
+            (set i (bitand (+ i 1) (- (-> mm cap) 1))))
+          (return i)))
+
+  ;;; 0 when memory refused
+  (static)
+  (func coco_split_memo_put ((coco_split_memo * mm) (size_t key) (u64 v)) (out int)
+        (if (>= (* 2 (+ (-> mm n) 1)) (-> mm cap))
+            (let ((coco_split_memo nw))
+              (set ($ nw cap) (? (== (-> mm cap) 0) 1024 (* 2 (-> mm cap))))
+              (set ($ nw n) 0)
+              (set ($ nw keys) (cast (size_t *) (calloc ($ nw cap) (sizeof size_t))))
+              (set ($ nw vals) (cast (u64 *) (calloc ($ nw cap) (sizeof u64))))
+              (if (or (== ($ nw keys) nil) (== ($ nw vals) nil))
+                  (block (free ($ nw keys)) (free ($ nw vals)) (return 0)))
+              (for ((size_t i . 0)) (< i (-> mm cap)) ((++ i))
+                (if (!= (nth i (-> mm keys)) 0)
+                    (let ((size_t s . #'(coco_split_memo_slot (aof nw) (- (nth i (-> mm keys)) 1))))
+                      (set (nth s ($ nw keys)) (nth i (-> mm keys)))
+                      (set (nth s ($ nw vals)) (nth i (-> mm vals)))
+                      (set ($ nw n) (+ ($ nw n) 1)))))
+              (free (-> mm keys))
+              (free (-> mm vals))
+              (set (cof mm) nw)))
+        (let ((size_t s . #'(coco_split_memo_slot mm key)))
+          (if (== (nth s (-> mm keys)) 0) (set (-> mm n) (+ (-> mm n) 1)))
+          (set (nth s (-> mm keys)) (+ key 1))
+          (set (nth s (-> mm vals)) v)
+          (return 1)))
+
+  ;;; THE LOWEST HEIGHT A CUT ON CONTINUATION K MAY CUT TO: each `'$k''
+  ;;; frame's goal under its word, down to the continuation's end -- an atom,
+  ;;; `[]'. Anything else there (an environment's position, which a thawed
+  ;;; machine holds none of) and memory refused set MM's BAD, which refuses.
+  (static)
+  (func coco_split_k_floor ((coco_engine * e) (coco_split_memo * mm) (size_t k)) (out u64)
+        (let ((coco_machine * m . #'(-> e m))
+              (u64 kf . #'(coco-cell FUN (coco-fid m "$k" 3)))
+              (size_t * path . nil) (size_t np . 0) (size_t pcap . 0)
+              (u64 v . #'(cast u64 -1)) (size_t c . 0))
+          (set c (coco_deref m k))
+          (while 1
+            (if (!= (nth c (-> m heap)) kf)
+                (block (if (not (coco-tag-is ATOM (nth c (-> m heap))))
+                           (block (set (-> mm bad) 1) (set v 0)))
+                       break))
+            (if (> (-> mm cap) 0)
+                (let ((size_t s . #'(coco_split_memo_slot mm c)))
+                  (if (== (nth s (-> mm keys)) (+ c 1))
+                      (block (set v (nth s (-> mm vals))) break))))
+            (if (== np pcap)
+                (let ((size_t * grown . #'(cast (size_t *)
+                                               (realloc path (* (sizeof size_t) (? (== pcap 0) 64 (* 2 pcap)))))))
+                  (if (== grown nil) (block (free path) (set (-> mm bad) 1) (return 0)))
+                  (set path grown)
+                  (set pcap (? (== pcap 0) 64 (* 2 pcap)))))
+            (set (nth np path) c)
+            (set np (+ np 1))
+            (set c (coco_deref m (coco_arg m c 2))))
+          ;; the frames read, from the deepest back: each the least of its
+          ;; goal's and what follows it
+          (while (> np 0)
+            (set np (- np 1))
+            (let ((size_t f . #'(nth np path))
+                  (u64 b . 0) (u64 gf . 0))
+              (set b (cast u64 (coco-bar-low (cast size_t (coco-signed-payload
+                                                            (nth (coco_deref m (coco_arg m f 1)) (-> m heap)))))))
+              (set gf (coco_split_goal_floor m (coco_arg m f 0) b (aof (-> mm bad))))
+              (if (< gf v) (set v gf))
+              (if (not (coco_split_memo_put mm f v))
+                  (block (free path) (set (-> mm bad) 1) (return 0)))))
+          (free path)
+          (return v)))
+
+  ;;; Whether a frame may stand below the choice point given away: a clause
+  ;;; frame, a walk, one dead, or a goal frame whose alternative is the
+  ;;; program's -- not a $/0 guard's nor a cleanup's.
+  (static)
+  (func coco_split_below_ok ((coco_engine * e) (size_t j)) (out int)
+        (let ((coco_machine * m . #'(-> e m))
+              (coco_choice * c . #'(aof (nth j (-> e choices)))))
+          (if (or (== (-> c kind) COCO_CH_CLAUSE) (== (-> c kind) COCO_CH_DEAD)
+                  (== (-> c kind) COCO_CH_DB) (== (-> c kind) COCO_CH_WALK))
+              (return 1))
+          (if (!= (-> c kind) COCO_CH_GOAL) (return 0))
+          (let ((size_t a . #'(coco_deref m (-> c call))) (u64 w . 0))
+            (set w (nth a (-> m heap)))
+            (if (or (== w (coco-cell FUN (coco-fid m "$det_fail" 2)))
+                    (== w (coco-cell FUN (coco-fid m "$det_fail0" 1))))
+                (return 0))
+            (if (and (coco-tag-is FUN w) (== (coco_arity m a) 2)
+                     (== (coco_name_of m a) (coco_intern m "$scc_fail")))
+                (return 0))
+            (return 1))))
+
+  (func coco_split_find ((coco_engine * e)) (out i64)
+        (let ((coco_machine * m . #'(-> e m))
+              (size_t nc . #'(-> e nchoices))
+              (size_t firstbad . 0) (i64 found . -1)
+              (u64 * fl . nil) (u64 top . 0) (u64 suf . 0) (u64 rmin . 0)
+              (coco_split_memo mm))
+          (if (== nc 0) (return -1))
+          ;; a count that is one search's, and a printer's frames
+          (if (or (!= (-> e ilim) 0) (bitand (-> e tclock) 2) (-> e trace)) (return -1))
+          (if (not (-> m ids_ready)) (coco_ids_fill m))
+          ;; the frames below which nothing may stand but plain choice points
+          (while (and (< firstbad nc) (coco_split_below_ok e firstbad))
+            (set firstbad (+ firstbad 1)))
+          (memset (aof mm) 0 (sizeof coco_split_memo))
+          (set fl (cast (u64 *) (calloc nc (sizeof u64))))
+          (if (== fl nil) (return -1))
+          ;; each frame's floor: its continuation's, and a goal frame's
+          ;; alternative under the frame's word
+          (for ((size_t j . 0)) (< j nc) ((++ j))
+            (let ((coco_choice * c . #'(aof (nth j (-> e choices))))
+                  (u64 f . 0))
+              (set f (coco_split_k_floor e (aof mm) (-> c goals)))
+              (if (== (-> c kind) COCO_CH_GOAL)
+                  (let ((u64 af . #'(coco_split_goal_floor m (-> c call)
+                                                          (cast u64 (coco-bar-low (-> c barrier)))
+                                                          (aof ($ mm bad)))))
+                    (if (< af f) (set f af))))
+              (set (nth j fl) f)))
+          (set top (coco_split_k_floor e (aof mm) (-> e goals)))
+          ;; a continuation that could not be read through is no place to
+          ;; cut: nothing is split
+          (if ($ mm bad)
+              (block (free fl) (free ($ mm keys)) (free ($ mm vals)) (return -1)))
+          ;; from the top down: SUF the least floor over the continuation and
+          ;; every frame above J, RMIN the least frame a catch above J would
+          ;; revive; the lowest J that passes is kept
+          (set suf top)
+          (set rmin (cast u64 -1))
+          (let ((size_t j . nc))
+            (while (> j 0)
+              (set j (- j 1))
+              (let ((coco_choice * c . #'(aof (nth j (-> e choices)))))
+                (if (and (<= j firstbad)
+                         (or (== (-> c kind) COCO_CH_CLAUSE)
+                             (and (== (-> c kind) COCO_CH_GOAL) (coco_split_below_ok e j)))
+                         (>= (nth j fl) (cast u64 j))
+                         (> suf (cast u64 j))
+                         (> rmin (cast u64 j)))
+                    (set found (cast i64 j)))
+                (if (< (nth j fl) suf) (set suf (nth j fl)))
+                (if (and (== (-> c kind) COCO_CH_CATCH_RETRY) (< (cast u64 (-> c clause_ix)) rmin))
+                    (set rmin (cast u64 (-> c clause_ix)))))))
+          (free fl)
+          (free ($ mm keys))
+          (free ($ mm vals))
+          (return found)))
+
+  (func coco_split_child ((coco_engine * e) (size_t i)) (out int)
+        (let ((coco_machine * m . #'(-> e m))
+              (coco_choice * c . #'(aof (nth i (-> e choices)))))
+          ;; wound back to where the choice point stood: what was bound since
+          ;; unbound, what was built since gone
+          (coco_undo_to m (-> c trail_mark))
+          (set (-> m heap_len) (-> c heap_mark))
+          (set (-> e goals) (-> c goals))
+          ;; the keeper's frames: dead in place, so the heights every
+          ;; barrier names stay what they were
+          (for ((size_t j . 0)) (< j i) ((++ j))
+            (set ($ (nth j (-> e choices)) kind) COCO_CH_DEAD))
+          (set (-> e nchoices) (+ i 1))
+          (set (-> e resume) 1)
+          (set (-> e halted) 0)
+          (set (-> e ncleanup) 0)
+          ;; none of the keeper's marks is the taker's
+          (for ((size_t j . 0)) (< j (-> m dnm)) ((++ j))
+            (free ($ (nth j (-> m dms)) below)))
+          (set (-> m dnm) 0)
+          (set (-> m dsplits) 0)
+          (set (-> m dlast) (- (-> e steps) (-> e frees)))
+          (return 1)))
+
+  (func coco_split_parent ((coco_engine * e) (size_t i) (char ** child)) (out int)
+        (let ((coco_machine * m . #'(-> e m))
+              (size_t k . 0) (int over . 0) (const char * r . nil) (size_t rl . 0)
+              (char * r0 . nil) (char * r1 . nil) (char * r2 . nil) (u64 tag . 0))
+          ;; the region I stands in: the one below the lowest mark above it,
+          ;; or the machine's own above every mark
+          (while (and (< k (-> m dnm)) (<= ($ (nth k (-> m dms)) at) i)) (set k (+ k 1)))
+          (set over (< k (-> m dnm)))
+          (set r (? over ($ (nth k (-> m dms)) below) (-> m dplace)))
+          (if (== r nil) (set r "r"))
+          (set rl (strlen r))
+          (set r0 (cast (char *) (malloc (+ rl 2))))
+          (set r1 (cast (char *) (malloc (+ rl 2))))
+          (set r2 (cast (char *) (malloc (+ rl 2))))
+          (if (and (!= r0 nil) (!= r1 nil) (!= r2 nil) (== (-> m dnm) (-> m dcap)))
+              (let ((size_t cap . #'(? (== (-> m dcap) 0) 8 (* 2 (-> m dcap))))
+                    (coco_dmark * grown . #'(cast (coco_dmark *)
+                                                  (realloc (cast (void *) (-> m dms))
+                                                           (* cap (sizeof coco_dmark))))))
+                (if (== grown nil)
+                    (block (free r0) (set r0 nil))
+                  (block (set (-> m dms) grown) (set (-> m dcap) cap)))))
+          (if (or (== r0 nil) (== r1 nil) (== r2 nil))
+              (block (free r0) (free r1) (free r2) (return 0)))
+          ;; R0 above I, R1 the taker's, R2 below I: sorted as text, the three
+          ;; are the order a sequential run would visit them in
+          (memcpy r0 r rl) (set (nth rl r0) (cast char 48)) (set (nth (+ rl 1) r0) (cast char 0))
+          (memcpy r1 r rl) (set (nth rl r1) (cast char 49)) (set (nth (+ rl 1) r1) (cast char 0))
+          (memcpy r2 r rl) (set (nth rl r2) (cast char 50)) (set (nth (+ rl 1) r2) (cast char 0))
+          (if over
+              (block (free ($ (nth k (-> m dms)) below))
+                     (set ($ (nth k (-> m dms)) below) r0))
+            (block (free (-> m dplace))
+                   (set (-> m dplace) r0)))
+          ;; the mark, in its place by height
+          (memmove (cast (void *) (aof (nth (+ k 1) (-> m dms))))
+                   (cast (const void *) (aof (nth k (-> m dms))))
+                   (* (- (-> m dnm) k) (sizeof coco_dmark)))
+          (set (-> m dsplits) (+ (-> m dsplits) 1))
+          (set tag (bitor (<< (cast u64 1) 62) (-> m dsplits)))
+          (set ($ (nth k (-> m dms)) at) i)
+          (set ($ (nth k (-> m dms)) tag) tag)
+          (set ($ (nth k (-> m dms)) below) r2)
+          (set (-> m dnm) (+ (-> m dnm) 1))
+          ;; and the choice point dead in place, its tag where the next
+          ;; clause stood
+          (set ($ (nth i (-> e choices)) kind) COCO_CH_DEAD)
+          (set ($ (nth i (-> e choices)) clause_ix) (cast size_t tag))
+          (set (-> m dlast) (- (-> e steps) (-> e frees)))
+          (set (cof child) r1)
+          (return 1)))
+
+  (func coco_split_cross ((coco_engine * e))
+        (let ((coco_machine * m . #'(-> e m)))
+          (while (> (-> m dnm) 0)
+            (let ((coco_dmark * d . #'(aof (nth (- (-> m dnm) 1) (-> m dms)))))
+              (if (and (< (-> d at) (-> e nchoices))
+                       (== ($ (nth (-> d at) (-> e choices)) kind) COCO_CH_DEAD)
+                       (== (cast u64 ($ (nth (-> d at) (-> e choices)) clause_ix)) (-> d tag)))
+                  (return))
+              (free (-> m dplace))
+              (set (-> m dplace) (-> d below))
+              (set (-> d below) nil)
+              (set (-> m dnm) (- (-> m dnm) 1))))))
+
+  (func coco_split_place ((coco_machine * m)) (out const char *)
+        (return (? (== (-> m dplace) nil) "r" (-> m dplace))))
+
+  ;;; ---- a generator's alternatives divided (3.79.0) ------------------------
+  ;;;
+  ;;; GIVEN AWAY WHOLE, A GENERATOR'S ALTERNATIVES MAKE A CHAIN. between(1,
+  ;;; 12, X) split at X = 1 leaves the keeper one answer and the taker
+  ;;; eleven; the taker, split at X = 2 once it has earned it, keeps one and
+  ;;; gives ten away; so a piece begins at every split, one alternative
+  ;;; apart, and three workers over twelve costly answers ran the query 1.7
+  ;;; to 1.8 times as fast as three taking turns, where halves run it 2.0
+  ;;; to 2.4 times as fast (STATUS.md). So the choice points of the two
+  ;;; generators the library writes as clause frames go to two pieces, the
+  ;;; first half of their alternatives and the rest, each a copy of the
+  ;;; taker whose frame's goal is rewritten to hold its part: between/3's
+  ;;; '$between_n'(N, L, X), whose N answers after the one given are L+1 to
+  ;;; L+N, and member/2's '$member_'(T, X, H), whose answers after the one
+  ;;; given are T's elements. Any other choice point is given away whole.
+
+  ;;; Which generator choice point I of E is, by its goal and its next
+  ;;; clause, the library's last: 1 between/3's, 2 member/2's, 0 neither. A
+  ;;; thawed machine's store holds no clause yet to ask.
+  (static)
+  (func coco_split_gen ((coco_engine * e) (size_t i)) (out int)
+        (let ((coco_machine * m . #'(-> e m))
+              (coco_choice * c . #'(aof (nth i (-> e choices))))
+              (size_t a . 0) (const char * nm . nil))
+          (if (!= (-> c kind) COCO_CH_CLAUSE) (return 0))
+          (set a (coco_deref m (-> c call)))
+          (if (or (not (coco-tag-is FUN (nth a (-> m heap)))) (!= (coco_arity m a) 3)) (return 0))
+          (set nm (coco_atom_name m (coco_name_of m a)))
+          (if (and (== 0 (strcmp nm "$between_n")) (== (-> c clause_ix) 4)) (return 1))
+          (if (and (== 0 (strcmp nm "$member_")) (== (-> c clause_ix) 1)) (return 2))
+          (return 0)))
+
+  ;;; How many elements the proper list T holds; 0 for a partial list, and
+  ;;; for a cyclic one, which is longer than the heap
+  (static)
+  (func coco_split_list_len ((coco_machine * m) (size_t t)) (out u64)
+        (let ((u64 n . 0))
+          (set t (coco_deref m t))
+          (while (coco_is_cons m t)
+            (set n (+ n 1))
+            (if (> n (cast u64 (-> m heap_len))) (return 0))
+            (set t (coco_deref m (coco_arg m t 1))))
+          (return (? (coco_is_nil m t) n 0))))
+
+  (func coco_split_count ((coco_engine * e) (size_t i)) (out u64)
+        (let ((coco_machine * m . #'(-> e m))
+              (int g . #'(coco_split_gen e i))
+              (size_t a . 0))
+          (if (== g 0) (return 0))
+          (set a (coco_deref m ($ (nth i (-> e choices)) call)))
+          (if (== g 1)
+              (let ((size_t n . #'(coco_deref m (coco_arg m a 0)))
+                    (size_t l . #'(coco_deref m (coco_arg m a 1)))
+                    (i64 nv . 0) (i64 lv . 0))
+                ;; a count past 64 bits is A+B and no bound inf, given away
+                ;; whole; L+N is between/3's upper bound, which a long holds
+                (if (or (not (coco-is-int (nth n (-> m heap))))
+                        (not (coco-is-int (nth l (-> m heap)))))
+                    (return 0))
+                (set nv (coco_int_val m (nth n (-> m heap))))
+                (set lv (coco_int_val m (nth l (-> m heap))))
+                (if (or (< nv 2) (> lv (- 9223372036854775807 nv))) (return 0))
+                (return (cast u64 nv))))
+          (let ((u64 n . #'(coco_split_list_len m (coco_arg m a 0))))
+            (return (? (>= n 2) n 0)))))
+
+  (func coco_split_divide ((coco_engine * e) (size_t i) (u64 k) (int part)) (out int)
+        (let ((coco_machine * m . #'(-> e m))
+              (int g . #'(coco_split_gen e i))
+              (size_t a . 0) (size_t nw . 0) (size_t args [3]))
+          (if (== g 0) (return 0))
+          (set a (coco_deref m ($ (nth i (-> e choices)) call)))
+          (if (== g 1)
+              (let ((i64 nv . #'(coco_int_val m (nth (coco_deref m (coco_arg m a 0)) (-> m heap))))
+                    (i64 lv . #'(coco_int_val m (nth (coco_deref m (coco_arg m a 1)) (-> m heap)))))
+                ;; the first K are L+1 to L+K, the rest L+K+1 to L+N
+                (if (== part 0)
+                    (block (set (nth 0 args) (coco_new_int m (cast i64 k)))
+                           (set (nth 1 args) (coco_arg m a 1)))
+                  (block (set (nth 0 args) (coco_new_int m (- nv (cast i64 k))))
+                         (set (nth 1 args) (coco_new_int m (+ lv (cast i64 k))))))
+                (set (nth 2 args) (coco_arg m a 2))
+                (set nw (coco_make m "$between_n" 3 args)))
+            ;; the first K elements a list of their own, the rest the tail
+            ;; after them as it stands
+            (let ((size_t t . #'(coco_deref m (coco_arg m a 0))))
+              (if (== part 0)
+                  (let ((size_t * el . #'(cast (size_t *) (malloc (* (cast size_t k) (sizeof size_t)))))
+                        (size_t l . 0) (u64 j . 0))
+                    (if (== el nil) (return 0))
+                    (while (< j k)
+                      (set (nth j el) (coco_arg m t 0))
+                      (set t (coco_deref m (coco_arg m t 1)))
+                      (set j (+ j 1)))
+                    (set l (coco_new_nil m))
+                    (while (> j 0)
+                      (set j (- j 1))
+                      (set l (coco_cons m (nth j el) l)))
+                    (free el)
+                    (set (nth 0 args) l))
+                (let ((u64 j . 0))
+                  (while (< j k)
+                    (set t (coco_deref m (coco_arg m t 1)))
+                    (set j (+ j 1)))
+                  (set (nth 0 args) t)))
+              (set (nth 1 args) (coco_arg m a 1))
+              (set (nth 2 args) (coco_arg m a 2))
+              (set nw (coco_make m "$member_" 3 args))))
+          (if (-> m oom) (return 0))
+          ;; the frame's goal the new one, and its mark over it: a retry winds
+          ;; the heap back to the mark before it reads the goal
+          (set ($ (nth i (-> e choices)) call) nw)
+          (set ($ (nth i (-> e choices)) heap_mark) (-> m heap_len))
           (return 1)))
 
   ) ; impl-state

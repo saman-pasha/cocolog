@@ -700,6 +700,16 @@
   ;;; alias is one Cicili type token, so a member can name it.
   (@define (code "coco_sig_halt volatile sig_atomic_t"))
 
+  ;;; A CHOICE POINT A SPLIT GAVE AWAY (3.79.0, lib/state.cicili's
+  ;;; `coco_split_*'): the frame stays on the stack DEAD, AT its height,
+  ;;; its `clause_ix' the TAG no frame the engine makes carries (bit 62),
+  ;;; and BELOW names the region of the search under it -- where the
+  ;;; machine stands in Prolog's order once backtracking has passed it.
+  (struct coco_dmark
+    (member size_t  at)
+    (member u64     tag)
+    (member char *  below))
+
   ;;; The machine. Everything in it is either a plain array of words or a
   ;;; length -- which is the whole point, and what `state.cicili' relies on.
   (struct coco_machine
@@ -1331,7 +1341,24 @@
     ;; one slot, which a loop over two such predicates put in at every call.
     ;; Appended.
     (member u32 *      tcp [4])
-    (member u32        tcn [4]))
+    (member u32        tcn [4])
+    ;; WHERE THE MACHINE STANDS AMONG THE PIECES OF ITS QUERY (3.79.0,
+    ;; lib/state.cicili's `coco_split_*', the image's `P'): DPLACE the
+    ;; region of the search tree it is in, "r" while it is nil -- a split
+    ;; of region R leaves R0 to the part above the choice point given away,
+    ;; R1 to the piece that took it and R2 to the part below, so the
+    ;; regions sorted as text are Prolog's order -- DSEQ the answers it has
+    ;; put out, DLAST its inference count at its start or last split,
+    ;; DSPLITS the splits it made (each mark's tag), and DMS the DNM marks
+    ;; of the choice points it gave away, by height from the lowest.
+    ;; Nothing of the engine reads them. Appended.
+    (member char *     dplace)
+    (member u64        dseq)
+    (member u64        dlast)
+    (member u64        dsplits)
+    (member size_t     dnm)
+    (member size_t     dcap)
+    (member coco_dmark * dms))
 
   ;;; A growable character buffer. The writer builds text in one, the state
   ;;; serialiser builds an encoded machine in one, and the Zigurat backends
@@ -1469,6 +1496,8 @@
   ;; ---- lifecycle ----
   (decl) (func coco_machine_init ((coco_machine * m)) (out int))
   (decl) (func coco_machine_free ((coco_machine * m)))
+  ;; the machine's place among its query's pieces given back (3.79.0)
+  (decl) (func coco_dist_clear ((coco_machine * m)))
   ;; what the machine holds back of a dead-clause charge, put into its
   ;; counter (3.78.19): slot K's, and every slot's (3.78.21)
   (decl) (func coco_tomb_flush_at ((coco_machine * m) (int k)))
@@ -2158,9 +2187,23 @@
         (for ((int k . 0)) (< k 4) ((++ k))
           (coco_tomb_flush_at m k)))
 
+  (func coco_dist_clear ((coco_machine * m))
+        (free (-> m dplace))
+        (set (-> m dplace) nil)
+        (for ((size_t i . 0)) (< i (-> m dnm)) ((++ i))
+          (free ($ (nth i (-> m dms)) below)))
+        (free (cast (void *) (-> m dms)))
+        (set (-> m dms) nil)
+        (set (-> m dnm) 0)
+        (set (-> m dcap) 0)
+        (set (-> m dseq) 0)
+        (set (-> m dlast) 0)
+        (set (-> m dsplits) 0))
+
   (func coco_machine_free ((coco_machine * m))
         (coco_tomb_flush m)
         (coco_fnbags_free m)
+        (coco_dist_clear m)
         (if (!= (-> m tbase) nil)
             (block
              ;; the alias list is shared: unlink under the same mutex

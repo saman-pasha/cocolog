@@ -234,6 +234,9 @@ raised_tail(_, Text) :-
 %%   tutorials  all the tutorial files, as tests -- every claim a must/3
 %%   lint    cocolint over the calibration corpus
 %%   groups  twelve interpreters sharing four machine STATES
+%%   distribute  one query shared through the store (3.79.0): a turn's
+%%           answers as rows of its transaction, a split read back in
+%%           Prolog's order, workers killed -9, and `work --split'
 %%   ruler   one interpreter writing the KNOWLEDGE BASE while eight read it
 %%   store-lock  an embedded store one process's at a time: four writers
 %%           at once, the holder named, a waiter in its turn, and a
@@ -244,7 +247,7 @@ pl_names([files, trace, backtrace, cyclic, window, journal, vacuum, repl, script
           curl, ray, clay, stream, numpy, opencv, hex, astar, serialize, flowchart, flowdebug, httpd, 'httpd-tls', websocket, crypto,
           cowork,
           tls, 'zigurat-tls', tutorials, colab, lint, static, argv, string, units, langs, tokens,
-          directives, groups, ruler, template, rationals, 'store-lock']).
+          directives, groups, distribute, ruler, template, rationals, 'store-lock']).
 
 pl_cases(Only, Red0, Red) :-
     pl_names(All),

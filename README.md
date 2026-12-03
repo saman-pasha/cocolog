@@ -183,6 +183,15 @@ no serialized C stack: the proof is clauses in a table, and the turn's writes
 committed as one transaction. `library(kbs)` is the same idea with a handful of
 named jobs held by the store.
 
+**One query, several workers at once.** `cocolog --split work W` runs a pool:
+a busy worker gives an idle one a piece of its query, the oldest choice point
+no pending cut can reach (between/3's and member/2's alternatives in halves).
+Each turn writes its answers into the store in its own transaction, so
+`cocolog answers NAME` reads them back once each and in Prolog's order,
+whichever worker found them, and a worker killed at any moment loses none.
+Three workers ran twelve costly answers 2.0 to 2.4 times as fast as three
+taking turns ([MORE.md](MORE.md#one-query-several-workers-at-once)).
+
 **Knowledge that must be durable and fast.** A clause is a row; a keyed lookup
 is an index probe. On the language benchmark's store lane, a thousand keyed
 lookups over two hundred facts cost `--embed` 0.36 ms against `python +

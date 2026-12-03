@@ -157,6 +157,79 @@ BEGIN
     STEP 1;
 END
 
+-- A QUERY'S ANSWERS, AS ROWS (3.79.0). A worker writes each answer a turn
+-- finds into this table IN THE TURN'S OWN TRANSACTION, beside the machine's
+-- new state, so an answer is in the store exactly when the turn that found
+-- it committed. Before this a worker printed a turn's answers after its
+-- commit returned, and one killed between the two lost them: the turn had
+-- happened, and its answers were nowhere.
+--
+-- `grp' is the query's name: the machine `start' made, which every piece a
+-- split makes of it keeps (`job', `job#7', ...). `place' and `seq' are where
+-- the answer stands in PROLOG'S ORDER across the pieces: `place' is the
+-- region of the search tree the piece was in when it found the answer
+-- ("r", "r0", "r21", ...: a split of region R leaves R0 to the part above
+-- the choice point, R1 to the piece that takes it, R2 to the part below,
+-- and where between/3's or member/2's alternatives go to two pieces, R10
+-- to the first half and R11 to the rest), and `seq' counts the piece's
+-- answers. Sorted by place as text, a prefix first, and then by seq as a
+-- number, the rows of every piece are the answers one process
+-- would have printed, in its order -- the consumer sorts, as a cursor is
+-- not ordered. `kind' is 0 for an answer and 1 for an error that ended a
+-- piece: read in order, the first error ends the query, and anything after
+-- it is work a sequential run would never have done.
+--
+-- `part' cuts an answer longer than a row may be into pieces, as a
+-- machine's state is cut (01's note on chunks). An answer is never empty
+-- (`true' at least), so `body' never meets the empty-string-is-NULL trap.
+TABLE cocolog::answers
+BEGIN
+    COLUMN id      AS Long   PRIMARY KEY;
+    COLUMN kb      AS String NOT NULL;
+    COLUMN grp     AS String NOT NULL;
+    INDEX KEY (kb, grp);
+    COLUMN place   AS Text   NOT NULL;
+    COLUMN seq     AS Long   NOT NULL;
+    COLUMN part    AS Int    NOT NULL;
+    COLUMN kind    AS Int    NOT NULL;
+    COLUMN body    AS Text   NOT NULL;
+END
+
+SEQUENCE cocolog::answers_seq
+BEGIN
+    FROM 1;
+    TO Long::MAX;
+    STEP 1;
+END
+
+-- THE WORKERS THAT HAVE NOTHING TO DO (3.79.0), one row each while they
+-- wait. A worker that runs a machine takes the oldest row at the end of a
+-- turn that has earned a split, and splits its machine for that worker
+-- (`cocolog work --split').
+TABLE cocolog::hungry
+BEGIN
+    COLUMN id      AS Long   PRIMARY KEY;
+    COLUMN kb      AS String INDEX KEY NOT NULL;
+    COLUMN worker  AS String NOT NULL;
+END
+
+SEQUENCE cocolog::hungry_seq
+BEGIN
+    FROM 1;
+    TO Long::MAX;
+    STEP 1;
+END
+
+-- The number in a piece's name, `job#N': one sequence for every split, so
+-- two workers splitting pieces of one query at once never name two pieces
+-- alike.
+SEQUENCE cocolog::pieces_seq
+BEGIN
+    FROM 1;
+    TO Long::MAX;
+    STEP 1;
+END
+
 -- One tensor as rows: the id columns say WHICH tensor a row belongs to
 -- (the knowledge base and the model's name), `seq' orders its pieces,
 -- and `vec' is the one vector field -- the parameters themselves, as
