@@ -210,7 +210,7 @@ rows a port trips on most.
 | errors | `must_be/2 is_of_type/2 type_error/2 domain_error/2 instantiation_error/1` |
 | SWI's own libraries, vendored unmodified | `assoc` (`list_to_assoc put_assoc get_assoc ...`), `pairs`, `ordsets`, `ugraphs`, `aggregate` (`aggregate/3,4 aggregate_all/3,4 foreach/2`), `yall`, all read at start-up; and `sort` (`predsort/3 locale_sort/2`), read at the first call of one of its names (lesson 57) |
 | green threads | `library(async)`, §6 |
-| the store's connection | `zigurat_begin/0 zigurat_commit/0 zigurat_rollback/0 zigurat_isolation/1 zigurat_call/2,3` (§5), `vacuum_kb/0,1` |
+| the store's connection | `zigurat_begin/0 zigurat_commit/0 zigurat_rollback/0 zigurat_isolation/1 zigurat_call/2,3` (§5), `vacuum_kb/0,1`; `zigurat_kb/1 zigurat_incarnation/1 zigurat_alive/2`; `outbox_put/2,3`, an effect asked for in the transaction (`library(outbox)` delivers it) |
 
 ### Tier 2 — Prolog libraries, loaded when asked
 
@@ -231,6 +231,9 @@ rows a port trips on most.
 | `clay_ray` | Clay's render commands drawn with `ray` | 47 |
 | `tensor_expr` | tensors as expressions over `torch` or `tensorflow` | §7, 39 |
 | `flow/chart`, `flow/debug` | a predicate drawn; a query explained | §8, §9, 50, 51 |
+| `distribute` | one query's search by a pool of workers through the store: `dist_findall/4`, findall/3 by processes or threads, every answer once in Prolog's order | 58 |
+| `replicate` | a knowledge base and its suspended work kept in a second store: `rep_sync/3,4` (a delta over the last sync's base), `rep_follow/3`, `rep_same/2` | 59 |
+| `outbox` | the dispatcher's half of an outbox: `outbox_deliver/2,3,4` delivers what turns asked for with `outbox_put/2,3`, at least once, under a key | 60 |
 
 ### Tier 2 — loadable modules
 

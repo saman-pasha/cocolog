@@ -73,13 +73,47 @@
     ("zigurat_transaction_id" 1 zm_transaction_id)
     ("zigurat_compile"        1 zm_compile)
     ("zigurat_call"           2 zm_call2)
-    ("zigurat_call"           3 zm_call3)))
+    ("zigurat_call"           3 zm_call3)
+    ;; 3.82.0: the knowledge base the connection is under, this process's
+    ;; incarnation, and whether another's is running
+    ("zigurat_kb"             1 zm_kb)
+    ("zigurat_incarnation"    1 zm_incarnation)
+    ("zigurat_alive"          2 zm_alive)))
+
+;;; THE OUTBOX'S PUT (3.82.0), here and not in library(outbox): a turn
+;;; puts its effects, and a turn's process loads no library its program
+;;; named when it was consulted -- `step', a pool worker -- so the put is
+;;; compiled in, as zigurat_call/3 under it is. library(outbox) is the
+;;; delivering half, which a dispatcher's program loads. The key of
+;;; outbox_put/2 is two 32-bit FNV-1a sums of the topic and the body's
+;;; canonical text, one over the codes and one backwards from another
+;;; basis: the same effect asked twice is one.
+(DEFPARAMETER *zigurat-prolog*
+  (FORMAT NIL "~{~A ~}"
+          (LIST
+           ":- set_prolog_flag(generate_debug_info, false)."
+           "outbox_put(Topic, Body) :- '$ob_text'(outbox_put/2, Topic, Body, BT), '$ob_key'(Topic, BT, Key), '$ob_put'(Key, Topic, BT)."
+           "outbox_put(Key, Topic, Body) :- must_be(atomic, Key), '$ob_text'(outbox_put/3, Topic, Body, BT), format(atom(K), '~w', [Key]), ( K == '' -> throw(error(domain_error(outbox_key, Key), context(outbox_put/3, _))) ; true ), '$ob_put'(K, Topic, BT)."
+           "'$ob_text'(PI, Topic, Body, BT) :- must_be(atom, Topic), ( Topic == '' -> throw(error(domain_error(outbox_topic, Topic), context(PI, _))) ; true ), format(atom(BT), '~k', [Body])."
+           "'$ob_key'(Topic, BT, Key) :- atom_codes(Topic, Ts), atom_codes(BT, Bs), append(Ts, [47|Bs], Cs), foldl('$ob_fnv', Cs, 2166136261, H1), reverse(Cs, Rs), foldl('$ob_fnv', Rs, 3735928559, H2), format(atom(Key), 'h~16r.~16r', [H1, H2])."
+           "'$ob_fnv'(C, H0, H) :- H is ((H0 xor C) * 16777619) /\\ 4294967295."
+           "'$ob_put'(Key, Topic, Body) :- zigurat_kb(KB), zigurat_call('cocolog::outbox_put', [KB, Key, Topic, text(Body), '-'], [_])."
+           )))
+
+(DEFMACRO zm-prolog-text () *zigurat-prolog*)
 
 (generic decl-zigurat-mod
   ()
 
   ;;; Registers the module. A target calls this after `coco_module_init'.
   (decl) (func coco_zigurat_module () (out int))
+
+  ;;; This process's incarnation, HOST:BOOT:PID:START, and whether the
+  ;;; process an incarnation names is running: 1 it is, 0 it is not, -1
+  ;;; this machine cannot tell (another host's). cocolog.cicili's pool and
+  ;;; `reap' ask them too (3.82.0).
+  (decl) (func coco_incarnation () (out const char *))
+  (decl) (func coco_inc_alive ((const char * inc)) (out int))
 
   ) ; decl-zigurat-mod
 
@@ -394,11 +428,151 @@
           (coco-mod-args e g ((r 2))
             (return (? (coco_m_unify e r reply) 1 0)))))
 
+  ;;; ---- a process, named so a store can ask after it (3.82.0) -------------
+  ;;;
+  ;;; AN INCARNATION IS ONE RUN OF ONE PROCESS, said HOST:BOOT:PID:START: the
+  ;;; host's name, the boot it runs in (the first eight digits of Linux's
+  ;;; boot_id, `-' where there is none), its process id, and when it started
+  ;;; in the kernel's ticks (the 22nd field of /proc/PID/stat, `0' where
+  ;;; there is none). A pool worker's notes and its hungry row carry its
+  ;;; own, so a worker that finds them can ask whether the one that wrote
+  ;;; them still runs, and need not wait a minute to find it gone. A process
+  ;;; id alone is not enough: the kernel gives a dead process's id to the
+  ;;; next, and the start time tells them apart. Where there is no /proc --
+  ;;; a Mac -- the id is all there is, and a reused one reads as alive: the
+  ;;; note's age decides then, as it did before.
+
+  (static) (var pthread_mutex_t coco_inc_mx . PTHREAD_MUTEX_INITIALIZER)
+  (static) (var char coco_inc_self [192])
+
+  ;; the 22nd field of /proc/PID/stat into OUT, "0" where it cannot be read
+  (static)
+  (func coco_proc_start ((long pid) (char * out) (size_t cap)) (out void)
+        (let ((char path [64]) (char buf [1024]) (FILE * f . nil) (size_t n . 0)
+              (char * p . nil) (int field . 2))
+          (snprintf out cap "%s" "0")
+          (snprintf path 64 "/proc/%ld/stat" pid)
+          (set f (fopen path "r"))
+          (if (== f nil) (return))
+          (set n (fread (cast (void *) buf) 1 1023 f))
+          (fclose f)
+          (set (nth n buf) (cast char 0))
+          ;; the command is in brackets and may hold spaces: the third field
+          ;; is the first after the last closing bracket
+          (set p (strrchr buf 41))
+          (if (== p nil) (return))
+          (set p (+ p 1))
+          (while (!= (cof p) (cast char 0))
+            (while (== (cof p) (cast char 32)) (set p (+ p 1)))
+            (if (== (cof p) (cast char 0)) break)
+            (set field (+ field 1))
+            (if (== field 22)
+                (let ((size_t k . 0))
+                  (while (and (< (+ k 1) cap)
+                              (and (!= (nth k p) (cast char 0)) (!= (nth k p) (cast char 32))))
+                    (set (nth k out) (nth k p))
+                    (set k (+ k 1)))
+                  (set (nth k out) (cast char 0))
+                  (return)))
+            (while (and (!= (cof p) (cast char 0)) (!= (cof p) (cast char 32))) (set p (+ p 1))))))
+
+  ;; the boot this host runs in, eight hex digits, or "-"
+  (static)
+  (func coco_boot_id ((char * out) (size_t cap)) (out void)
+        (let ((FILE * f . #'(fopen "/proc/sys/kernel/random/boot_id" "r")) (char buf [64]) (int k . 0))
+          (snprintf out cap "%s" "-")
+          (if (== f nil) (return))
+          (if (!= (fgets buf 64 f) nil)
+              (block
+                (while (and (< k 8)
+                            (or (and (>= (nth k buf) (cast char 48)) (<= (nth k buf) (cast char 57)))
+                                (and (>= (nth k buf) (cast char 97)) (<= (nth k buf) (cast char 102)))))
+                  (set k (+ k 1)))
+                (if (== k 8) (snprintf out cap "%.8s" buf))))
+          (fclose f)))
+
+  (func coco_incarnation () (out const char *)
+        (pthread_mutex_lock (aof coco_inc_mx))
+        (if (== (nth 0 coco_inc_self) (cast char 0))
+            (let ((char host [128]) (char boot [16]) (char start [32]) (long pid . #'(cast long (getpid))))
+              (if (!= 0 (gethostname host 128)) (snprintf host 128 "%s" "-"))
+              (set (nth 127 host) (cast char 0))
+              (if (== (nth 0 host) (cast char 0)) (snprintf host 128 "%s" "-"))
+              ;; a name that would not read back -- a colon, a space, an `@'
+              ;; -- has them made `-'
+              (for ((int i . 0)) (!= (nth i host) (cast char 0)) ((++ i))
+                (if (or (== (nth i host) (cast char 58))
+                        (or (== (nth i host) (cast char 32)) (== (nth i host) (cast char 64))))
+                    (set (nth i host) (cast char 45))))
+              (coco_boot_id boot 16)
+              (coco_proc_start pid start 32)
+              (snprintf coco_inc_self 192 "%s:%s:%ld:%s" host boot pid start)))
+        (pthread_mutex_unlock (aof coco_inc_mx))
+        (return coco_inc_self))
+
+  ;; INC's four parts, cut at its last three colons; 0 when it has fewer
+  (static)
+  (func coco_inc_parse ((const char * inc) (char * host) (char * boot) (long * pid)
+                        (char * start)) (out int)
+        (let ((long n . #'(cast long (strlen inc))) (long cut [3]) (int found . 0) (long i . 0))
+          (set i (- n 1))
+          (while (and (>= i 0) (< found 3))
+            (if (== (nth i inc) (cast char 58))
+                (block (set (nth found cut) i) (set found (+ found 1))))
+            (set i (- i 1)))
+          (if (< found 3) (return 0))
+          (snprintf host 128 "%.*s" (cast int (nth 2 cut)) inc)
+          (snprintf boot 16 "%.*s" (cast int (- (- (nth 1 cut) (nth 2 cut)) 1)) (+ inc (+ (nth 2 cut) 1)))
+          (set (cof pid) (strtol (+ inc (+ (nth 1 cut) 1)) nil 10))
+          (snprintf start 32 "%s" (+ inc (+ (nth 0 cut) 1)))
+          (return 1)))
+
+  (func coco_inc_alive ((const char * inc)) (out int)
+        (let ((char host [128]) (char boot [16]) (char start [32]) (long pid . 0)
+              (char mhost [128]) (char mboot [16]) (char mstart [32]) (long mpid . 0)
+              (const char * me . #'(coco_incarnation)))
+          (if (== 0 (strcmp inc me)) (return 1))
+          (if (not (coco_inc_parse inc host boot (aof pid) start)) (return -1))
+          (if (not (coco_inc_parse me mhost mboot (aof mpid) mstart)) (return -1))
+          (if (!= 0 (strcmp host mhost)) (return -1))
+          ;; another boot of this host: everything that ran before it is gone
+          (if (and (!= 0 (strcmp boot "-")) (and (!= 0 (strcmp mboot "-")) (!= 0 (strcmp boot mboot))))
+              (return 0))
+          (if (<= pid 0) (return -1))
+          (if (and (!= 0 (kill (cast pid_t pid) 0)) (== errno ESRCH)) (return 0))
+          ;; the id given to another process since
+          (if (!= 0 (strcmp start "0"))
+              (let ((char now [32]))
+                (coco_proc_start pid now 32)
+                (if (and (!= 0 (strcmp now "0")) (!= 0 (strcmp now start))) (return 0))))
+          (return 1)))
+
+  ;;; zigurat_kb(-K): the knowledge base the connection is under
+  (func zm_kb ((coco_engine * e) (size_t g)) (out int)
+        (coco-mod-args e g ((k 0))
+          (let ((coco_zg * z . #'(coco_zg_of (-> e st))))
+            (if (== z nil) (return (zm_refuse e)))
+            (return (? (coco_m_unify_atom e k (-> z kb)) 1 0)))))
+
+  ;;; zigurat_incarnation(-I): this process's, an atom
+  (func zm_incarnation ((coco_engine * e) (size_t g)) (out int)
+        (coco-mod-args e g ((t0 0))
+          (return (? (coco_m_unify_atom e t0 (coco_incarnation)) 1 0))))
+
+  ;;; zigurat_alive(+I, -S): `alive', `dead', or `unknown' (another host's)
+  (func zm_alive ((coco_engine * e) (size_t g)) (out int)
+        (coco-mod-args e g ((inc 0) (st 1))
+          (let ((char buf [256]))
+            (if (not (coco_m_text e inc buf 256)) (return (coco_m_type_error e "atom" inc)))
+            (let ((int a . #'(coco_inc_alive buf)))
+              (return (? (coco_m_unify_atom e st (? (== a 1) "alive" (? (== a 0) "dead" "unknown")))
+                         1 0))))))
+
   ;;; ---- registration ------------------------------------------------------
 
   (static) (coco-emit-module-dispatch zm_dispatch *zigurat-predicates*)
 
   (func coco_zigurat_module () (out int)
-        (return (coco_module_register "zigurat" zm_dispatch nil nil)))
+        (return (coco_module_register "zigurat" zm_dispatch (zm-prolog-text) nil)))
 
   ) ; impl-zigurat-mod

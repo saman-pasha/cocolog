@@ -782,6 +782,55 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     pieces numbered by another store's sequence, and through 3.80.0 a split
     on the replica drew one of their names and put its new piece over the
     restored one (STATUS.md has the arm).
+  - **An embedded store keeps a standby in step** (3.82.0, the replication
+    block of embed/embed.cicili, test/standby.pl): `cocolog --embed S
+    standby [HOST:]PORT [STORE]` serves S to a primary, `cocolog --embed P
+    replicate HOST:PORT` (or `off`) ships every commit of P's there FIRST
+    and commits it after, under `ce_repl_mx` -- so a standby may hold one
+    commit its primary does not (killed between the two), never one less,
+    and the primary's next commit, finding the counts apart, sends the store
+    whole. **Strict**: a primary whose standby does not answer commits
+    nothing (`COCOLOG_STANDBY_WAIT`, 60 s), which is what fences an old
+    primary after `promote` (a new store name, following none). A standby's
+    store takes no commit but its primary's. The state is DIR/replica,
+    written after the commit (behind, never ahead). What is shipped is what
+    each transaction WROTE, kept as it writes (`ce-ins`, `ce-upd`, `ce-del`
+    at every write site; `ce_cap`, thread-local): **a new write in the
+    embedded store goes through the capture macros**, and **a new table
+    takes a number of the wire's** (`ce_rp_apply`, `ce_rp_all`,
+    `ce_rp_wipe`; sequences too), or the standby never holds its rows. The
+    wire is unauthenticated and in the clear (NOTDONE.md); a server keeps
+    library(replicate)'s asynchronous sync. A standby holds its store as
+    any process does: read it only once the standby has stopped. **A
+    connection that says nothing for half the standby's wait is dropped**
+    (`ce_repl_idle`, `zg_net_accept`'s IDLE): a primary whose host died
+    leaves its end open, and a standby waiting on it answers no other
+    primary; a live primary idle as long finds its connection broken at
+    its next commit and greets again (`ce_repl_ship`'s second try), and a
+    frame is applied only whole, so a drop never applies one twice.
+  - **`cocolog delta OLD NEW OUT` carries what changed** (3.82.0,
+    `cmd_delta`, `restore_delta`): two dumps cut into units -- a predicate,
+    a machine, a query's answers, a tensor, an outbox row (`dunit_tag`) --
+    each changed or new unit whole and each gone one named (X). `restore`
+    hashes the knowledge base first and refuses a delta made against
+    another state (exit 3, nothing written), then hashes the result against
+    the delta's promise. **A new kind of dump record belongs to a unit**,
+    or a delta cannot carry it. library(replicate)'s rep_sync/4 sends a
+    delta over the base it kept from the last sync (`carried(delta(W, R))`).
+  - **The outbox is a table, written in the turn's transaction** (3.82.0,
+    `cocolog::outbox`, library(outbox), lesson 60): outbox_put/2,3 are the
+    zigurat module's Prolog half (`*zigurat-prolog*`), since a turn's
+    process loads no library its program named when consulted; a key
+    once a knowledge base, checked at READ COMMITTED; a claim is
+    `outbox_mark`'s compare-and-swap at SERIALIZABLE; delivery at least
+    once. `cocolog outbox [forget]`.
+  - **A worker's note and hungry row name its INCARNATION** (3.82.0,
+    `HOST:BOOT:PID:START`, `coco_incarnation`, `coco_inc_alive`):
+    `owner_gone` takes a note whose process is gone at once, where through
+    3.81.0 a `by:` note was waited out for a minute; on an embedded store
+    every incarnation but this process's is gone. `cocolog reap [all]`
+    clears what dead workers left; a note or a row from before 3.82.0
+    names none and is waited out (or reaped by `all`).
 * **Raise the server detached**, with its libraries on the path:
 
   ```sh
@@ -803,8 +852,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 68 `.pl` cases in `pl_names/1`
--- **75 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 69 `.pl` cases in `pl_names/1`
+-- **76 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -1503,7 +1552,7 @@ path is anchored to the binary, so an installed cocolog loads its own
 libraries, and the last entry is where `library(sort)`, swipl's own file
 read by no start, is found (3.76.0). `library/*.pl` are clauses only (http, httpd, websocket, json,
 async (green threads over the compiled-in green module),
-xml, html, ca, kbs, cowork, distribute, replicate, main, astar, hex, template, clay_ray, tensor_expr, llm,
+xml, html, ca, kbs, cowork, distribute, replicate, outbox, main, astar, hex, template, clay_ray, tensor_expr, llm,
 and `library/flow/`: `flow/chart` and
 `flow/debug`, each with its parts beside it, `dbg*.pl` the debugger's);
 `library/*.so` are modules built from `modules/`. A file whose first line
@@ -5871,7 +5920,7 @@ SPKI's contents; `der_wrap(48, K, S)` puts the header back.
 
 ## Tutorials are documentation that runs
 
-`tutorials/` holds 134 files -- `basics/` 13, `library/` 56, `opencv/` 23,
+`tutorials/` holds 135 files -- `basics/` 13, `library/` 57, `opencv/` 23,
 `tensor/` 42 -- and `test/tutorials.pl` runs them all (300 s a lesson, 600 s
 for opencv). **Every claim is a `must/3`**,
 repeated at the bottom of each file so a lesson can be copied anywhere; a

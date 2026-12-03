@@ -5,8 +5,8 @@ again rather than to look finished.
 
 ## Done and tested
 
-`make test` ends `red: 0` over **77 case lines** — seven `.cicili` binaries
-and seventy Prolog scripts, each line with its seconds. The database
+`make test` ends `red: 0` over **76 case lines** — seven `.cicili` binaries
+and sixty-nine Prolog scripts, each line with its seconds. The database
 suites **skip** rather than fail when there is no server, because "no server
 here" and "the backend is wrong" are different findings, so **count the
 SKIPs**: `red: 0` is printed over a run where nothing happened just as
@@ -26534,3 +26534,145 @@ it) is ZiguratIP's to build; a sync carries the whole knowledge base; no
 failover decision or fencing; an embedded primary cannot be followed while
 a pool works it; and a real run on separate hosts, which this box cannot
 make.
+
+## A standby that holds every commit first, a sync of what changed, an outbox, and what dead workers leave (3.82.0)
+
+Asked, after 3.81.0: "Synchronous replication beneath ZiguratIP. Copying
+only what changed since the last sync. An outbox for external side
+effects. Cleanup after dead workers." Asked where the synchronous
+replication should live, the owner chose the EMBEDDED STORE, cocolog's own
+engine: ZiguratIP is not changed, and a server keeps library(replicate)'s
+asynchronous sync, which now carries only what changed.
+
+AN EMBEDDED STORE KEEPS A STANDBY (embed/embed.cicili's replication block,
+client/zigurat.c's `zg_net_*` and `zg_repl_*`). `cocolog --embed S standby
+[HOST:]PORT [STORE]` holds store S for a primary, a bare port on
+127.0.0.1; `cocolog --embed P replicate HOST:PORT` makes P ship each commit
+there FIRST, and commit it after, both under one mutex, and brings the
+standby to P's store at once (the whole store where it is not in step);
+`replicate off` ships none; `promote` makes a standby a store of its own,
+under a new name, following none; `replica` says a store's state (its
+name, role, standby, whom it follows, its position: the count of commits
+the two share). WHAT IS SHIPPED IS WHAT THE TRANSACTION WROTE: every write
+site of the embedded store (eighteen) records its change as it makes it --
+an insert, an update or a delete of a row of one of eight tables, by its
+id -- into a capture of the thread's own, and a commit carries the
+capture and every sequence after it, or the whole store where the standby
+is out of step. The wire is a frame a message (a byte of what it is,
+eight of length): the primary's greeting (byte order, the wire's version,
+its position, its name), the standby's answer, a commit's changes, the
+whole store, an acknowledgement, a refusal (out of step, or refused). A
+standby applies each frame in one transaction of its own, and answers
+only once it has committed it. THE STANDBY IS NEVER BEHIND: a primary
+killed between the two steps leaves its standby one commit ahead, never
+one behind, and the primary's next commit, finding the counts apart,
+sends its store whole. THE REPLICATION IS STRICT: a primary whose standby
+does not answer (`COCOLOG_STANDBY_WAIT`, 60 s) commits nothing and says
+why -- which is what fences an old primary once its standby is promoted --
+and a standby's store takes no commit but its primary's while it serves,
+and none at all while it does not. A standby pinned to a store takes no
+other's commits, and one that follows a store refuses another primary.
+The state is DIR/replica, written after the commit: a crash leaves it
+behind, never ahead, which costs the next commit the whole store.
+
+A CONNECTION THAT SAYS NOTHING IS DROPPED after half the standby's wait
+(`ce_repl_idle`, the receive limit `zg_net_accept` sets): a primary whose
+host died -- a power cut, a partition -- leaves its end of the connection
+open, and a standby serves one connection at a time. THE ARM, the build
+before it, the case's own section: a silent connection opened first, under
+a standby that waits four seconds; the primary's commit, with twenty
+seconds to wait, queued behind it, its greeting unanswered, refused after
+21.3 s. With the limit the silent connection is dropped at two seconds and
+the commit carried. No process death on one host shows it: the kernel
+closes a dead process's sockets. A live primary idle that long finds its
+connection broken at its next commit and greets again, and a frame is
+applied only whole, so a drop never applies one twice.
+
+A SYNC CARRIES WHAT CHANGED. `cocolog delta OLD NEW OUT` cuts two dumps
+into units -- a predicate, a machine and its chunks, a query's answer
+rows, a tensor's pieces, an outbox row -- and writes each unit that is new
+or changed, whole, and the name of each that is gone; its first lines
+name the hash and record count of both states. `cocolog restore DELTA`
+hashes the knowledge base first and refuses a delta made against any
+other state (exit 3, nothing written), writes the units in one
+transaction, hashes the result and refuses it unless it is the state the
+delta promised. library(replicate)'s rep_sync/4 takes base(Base), the
+dump the replica was given last, carries a delta over it, falls back to
+the whole dump where the replica has moved, and says which
+(`carried(whole)` or `carried(delta(Written, Removed))`); rep_follow/3
+keeps a base of its own. A delta is still made by dumping the primary
+whole: what is saved is the write, not the read.
+
+AN OUTBOX (`cocolog::outbox`, library(outbox), lesson 60). outbox_put/2,3
+writes a row asking for an effect in the transaction the program runs in
+-- a turn's: so the effect is asked for exactly when the turn commits,
+once however often the turn ran, never by a turn rolled back. They are
+compiled into the zigurat module's Prolog half, because a turn's process
+loads no library its program named when it was consulted. A key is a row
+once a knowledge base (outbox_put/2's a hash of the topic and the body's
+canonical text), checked at READ COMMITTED. library(outbox) is the
+dispatcher's half: outbox_deliver/2,3,4 claims each row in a transaction
+of its own (`outbox_mark`, a compare-and-swap at SERIALIZABLE), hands it
+to the program's goal, marks it done or gives it back; a claim whose
+process is gone is taken over at once, another host's after a lease. So
+delivery is AT LEAST ONCE, and the key is the receiver's to dedupe by.
+`cocolog outbox [forget]` lists and forgets. The outbox goes into every
+dump and delta.
+
+WHAT DEAD WORKERS LEAVE. A pool worker's note on a machine and its hungry
+row name its INCARNATION, `HOST:BOOT:PID:START` -- the boot's id and the
+process's start time, so a reused pid is no worker -- and
+zigurat_incarnation/1 and zigurat_alive/2 say them to a program. A worker
+that finds a note whose process is gone takes the machine at once, where
+through 3.81.0 it waited out the minute a note took to go stale; a busy
+worker no longer splits its machine for a dead worker's hungry row; on an
+embedded store every incarnation but this process's is gone. `cocolog
+reap` clears what dead workers left -- their hungry rows, and their
+owner's notes made `reaped from W` -- and `reap all` a row whose process
+cannot be asked after. THE ARM, a note that names no incarnation, as every
+note did through 3.81.0: a pool of two over the store took the machine
+after 60.5 s; with the incarnation, at once.
+
+WHAT IT COSTS, three alternating pairs each. A commit through a standby on
+the same host, 4.2 to 4.7 ms, where one with none is 1.7 to 2.2 ms (a
+counter's 1 000 commits a run): the standby's own commit is in the
+primary's. The capture costs a store that replicates nothing nothing that
+shows: 20 000 clauses consulted into a fresh embedded store in 0.34 to
+0.38 s, 3.81.0's binary 0.35 to 0.39 s. A knowledge base of 20 000
+clauses in 200 predicates with one predicate changed: its dump 4.1 MB and
+0.05 to 0.06 s, the delta 20 KB and 0.04 s more, restored in 0.10 s where
+the whole dump took 0.47 s -- most of the 0.10 s its two hashes of the
+state, each a read of the knowledge base as a dump reads it.
+
+PROVED, each alone: test/standby.pl, a case of its own, GREEN in 5 s, 108
+checks -- a primary that held a program before it replicated, a turn, a
+pool of three threads and an effect asked for through its standby, which
+then dumps the same bytes and holds the query's 24 answers in order; the
+primary refusing commits with its standby stopped, its store as it was; the
+standby's store refusing commits of its own; the standby restarted and the
+next commit carried; a silent connection dropped and the commit behind it
+carried (the arm above red there alone); a primary counting a commit a
+line killed -9 mid-run (in the runs here the standby held the last line
+said, or the one after it, made and not yet said: 44 where the primary
+said 43 and held 43, 45 where it said 44 and held 45) and its next commit
+putting the two in one state; promote, the old primary
+fenced, its rejoin as the new one's standby (refused while it ships,
+`replicate off` first) and the store taken whole; a standby pinned to
+another store refusing a primary, then pinned to its name taking it; a
+delta of every kind of change (3 units changed, 2 added, 1 removed, 7 the
+same), restored into a store in the first state to the second state's
+bytes, refused over that state and over an empty store, a delta of a delta
+refused; the outbox: three effects from a turn, a key once, a rollback's
+none, a failing delivery given back, a dispatcher killed between the
+effect and its mark and the next delivering it again under one key, a
+round with nothing, forget; and a dead worker's note and rows reaped, and
+a pool taking its machine at once. The replicate (4 s), distribute (10 s),
+zigurat-lib, store-lock (217 s), argv and lint (74 s) cases GREEN; lessons
+59 (now with a sync that carries a delta) and 60 alone; the dialect card's
+33 cites all anchored. `make test` not run: the owner's to ask for.
+
+NOT DONE (NOTDONE.md): a server has no synchronous standby; the standby's
+wire is unauthenticated and in the clear; one standby, and no commit
+without it; a sync still reads the whole knowledge base; no failover
+decision; delivery at least once, not exactly once; a key checked at READ
+COMMITTED; another host's dead worker or dispatcher waited out.

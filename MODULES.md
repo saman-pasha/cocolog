@@ -312,6 +312,10 @@ store's `conn` hook rather than a second socket:
 | `zigurat_transaction_id/1` | — | the id the server answered at connect |
 | `zigurat_compile/1` | `compile` | Parsi source — DDL and procedures — to the server's own compiler; refused (catchably) unless the operator set `COMPILER/REMOTE_MODE TRUE` |
 | `zigurat_call/2,3` | `call` | a compiled procedure, arguments typed by shape: a bare integer travels as Long, a float as Double, an atom as String, and `int(N)`, `bool(B)`, `text(A)` pick the narrower types; `/3` unifies its Reply with a list — a RETURNS value as itself, each cursor row as a list of its fields (nulls as `null`, strings as atoms, vectors as lists) |
+| `zigurat_kb/1` | — | the knowledge base the connection is under (3.82.0) |
+| `zigurat_incarnation/1` | — | this process's incarnation, `HOST:BOOT:PID:START`, as a pool worker's notes name it (3.82.0) |
+| `zigurat_alive/2` | — | an incarnation's process: `alive`, `dead`, or `unknown` (another host's) (3.82.0) |
+| `outbox_put/2,3` | `call` | an effect asked for in the transaction the program runs in -- `cocolog::outbox_put`, once a key; library(outbox) delivers it (3.82.0) |
 
 Under `--local` every one of them throws `error(cocolog_error(...), _)` —
 a local store has no connection to steer. `--http` likewise. An embedded

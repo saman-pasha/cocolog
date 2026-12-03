@@ -577,8 +577,14 @@ ix_capability('one query by many workers',
               [distribute], ['tier-2 library'], kb).
 ix_capability('a second store for a knowledge base',
               [replicate, replica, replication, failover, backup, 'standby store',
-               'dump and restore', 'lose the store', 'keep a copy'],
+               'dump and restore', 'lose the store', 'keep a copy', delta,
+               'what changed', 'incremental sync'],
               [replicate], ['tier-2 library'], kb).
+ix_capability('an effect a turn asks for',
+              [outbox, 'side effect', 'external effect', 'at least once',
+               'exactly once', idempotent, 'send a mail', notification, webhook,
+               dispatcher, 'transactional outbox'],
+              [outbox], ['tier-2 library'], kb).
 ix_capability('a grammar or parser', [parse, grammar, dcg, tokenize, lexer],
               [], [grammar, 'parser: dispatch'], local).
 ix_capability('templating or rendering a page',

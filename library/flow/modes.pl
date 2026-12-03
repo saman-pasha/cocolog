@@ -411,6 +411,9 @@ flow_mode(zigurat_transaction_id, 1, ['-'], det).
 flow_mode(zigurat_compile, 1, ['+'], det).
 flow_mode(zigurat_call, 2, ['+', '?'], semidet).
 flow_mode(zigurat_call, 3, ['+', '+', '?'], semidet).
+flow_mode(zigurat_kb, 1, ['-'], det).
+flow_mode(zigurat_incarnation, 1, ['-'], det).
+flow_mode(zigurat_alive, 2, ['+', '-'], det).
 
 %% WHAT A CALL'S SUCCESS SAYS BEYOND ITS LINE (1.11.4, from cicili-lang's
 %% report). A SINK holds the text written once the call is past: format/3's

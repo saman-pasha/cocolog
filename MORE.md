@@ -194,7 +194,7 @@ library/               THE LIBRARY PATH, and what ships on it: http.pl
                        its parts in flow/dbg*.pl (what a query did, drawn
                        over its chart: the path, the failures, the values
                        that crossed), kbs.pl, cowork.pl, distribute.pl,
-                       replicate.pl, main.pl, astar.pl, hex.pl,
+                       replicate.pl, outbox.pl, main.pl, astar.pl, hex.pl,
                        template.pl (text with holes: values, conditions,
                        loops, ranges and queries, escaped for text,
                        HTML, XML or JSON),
@@ -602,6 +602,7 @@ a tool rather than a library.
 | [51-flowdebug](tutorials/library/51-flowdebug.pl) | tier 2 | `flow/debug`: a basket total that fails, run and drawn over its chart — each call the box it is, no clause even tried for a banana nothing prices, the values that crossed by their source names, the call the failure began at; then 402 inferences seen through a window of the last 20, and a visit counter in a file replayed without a journal (a second visit, diverged) and with one (the probe's visit, the file written once); the basket's failure read back by `flow_why/2`, and when a list of squares first held a 16 (`flow_when/4`, inference 12, `is/2` making 16 of 4*4); the basket's run as text, a line a call (`txt(true)`); where its failure got furthest, where 402 inferences went (`profile(P)`), where a run's time went (`time(T)`: a sort of 20 000 one inference of eight hundred and the most time of any, at the step its call was made, and count/1's two outermost calls of 402), the whole run's own time by predicate (`flow_run_time/3`: the sort again on top, and no row for a guard), and the basket against a program that prices a banana (`flow_diff/3`: the first difference is price/2) |
 | [58-distribute](tutorials/library/58-distribute.pl) | tier 2 | `distribute`: findall/3 by a pool of three threads over an embedded store, the answers once each in Prolog's order; a query that read the knowledge base as it stood when it started while another process changed it, and the same goal without a snapshot; the first error raised, as a sequential findall/3 raises it |
 | [59-replicate](tutorials/library/59-replicate.pl) | tier 2 | `replicate`: a query two turns into its work, carried whole into a second store by `rep_sync/4`, the two held byte for byte by `rep_same/2`, a dump cut short refused, and the first store lost: a pool finishes the query on the replica, every answer once in Prolog's order |
+| [60-outbox](tutorials/library/60-outbox.pl) | tier 2 | `outbox`: a query's turns ask for three invoices as rows of their own transactions, a dispatcher of its own delivers them, a refused delivery is given back for the next round, a dispatcher killed between a mail and its mark is followed by one that sends it again under the same key, and the same effect asked for again is the same row |
 | [52-template](tutorials/library/52-template.pl) | tier 2 | `template`: text with holes — `{{ expression }}` for a value, `if`/`else`, `for` with a `loop` object and `range`, functions (`upper`, `join`, `default`, …), and a `query` that runs the program's own predicates once per solution; escaped for text, HTML, XML or JSON; a compiled template parsed once, and `template_file/3,4`; a missing name is false in a condition and an error in an output, and every syntax error names what it was reading |
 
 **The numbering is one per library, so a gap is visible** — a library
@@ -706,6 +707,7 @@ worse.
 | `library(kbs)` | many knowledge bases from one SCRIPT -- seed one, grind another, read both back. Every `kb_*` goal is one process-proof over the wire, deliberately: a store half exists to show a SECOND process sees the rows, and a library that proved it in-process would quietly stop making that claim. |
 | `library(distribute)` | one query's search by a pool of workers: `dist_findall/4` is findall/3 run by processes against a server or threads over an embedded store, every piece reading one snapshot of the knowledge base, the answers in Prolog's order. |
 | `library(replicate)` | a knowledge base, and the work suspended in it, kept in a second store: `rep_sync/3` is `cocolog dump` -- the knowledge base whole as it stood at one moment, one SNAPSHOT read -- restored into another store in one transaction; `rep_follow/3` does it again and again, `rep_same/2` compares two stores byte for byte. A replica is a state the primary had, never a mixture, and a query lost with its store finishes on it. |
+| `library(outbox)` | what a turn does to the world, asked for in its own transaction and done after it: `outbox_put/2,3` (compiled in) writes a row that commits with the turn, once a key; `outbox_deliver/2,3,4` claims each row, hands it to a goal of the program's and marks it done, so an effect is made at least once and a receiver knows a second by its key. |
 
 **What that buys, concretely.** A comparison is `Got == Want` on TERMS
 rather than a string match on a process's output, and the value is the
@@ -1701,7 +1703,8 @@ before anything is written.
 
 ?- rep_sync([kb(demo)], [embed('/var/replica'), kb(demo)], [], Counts).
 Counts = [predicates(4), clauses(9), declarations(1), machines(3),
-          chunks(33), answer_rows(5), tensor_pieces(0)].
+          chunks(33), answer_rows(5), tensor_pieces(0), outbox_rows(0),
+          carried(whole)].
 
 ?- rep_follow([kb(demo)], [embed('/var/replica'), kb(demo)], [every(1)]).
 ```
@@ -1720,10 +1723,67 @@ answer once and in Prolog's order. Lesson
 
 It is asynchronous: what the primary committed after the last sync, a
 program's own writes among it, is lost with the primary (answers are found
-again; writes are not). A sync carries the whole knowledge base, not what
-changed. Nothing decides that the primary is gone or points the workers
-elsewhere, and replication beneath the store -- ZiguratIP's own log, shipped
-as it is written -- is not done (NOTDONE.md).
+again; writes are not). Since 3.82.0 a follow's round carries only what
+changed: `cocolog delta OLD NEW OUT` writes the units two dumps differ on --
+a predicate, a machine, a query's answers, a tensor, an outbox row -- each
+whole, and `restore` takes a delta only over the state it was made against
+(exit 3, nothing written, over any other) and checks that it made the state
+the delta promised. rep_sync/4 keeps the last dump it carried and says
+`carried(delta(Written, Removed))`. Nothing decides that the primary is gone
+or points the workers elsewhere (NOTDONE.md).
+
+**An embedded store keeps a standby** (3.82.0). For a commit that returns
+only once a second store holds it, a standby holds the store for its
+primary, and the primary ships every commit there before it makes it:
+
+```sh
+cocolog --embed /var/standby standby 7400 &             # 127.0.0.1:7400
+cocolog --embed /var/primary replicate 127.0.0.1:7400   # every commit, first
+cocolog --embed /var/primary --split swarm w1 - w2 - w3 -
+```
+
+A primary killed mid-work has lost no commit it reported: the standby holds
+each one first, and may hold one the primary never made (killed between the
+two), never one less; the primary's next commit, finding the two apart,
+sends its store whole. The replication is strict -- a primary whose standby
+does not answer commits nothing -- so `cocolog --embed /var/standby
+promote`, which makes the standby a store of its own under a new name,
+fences the old primary until it stands by for the new one (`replicate off`,
+then `standby`). In the suite a primary counting a commit a line is killed
+`-9` mid-run and its standby holds the last line it said; a pool of three
+threads finishes a query through a standby that then dumps the same bytes.
+A server's store is ZiguratIP's, whose commit path cocolog does not change:
+a server is followed by library(replicate)'s sync.
+
+**An outbox for what a turn does to the world** (3.82.0). A turn may run
+twice -- its worker killed before its commit, it is run again -- and a turn
+rolled back never happened, so a mail it sent itself would go twice, or go
+for a turn that never was. `outbox_put(Topic, Body)` writes a ROW that asks
+for the mail, in the turn's own transaction: it commits with the turn, once
+a key. A dispatcher, a process of its own, delivers the rows the store
+holds:
+
+```prolog
+:- use_module(library(outbox)).
+main :- outbox_deliver(clerk, send, Report), print(Report), nl.
+send(Key, mail, invoice(N, To)) :- mail_server_send(Key, N, To).
+```
+
+Each row is claimed in a transaction of its own, handed to the goal and
+marked done; a delivery that fails is given back, and a dispatcher that dies
+between the effect and the mark leaves the row to the next, which makes the
+effect again. Delivery is at least once, and every row has a key its
+receiver can know a second delivery by. Lesson
+[60](tutorials/library/60-outbox.pl) kills a dispatcher between a mail and
+its mark.
+
+**A dead worker's machine is taken at once** (3.82.0). A pool worker's note
+on a machine names its process (`by:W@TIME inc=HOST:BOOT:PID:START`), so a
+worker that finds the note of one that is gone takes the machine at once --
+through 3.81.0 it waited out the minute a note took to go stale -- and busy
+workers no longer split their machines for a dead worker's hungry row.
+`cocolog reap` clears what dead workers left: their hungry rows, and their
+notes made `reaped from W`.
 
 ## Prolog that trains
 

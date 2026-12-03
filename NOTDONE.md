@@ -188,42 +188,82 @@ that entry has the detail.
     remaining clauses could be divided by changing its `clause_ix` and
     `cend`, once the selection's walk under an index is followed to the
     middle candidate.
-  - **A piece whose worker was killed waits for its note to go stale.**
-    A pool worker's saves note the machine as its own (`by:`, stale after
-    60 s), and a split notes a piece as the hungry worker's (`for:`, stale
-    after 5 s). No other pool worker takes the machine before then.
+  - **A piece another host's dead worker held waits for its note to go
+    stale.** A pool worker's saves note the machine as its own (`by:`,
+    stale after 60 s), and a split notes a piece as the hungry worker's
+    (`for:`, stale after 5 s). Since 3.82.0 a note names its worker's
+    incarnation, and a worker whose process is gone is passed over at once
+    -- on an embedded store every worker but this process's is gone. Over a
+    server, a worker on another host cannot be asked after, and its notes,
+    and any note from before 3.82.0, are still waited out.
   - **No AND-parallelism.** The goals of a conjunction run in order in one
     machine. Running independent goals apart would need them to share no
     unbound variable at run time, and their answers combined.
-  - **A worker killed while hungry leaves its row** in `cocolog::hungry`.
-    Busy workers split for it until one of them takes the row.
+  - **A hungry row of another host's dead worker stays** in
+    `cocolog::hungry`. Since 3.82.0 a row names its worker's incarnation:
+    busy workers pass over the row of a process that is gone, and `cocolog
+    reap` takes it away. Over a server a worker on another host cannot be
+    asked after, so busy workers split for its row until one of them takes
+    it, or `cocolog reap all` clears it.
 - **What a replica cannot do** (3.81.0: `cocolog dump` and `cocolog
-  restore`, library(replicate), STATUS.md's entry).
-  - **Replication beneath the store.** A sync is a dump of one knowledge
-    base read at SNAPSHOT, restored into another store in one transaction:
-    above the store, asynchronous, the replica as old as its last sync.
-    What the primary committed after that is lost with the primary -- not
-    a query's answers, which the replica's pool finds again, but a
-    program's own writes, which nothing does again. A commit that returns
-    only once a second store holds it belongs beneath ZiguratIP: its commit
-    log shipped as it is written and applied in order, and a replica that
-    takes over by applying what it received. That is ZiguratIP's to build.
-    cocolog would change nothing above it: all it needs from a store is an
-    atomic, durable commit.
-  - **A sync carries everything, every time.** A dump is the whole
-    knowledge base, so a follower's round costs the knowledge base's size,
-    not what changed since its last round. Shipping only what changed
-    would need the store's own versions.
+  restore`, library(replicate); 3.82.0: the standby, `cocolog delta`;
+  STATUS.md's entries).
+  - **A server has no synchronous standby.** An embedded store keeps one
+    (3.82.0: `cocolog --embed P replicate HOST:PORT`, every commit held by
+    the standby before it is made), but a server's store is ZiguratIP's,
+    and a commit that returns only once a second server holds it belongs in
+    ZiguratIP's commit path, which cocolog does not change. Following a
+    server is library(replicate)'s sync: above the store, asynchronous, the
+    replica as old as its last sync. What the primary committed after that
+    is lost with the primary -- not a query's answers, which the replica's
+    pool finds again, but a program's own writes, which nothing does again.
+  - **The standby's wire is unauthenticated and in the clear.** Whoever
+    reaches its port can greet it, and a standby that follows no store yet
+    takes the first primary's store whole. Pin it to a store
+    (`standby PORT STORE`), and keep the port to a trusted network.
+  - **One standby, and no commit without it.** A primary ships to one
+    standby; a chain or several are not built. The replication is strict:
+    a primary whose standby does not answer commits nothing, which keeps the
+    two one state and fences an old primary after `promote`, and stops the
+    primary's every commit while its standby is down. There is no mode that
+    commits alone and catches the standby up later.
+  - **A standby is one process's.** It holds its store as any process
+    holds an embedded store: nothing reads the standby's store while it
+    serves, and it serves one primary's connection at a time -- one that
+    says nothing for half the standby's wait (`COCOLOG_STANDBY_WAIT`/2, 30
+    s) is dropped, so a primary whose host died holds it that long at
+    most, and a primary after it waits that long for its greeting.
+  - **A sync still reads everything, every time.** Since 3.82.0 a follow's
+    round restores a delta -- the units that changed, each whole -- over
+    the base it kept from its last round. But the delta is made by dumping
+    the primary's knowledge base whole, so a round still READS the
+    knowledge base's size, and a machine of a hundred chunks whose turn
+    changed one is carried whole. Reading only what changed would need the
+    store's own versions.
   - **No failover decision.** Nothing decides that the primary is gone,
-    fences it off, or points the workers at the replica: the caller does.
-    Two stores both taken for the primary would each run the same
-    machines, and their answers together would not be one run's.
-  - **An embedded primary cannot be followed while a pool works it.** An
-    embedded store is one process's at a time, so a dump waits for the
-    pool to end. Follow a server.
-  - **Neither the hungry workers' rows nor a machine's claim is carried.**
-    A replica's pool starts with none, as it should: the primary's workers
-    are nobody there.
+    fences it off, or points the workers at the replica: the caller does --
+    `promote` is a command, and a strict standby's primary fences itself
+    only because it can commit nothing. Two stores both taken for the
+    primary would each run the same machines, and their answers together
+    would not be one run's.
+  - **An embedded primary cannot be followed by a sync while a pool works
+    it.** An embedded store is one process's at a time, so a dump waits for
+    the pool to end. Its standby keeps it in step meanwhile.
+  - **Neither the hungry workers' rows nor a machine's claim is carried**
+    by a sync. A replica's pool starts with none, as it should: the
+    primary's workers are nobody there. (A standby holds the store as its
+    primary does, rows and notes too; a promoted one's pool passes over
+    the old primary's workers, which are gone.)
+- **What the outbox cannot do** (3.82.0, library(outbox)).
+  - **Exactly once.** A dispatcher marks a row done after its effect, and
+    one that dies in between leaves the effect to be made again: delivery
+    is at least once, and the receiver dedupes by the row's key.
+  - **A key checked at READ COMMITTED.** Two transactions that put one key
+    at once, neither committed, both write it; the receiver's dedupe by key
+    absorbs the second.
+  - **A claim another host's dispatcher holds waits out its lease** (60 s,
+    `lease(Secs)`): that dispatcher's process cannot be asked after from
+    here.
 
 ## Kept on purpose
 

@@ -252,3 +252,32 @@ BEGIN
     TO Long::MAX;
     STEP 1;
 END
+
+-- THE OUTBOX (3.82.0): the effects a program's turn asks for -- a mail, a
+-- call to a service, anything outside the store -- written as rows IN THE
+-- TURN'S OWN TRANSACTION, so an effect is asked for exactly when the turn
+-- that asked committed, and a turn run again after a failure asks again
+-- for nothing it had asked. A dispatcher delivers them after
+-- (library(outbox)), at least once each, with `okey' for the receiver to
+-- know a delivery it has had: a second put of a key is the first's row.
+-- `note' is `-' while the row waits, a dispatcher's `by:WORKER@TIME
+-- inc=INCARNATION' while it delivers it, `done@TIME' once delivered. No
+-- column is ever empty (an empty String is NULL here): a key, a topic and
+-- a body are the library's to make whole.
+TABLE cocolog::outbox
+BEGIN
+    COLUMN id     AS Long   PRIMARY KEY;
+    COLUMN kb     AS String NOT NULL;
+    COLUMN okey   AS String NOT NULL;
+    INDEX KEY (kb, okey);
+    COLUMN topic  AS String NOT NULL;
+    COLUMN body   AS Text   NOT NULL;
+    COLUMN note   AS String NOT NULL;
+END
+
+SEQUENCE cocolog::outbox_seq
+BEGIN
+    FROM 1;
+    TO Long::MAX;
+    STEP 1;
+END

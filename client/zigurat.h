@@ -325,6 +325,28 @@ int zg_skip_field(zg_conn *c);
 int zg_read_field(zg_conn *c, int *kind, int64_t *i, double *d,
                   char *text, size_t cap, uint32_t *veclen);
 
+/* AN EMBEDDED STORE'S STANDBY (3.82.0), refused on a server's connection.
+ * zg_repl_info writes the store's replica state, a `key value' line each
+ * (store, role, standby, follows, position); zg_repl_set does WHAT --
+ * "replicate" ARG=HOST:PORT (and syncs the standby now), "off", "promote";
+ * zg_repl_serve makes this process the standby, listening on SPEC
+ * ([HOST:]PORT), and answers only when it can serve no more. FOLLOW, when
+ * not "", is the one store whose commits it takes. */
+int zg_repl_info(zg_conn *c, char *out, size_t cap);
+int zg_repl_set(zg_conn *c, const char *what, const char *arg);
+int zg_repl_serve(zg_conn *c, const char *spec, const char *follow);
+
+/* The standby's socket, for embed/embed.cicili: a descriptor or -1 with the
+ * reason in ERR; send and recv move all N bytes or answer 0. A dialed
+ * connection waits TIMEOUT_SECONDS at most for a read or a write, and an
+ * accepted one IDLE_SECONDS, after which it is dropped. */
+int  zg_net_dial(const char *spec, int timeout_seconds, char *err, size_t cap);
+int  zg_net_listen(const char *spec, char *err, size_t cap);
+int  zg_net_accept(int lfd, int idle_seconds);
+int  zg_net_send(int fd, const void *p, size_t n);
+int  zg_net_recv(int fd, void *p, size_t n);
+void zg_net_close(int fd);
+
 #ifdef __cplusplus
 }
 #endif

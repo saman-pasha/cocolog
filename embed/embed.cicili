@@ -127,11 +127,111 @@
   (DEFMACRO define-COCOLOG_PIECES_SEQ ()
     '($$$
       (defsequence COCOLOG::PIECES_SEQ 1 9223372036854775807 1)))
+  ;; 3.82.0's outbox, by hand for the same reason: the effects a program's
+  ;; turn asks for, written in the turn's own transaction, delivered after
+  ;; it by whoever dispatches them (library(outbox), 01-schema.parsi)
+  (DEFMACRO define-COCOLOG_OUTBOX ()
+    '($$$
+      (deftable COCOLOG::OUTBOX ID (TEXT KB) (TEXT OKEY) (TEXT TOPIC) (TEXT BODY) (TEXT NOTE))
+      (defindex IDX_COCOLOG_OUTBOX_ID COCOLOG::OUTBOX ID 1 65)
+      (defindex IDX_COCOLOG_OUTBOX_KB_OKEY COCOLOG::OUTBOX (KB OKEY) 0 65)
+      ))
+  (DEFMACRO define-COCOLOG_OUTBOX_SEQ ()
+    '($$$
+      (defsequence COCOLOG::OUTBOX_SEQ 1 9223372036854775807 1)))
   (define-COCOLOG_ANSWERS)
   (define-COCOLOG_ANSWERS_SEQ)
   (define-COCOLOG_HUNGRY)
   (define-COCOLOG_HUNGRY_SEQ)
   (define-COCOLOG_PIECES_SEQ)
+  (define-COCOLOG_OUTBOX)
+  (define-COCOLOG_OUTBOX_SEQ)
+
+  ;; ---- what a commit carries to a standby (3.82.0) --------------------
+  ;;;
+  ;;; A STORE THAT REPLICATES KEEPS WHAT EACH TRANSACTION WROTE, row for row,
+  ;;; as the transaction writes it: a byte of what (I an insert, U an update,
+  ;;; D a delete), a byte of which table, four bytes of length and the row
+  ;;; packed as its table packs it (`ce_cap_row'), so the standby makes the
+  ;;; same change to the same row by its id. THE THREAD'S, as the engine's
+  ;;; transaction is: a green task's write and a library(thread) thread's
+  ;;; each carry their own, and each commit ships its own (`ce_commit').
+  ;;; Kept only where there is somewhere to ship it, or a write to refuse --
+  ;;; a standby's own (`ce_cap_on'); a store that replicates nothing packs
+  ;;; nothing. The tables by number: 1 clauses, 2 props, 3 machines, 4
+  ;;; machine_state, 5 tensors, 6 answers, 7 hungry, 8 outbox.
+  (struct CeBuf
+    (member char * p)
+    (member size_t n)
+    (member size_t cap)
+    (member int lost))
+
+  ;;; room for MORE bytes; 0, the buffer marked lost, when memory refused
+  (func ce_buf_room ((CeBuf * b) (size_t more)) (out int)
+    (if (-> b lost) (return 0))
+    (if (<= (+ (-> b n) more) (-> b cap)) (return 1))
+    (let ((size_t c2 . #'(? (== (-> b cap) 0) 4096 (* 2 (-> b cap)))))
+      (while (< c2 (+ (-> b n) more)) (set c2 (* 2 c2)))
+      (let ((char * grown . #'(cast (char *) (realloc (cast (void *) (-> b p)) c2))))
+        (if (== grown nil) (block (set (-> b lost) 1) (return 0)))
+        (set (-> b p) grown)
+        (set (-> b cap) c2)
+        (return 1))))
+
+  (func ce_buf_put ((CeBuf * b) (const void * s) (size_t n)) (out void)
+    (if (not (ce_buf_room b n)) (return))
+    (if (> n 0) (memcpy (cast (void *) (+ (-> b p) (-> b n))) s n))
+    (set (-> b n) (+ (-> b n) n)))
+
+  (func ce_buf_u8 ((CeBuf * b) (int v)) (out void)
+    (let ((uint8_t x . #'(cast uint8_t v)))
+      (ce_buf_put b (cast (const void *) (aof x)) 1)))
+
+  (func ce_buf_u32 ((CeBuf * b) (uint32_t v)) (out void)
+    (let ((uint32_t x . v))
+      (ce_buf_put b (cast (const void *) (aof x)) 4)))
+
+  (func ce_buf_i64 ((CeBuf * b) (int64_t v)) (out void)
+    (let ((int64_t x . v))
+      (ce_buf_put b (cast (const void *) (aof x)) 8)))
+
+  (func ce_buf_free ((CeBuf * b)) (out void)
+    (if (!= (-> b p) nil) (free (cast (void *) (-> b p))))
+    (set (-> b p) nil)
+    (set (-> b n) 0)
+    (set (-> b cap) 0)
+    (set (-> b lost) 0))
+
+  ;;; one change: OP, the table TBL, and ROW as its table packs it
+  (func ce_buf_row ((CeBuf * b) (int op) (int tbl) (BaseTable * row)) (out void)
+    (letin* ((bs (Zigurat::bufferstream)))
+      ((-> row pack) bs)
+      (let ((std::string s . #'(($ bs string))))
+        (ce_buf_u8 b op)
+        (ce_buf_u8 b tbl)
+        (ce_buf_u32 b (cast uint32_t (($ s size))))
+        (ce_buf_put b (cast (const void *) (($ s data))) (($ s size))))))
+
+  ;; whether a write is kept: this store ships its commits, or refuses them
+  (var int ce_cap_on . 0)
+  (thread-local) (var CeBuf ce_cap)
+
+  (func ce_cap_row ((int op) (int tbl) (BaseTable * row)) (out void)
+    (if (not ce_cap_on) (return))
+    (ce_buf_row (aof ce_cap) op tbl row))
+
+  ;;; a transaction begun: nothing of its own kept yet
+  (func ce_cap_clear () (out void)
+    (set ($ ce_cap n) 0)
+    (set ($ ce_cap lost) 0))
+
+  ;;; THE STORE'S THREE WRITES, each kept for the standby as it is made
+  (DEFMACRO ce-ins (fn tbl row)
+    `(block (,fn (aof ce_mem) ,row) (ce_cap_row 73 ,tbl (cast (BaseTable *) ,row))))
+  (DEFMACRO ce-upd (fn tbl old new)
+    `(block (,fn (aof ce_mem) ,old ,new) (ce_cap_row 85 ,tbl (cast (BaseTable *) ,new))))
+  (DEFMACRO ce-del (fn tbl row)
+    `(block (,fn (aof ce_mem) ,row) (ce_cap_row 68 ,tbl (cast (BaseTable *) ,row))))
 
   ;; ---- the one store this process holds ----------------------------
 
@@ -214,7 +314,12 @@
     (member int ntoks)
     (member int captoks)
     (member int rtok)                  ;; read position
-    (member int executed))             ;; the buffered call has run
+    (member int executed)              ;; the buffered call has run
+    ;; a vector field `ce_read_field' hands out an element at a time, as
+    ;; the wire sends it (3.82.0): its token, the next element, how many left
+    (member int vtok)
+    (member uint32_t vat)
+    (member uint32_t vleft))
 
   ;; A CALL THAT FAILED SINCE THE THREAD'S LAST COMMIT OR ROLLBACK (3.62.6),
   ;; and why, in the first failure's words: `ce_exec' rolled the transaction
@@ -258,7 +363,8 @@
             (free (cast (void *) ($ (nth i (-> s toks)) vec))))
         (set i (+ i 1))))
     (set (-> s ntoks) 0)
-    (set (-> s rtok) 0))
+    (set (-> s rtok) 0)
+    (set (-> s vleft) 0))
 
   (func ce_args_clear ((CeSess * s)) (out void)
     (let ((int i . 0))
@@ -441,7 +547,7 @@
           (IDX_COCOLOG_CLAUSES_ID_equal (aof ce_mem) (nth i (-> ids v))
                                         (cast (void *) (aof c)) clause_row_cb)
           (if (== ($ c got) 1)
-              (COCOLOG_CLAUSES_delete (aof ce_mem) (aof ($ c row)))))
+              (ce-del COCOLOG_CLAUSES_delete 1 (aof ($ c row)))))
         (set i (+ i 1)))))
 
   ;; ---- props ---------------------------------------------------------
@@ -491,7 +597,7 @@
           (IDX_COCOLOG_PROPS_ID_equal (aof ce_mem) (nth i (-> ids v))
                                       (cast (void *) (aof c)) props_row_cb)
           (if (== ($ c got) 1)
-              (COCOLOG_PROPS_delete (aof ce_mem) (aof ($ c row)))))
+              (ce-del COCOLOG_PROPS_delete 2 (aof ($ c row)))))
         (set i (+ i 1)))))
 
   ;; ---- tensors -------------------------------------------------------
@@ -547,7 +653,7 @@
           (IDX_COCOLOG_TENSORS_ID_equal (aof ce_mem) (nth i (-> ids v))
                                         (cast (void *) (aof c)) tensor_row_cb)
           (if (== ($ c got) 1)
-              (COCOLOG_TENSORS_delete (aof ce_mem) (aof ($ c row)))))
+              (ce-del COCOLOG_TENSORS_delete 5 (aof ($ c row)))))
         (set i (+ i 1)))))
 
   ;; ---- machines ------------------------------------------------------
@@ -632,7 +738,7 @@
           (IDX_COCOLOG_MACHINE_STATE_ID_equal (aof ce_mem) (nth i (-> ids v))
                                               (cast (void *) (aof c)) state_row_cb)
           (if (== ($ c got) 1)
-              (COCOLOG_MACHINE_STATE_delete (aof ce_mem) (aof ($ c row)))))
+              (ce-del COCOLOG_MACHINE_STATE_delete 4 (aof ($ c row)))))
         (set i (+ i 1)))))
 
   ;; drops every state row of one machine: collect under the MACHINE_ID
@@ -737,7 +843,7 @@
         (set ($ row ARITY) (arg_num s 2))
         (set ($ row ORDINAL) (arg_num s 3))
         (set ($ row BODY) (std::string (arg_str s 4)))
-        (COCOLOG_CLAUSES_insert (aof ce_mem) (aof row)))
+        (ce-ins COCOLOG_CLAUSES_insert 1 (aof row)))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG id)
       (emit_result s CE_DONE)))
@@ -811,7 +917,7 @@
           (set ($ row NAME) (std::string (arg_str s 1)))
           (set ($ row ARITY) (arg_num s 2))
           (set ($ row DYNAMIC) 1)
-          (COCOLOG_PROPS_insert (aof ce_mem) (aof row))))
+          (ce-ins COCOLOG_PROPS_insert 2 (aof row))))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG 1)
       (emit_result s CE_DONE)))
@@ -886,7 +992,7 @@
       (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
           (block
             (state_drop_of ($ old ID))
-            (COCOLOG_MACHINES_delete (aof ce_mem) (aof old)))))
+            (ce-del COCOLOG_MACHINES_delete 3 (aof old)))))
     (let ((int64_t id . #'(COCOLOG_MACHINES_SEQ_next)))
       (let ((COCOLOG_MACHINES row))
         (set ($ row ID) id)
@@ -895,7 +1001,7 @@
         (set ($ row STATUS) (std::string (arg_str s 2)))
         (set ($ row CHUNKS) (arg_num s 3))
         (set ($ row NOTE) (std::string (arg_str s 4)))
-        (COCOLOG_MACHINES_insert (aof ce_mem) (aof row)))
+        (ce-ins COCOLOG_MACHINES_insert 3 (aof row)))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG id)
       (emit_result s CE_DONE)))
@@ -925,7 +1031,7 @@
               (set ($ saved STATUS) (std::string (arg_str s 1)))
               (set ($ saved CHUNKS) (arg_num s 2))
               (set ($ saved NOTE) (std::string (arg_str s 3)))
-              (COCOLOG_MACHINES_update (aof ce_mem) (aof ($ c row)) (aof saved)))))
+              (ce-upd COCOLOG_MACHINES_update 3 (aof ($ c row)) (aof saved)))))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG found)
       (emit_result s CE_DONE)))
@@ -937,7 +1043,7 @@
         (set ($ row MACHINE_ID) (arg_num s 0))
         (set ($ row SEQ) (arg_num s 1))
         (set ($ row CHUNK) (std::string (arg_str s 2)))
-        (COCOLOG_MACHINE_STATE_insert (aof ce_mem) (aof row)))
+        (ce-ins COCOLOG_MACHINE_STATE_insert 4 (aof row)))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG id)
       (emit_result s CE_DONE)))
@@ -988,7 +1094,7 @@
           (block
             (set found ($ old ID))
             (state_drop_of ($ old ID))
-            (COCOLOG_MACHINES_delete (aof ce_mem) (aof old))))
+            (ce-del COCOLOG_MACHINES_delete 3 (aof old))))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG found)
       (emit_result s CE_DONE)))
@@ -1016,7 +1122,7 @@
             (return)))
       (let ((COCOLOG_MACHINES claimed . #'($ c row)))
         (set ($ claimed STATUS) (std::string (arg_str s 1)))
-        (COCOLOG_MACHINES_update (aof ce_mem) (aof ($ c row)) (aof claimed))
+        (ce-upd COCOLOG_MACHINES_update 3 (aof ($ c row)) (aof claimed))
         ;; the claim now RIDES THE TURN'S ONE TRANSACTION: the stamps stay
         ;; staged until the turn commits, but the statements after this run
         ;; at READ COMMITTED, and the SERIALIZABLE slot of one goes back to
@@ -1031,7 +1137,7 @@
       (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
           (let ((COCOLOG_MACHINES back . old))
             (set ($ back STATUS) (std::string "suspended"))
-            (COCOLOG_MACHINES_update (aof ce_mem) (aof old) (aof back)))))
+            (ce-upd COCOLOG_MACHINES_update 3 (aof old) (aof back)))))
     (emit_result s CE_RETURN)
     (emit_num s CE_TDB_LONG 1)
     (emit_result s CE_DONE))
@@ -1098,7 +1204,7 @@
         (set ($ row PART) (arg_num s 4))
         (set ($ row KIND) (arg_num s 5))
         (set ($ row BODY) (std::string (arg_str s 6)))
-        (COCOLOG_ANSWERS_insert (aof ce_mem) (aof row)))
+        (ce-ins COCOLOG_ANSWERS_insert 6 (aof row)))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG id)
       (emit_result s CE_DONE)))
@@ -1150,7 +1256,7 @@
             (IDX_COCOLOG_ANSWERS_ID_equal (aof ce_mem) (nth i ($ ($ c ids) v))
                                           (cast (void *) (aof rc)) answer_row_cb)
             (if (== ($ rc got) 1)
-                (COCOLOG_ANSWERS_delete (aof ce_mem) (aof ($ rc row)))))
+                (ce-del COCOLOG_ANSWERS_delete 6 (aof ($ rc row)))))
           (set i (+ i 1))))
       (ce_ids_free (aof ($ c ids)))
       (emit_result s CE_RETURN)
@@ -1204,7 +1310,7 @@
       (set ($ rc got) 0)
       (IDX_COCOLOG_HUNGRY_ID_equal (aof ce_mem) id (cast (void *) (aof rc)) hungry_row_cb)
       (if (== ($ rc got) 1)
-          (COCOLOG_HUNGRY_delete (aof ce_mem) (aof ($ rc row))))))
+          (ce-del COCOLOG_HUNGRY_delete 7 (aof ($ rc row))))))
 
   (func run_hungry_set ((CeSess * s)) (out void)
     (let ((HungryCtx c) (int64_t id . 0))
@@ -1217,7 +1323,7 @@
             (set ($ row ID) id)
             (set ($ row KB) (std::string (arg_str s 0)))
             (set ($ row WORKER) (std::string (arg_str s 1)))
-            (COCOLOG_HUNGRY_insert (aof ce_mem) (aof row))))
+            (ce-ins COCOLOG_HUNGRY_insert 7 (aof row))))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG id)
       (emit_result s CE_DONE)))
@@ -1298,7 +1404,7 @@
               (uint32_t vn . #'(arg_vecn s 3)))
           (if (and (!= v nil) (> vn 0))
               (($ ($ row VEC) assign) v (+ v vn))))
-        (COCOLOG_TENSORS_insert (aof ce_mem) (aof row)))
+        (ce-ins COCOLOG_TENSORS_insert 5 (aof row)))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG id)
       (emit_result s CE_DONE)))
@@ -1355,6 +1461,187 @@
       (emit_num s CE_TDB_LONG ($ c count))
       (emit_result s CE_DONE)))
 
+  ;; ---- the dead workers' rows (3.82.0) --------------------------------
+
+  ;; every hungry row of a kb, by worker: what `cocolog reap' reads
+  (struct HungryListCtx
+    (member CeSess * s)
+    (member const char * kb))
+
+  (func hungry_list_cb ((void * u) (COCOLOG_HUNGRY * r)) (out bool)
+    (let ((HungryListCtx * c . #'(cast (HungryListCtx *) u)))
+      (if (!= 0 (strcmp (($ (-> r KB) c_str)) (-> c kb))) (return #t))
+      (emit_result (-> c s) CE_FETCH)
+      (emit_str (-> c s) CE_TDB_STRING (($ (-> r WORKER) c_str)))
+      (return #t)))
+
+  (func run_hungry_list ((CeSess * s)) (out void)
+    (let ((HungryListCtx c))
+      (set ($ c s) s)
+      (set ($ c kb) (arg_str s 0))
+      (emit_open s "worker")
+      (IDX_COCOLOG_HUNGRY_KB_equal (aof ce_mem) (std::string (arg_str s 0))
+                                   (cast (void *) (aof c)) hungry_list_cb)
+      (emit_result s CE_CLOSE)
+      (emit_result s CE_DONE)))
+
+  ;; one machine's note set to NOTE, its status left as it is: 1, or 0 when
+  ;; there is no machine of the name
+  (func run_machine_note_set ((CeSess * s)) (out void)
+    (let ((COCOLOG_MACHINES old) (int64_t found . 0))
+      (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
+          (let ((COCOLOG_MACHINES noted . old))
+            (set found 1)
+            (set ($ noted NOTE) (std::string (arg_str s 1)))
+            (ce-upd COCOLOG_MACHINES_update 3 (aof old) (aof noted))))
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG found)
+      (emit_result s CE_DONE)))
+
+  ;; ---- the outbox (3.82.0) -------------------------------------------
+  ;;; 02-procedures.parsi's outbox bodies. A row is one effect a turn asked
+  ;;; for: its knowledge base, a KEY that names it once -- a second put of
+  ;;; the key answers the first's id and adds nothing -- a topic, a body,
+  ;;; and a NOTE: `-' while it waits, a dispatcher's `by:W@T inc=I' while
+  ;;; one delivers it, `done' and the time once it is delivered.
+
+  (struct OutboxCtx
+    (member CeSess * s)
+    (member const char * kb)
+    (member const char * okey)         ;; nil matches every key
+    (member int emit)                  ;; 1 the rows, 0 their ids
+    (member int done_only)             ;; 1: only rows whose note says done
+    (member int64_t first)             ;; the first match's id, 0 for none
+    (member int64_t count)
+    (member CeIds ids))
+
+  (func outbox_cb ((void * u) (COCOLOG_OUTBOX * r)) (out bool)
+    (let ((OutboxCtx * c . #'(cast (OutboxCtx *) u)))
+      (if (!= 0 (strcmp (($ (-> r KB) c_str)) (-> c kb))) (return #t))
+      (if (!= (-> c okey) nil)
+          (if (!= 0 (strcmp (($ (-> r OKEY) c_str)) (-> c okey))) (return #t)))
+      (if (-> c done_only)
+          (if (!= 0 (strncmp (($ (-> r NOTE) c_str)) "done" 4)) (return #t)))
+      (set (-> c count) (+ (-> c count) 1))
+      (if (== (-> c first) 0) (set (-> c first) (-> r ID)))
+      (if (== (-> c emit) 1)
+          (block
+            (emit_result (-> c s) CE_FETCH)
+            (emit_num (-> c s) CE_TDB_LONG (-> r ID))
+            (emit_str (-> c s) CE_TDB_STRING (($ (-> r OKEY) c_str)))
+            (emit_str (-> c s) CE_TDB_STRING (($ (-> r TOPIC) c_str)))
+            (emit_str (-> c s) CE_TDB_TEXT (($ (-> r BODY) c_str)))
+            (emit_str (-> c s) CE_TDB_STRING (($ (-> r NOTE) c_str))))
+        (ce_ids_push (aof (-> c ids)) (-> r ID)))
+      (return #t)))
+
+  (struct OutboxRowCtx
+    (member COCOLOG_OUTBOX row)
+    (member int got))
+
+  (func outbox_row_cb ((void * u) (COCOLOG_OUTBOX * r)) (out bool)
+    (let ((OutboxRowCtx * c . #'(cast (OutboxRowCtx *) u)))
+      (set (-> c row) (cof r))
+      (set (-> c got) 1)
+      (return #t)))
+
+  ;; KB's rows, KEY's alone where it is not nil
+  (func outbox_walk ((OutboxCtx * c) (CeSess * s) (const char * kb) (const char * okey)
+                     (int emit) (int done_only)) (out void)
+    (set (-> c s) s)
+    (set (-> c kb) kb)
+    (set (-> c okey) okey)
+    (set (-> c emit) emit)
+    (set (-> c done_only) done_only)
+    (set (-> c first) 0)
+    (set (-> c count) 0)
+    (set ($ (-> c ids) v) nil) (set ($ (-> c ids) n) 0) (set ($ (-> c ids) cap) 0)
+    (if (== okey nil)
+        (IDX_COCOLOG_OUTBOX_KB_OKEY_equal_first (aof ce_mem) (std::string kb)
+                                                (cast (void *) c) outbox_cb)
+      (IDX_COCOLOG_OUTBOX_KB_OKEY_equal (aof ce_mem) (std::string kb) (std::string okey)
+                                        (cast (void *) c) outbox_cb)))
+
+  ;; the rows whose ids C collected, deleted through the ID index
+  (func outbox_delete_ids ((OutboxCtx * c)) (out void)
+    (let ((int i . 0))
+      (while (< i ($ (-> c ids) n))
+        (let ((OutboxRowCtx rc))
+          (set ($ rc got) 0)
+          (IDX_COCOLOG_OUTBOX_ID_equal (aof ce_mem) (nth i ($ (-> c ids) v))
+                                       (cast (void *) (aof rc)) outbox_row_cb)
+          (if (== ($ rc got) 1)
+              (ce-del COCOLOG_OUTBOX_delete 8 (aof ($ rc row)))))
+        (set i (+ i 1))))
+    (ce_ids_free (aof (-> c ids))))
+
+  ;; (kb, key, topic, body, note): the key's row, put once
+  (func run_outbox_put ((CeSess * s)) (out void)
+    (let ((OutboxCtx c) (int64_t id . 0))
+      (outbox_walk (aof c) s (arg_str s 0) (arg_str s 1) 0 0)
+      (set id ($ c first))
+      (ce_ids_free (aof ($ c ids)))
+      (if (== id 0)
+          (let ((COCOLOG_OUTBOX row))
+            (set id (COCOLOG_OUTBOX_SEQ_next))
+            (set ($ row ID) id)
+            (set ($ row KB) (std::string (arg_str s 0)))
+            (set ($ row OKEY) (std::string (arg_str s 1)))
+            (set ($ row TOPIC) (std::string (arg_str s 2)))
+            (set ($ row BODY) (std::string (arg_str s 3)))
+            (set ($ row NOTE) (std::string (arg_str s 4)))
+            (ce-ins COCOLOG_OUTBOX_insert 8 (aof row))))
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG id)
+      (emit_result s CE_DONE)))
+
+  ;; every row of KB: (id, okey, topic, body, note)
+  (func run_outbox_list ((CeSess * s)) (out void)
+    (let ((OutboxCtx c))
+      (emit_open s "id, okey, topic, body, note")
+      (outbox_walk (aof c) s (arg_str s 0) nil 1 0)
+      (emit_result s CE_CLOSE)
+      (emit_result s CE_DONE)))
+
+  ;;; (id, old, new): the row's note made NEW where it says OLD, at
+  ;;; SERIALIZABLE, as a claim of a machine is (`run_machine_claim'): the
+  ;;; read stamps the row, so two dispatchers asking at once cannot both
+  ;;; walk away holding it. 1, or 0 when the note said something else.
+  (func run_outbox_mark ((CeSess * s)) (out void)
+    (set_isolation_level (txn) SERIALIZABLE)
+    (let ((OutboxRowCtx rc) (int64_t done . 0))
+      (set ($ rc got) 0)
+      (IDX_COCOLOG_OUTBOX_ID_equal (aof ce_mem) (arg_num s 0)
+                                   (cast (void *) (aof rc)) outbox_row_cb)
+      (if (and (== ($ rc got) 1)
+               (== 0 (strcmp (($ ($ ($ rc row) NOTE) c_str)) (arg_str s 1))))
+          (let ((COCOLOG_OUTBOX marked . #'($ rc row)))
+            (set ($ marked NOTE) (std::string (arg_str s 2)))
+            (ce-upd COCOLOG_OUTBOX_update 8 (aof ($ rc row)) (aof marked))
+            (set done 1)))
+      (set_isolation_level (txn) READ_COMMITTED)
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG done)
+      (emit_result s CE_DONE)))
+
+  ;; (kb, which): KB's rows -- WHICH 1 the delivered alone, 0 every one
+  (func run_outbox_forget ((CeSess * s)) (out void)
+    (let ((OutboxCtx c))
+      (outbox_walk (aof c) s (arg_str s 0) nil 0 (? (== (arg_num s 1) 1) 1 0))
+      (outbox_delete_ids (aof c))
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG ($ c count))
+      (emit_result s CE_DONE)))
+
+  ;; (kb, key): the key's row
+  (func run_outbox_forget_key ((CeSess * s)) (out void)
+    (let ((OutboxCtx c))
+      (outbox_walk (aof c) s (arg_str s 0) (arg_str s 1) 0 0)
+      (outbox_delete_ids (aof c))
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG ($ c count))
+      (emit_result s CE_DONE)))
+
   ;; ---- the vacuum ----------------------------------------------------
 
   ;; Five counting callbacks rather than one, because the cursor hands each
@@ -1388,6 +1675,10 @@
     (cast void r)
     (let ((int64_t * n . #'(cast (int64_t *) u)))
       (set (cof n) (+ (cof n) 1)) (return #t)))
+  (func vac_outbox_cb ((void * u) (COCOLOG_OUTBOX * r)) (out bool)
+    (cast void r)
+    (let ((int64_t * n . #'(cast (int64_t *) u)))
+      (set (cof n) (+ (cof n) 1)) (return #t)))
 
   ;; The engine's truncate over the five tables, then a count of what is
   ;; left alive -- the same answer `cocolog::vacuum' returns on the wire,
@@ -1406,6 +1697,7 @@
       (COCOLOG_TENSORS_truncate (aof ce_mem))
       (COCOLOG_ANSWERS_truncate (aof ce_mem))
       (COCOLOG_HUNGRY_truncate (aof ce_mem))
+      (COCOLOG_OUTBOX_truncate (aof ce_mem))
       (COCOLOG_CLAUSES_cursor (aof ce_mem) (cast (void *) (aof live)) vac_clauses_cb)
       (COCOLOG_PROPS_cursor (aof ce_mem) (cast (void *) (aof live)) vac_props_cb)
       (COCOLOG_MACHINES_cursor (aof ce_mem) (cast (void *) (aof live)) vac_machines_cb)
@@ -1413,6 +1705,7 @@
       (COCOLOG_TENSORS_cursor (aof ce_mem) (cast (void *) (aof live)) vac_tensors_cb)
       (COCOLOG_ANSWERS_cursor (aof ce_mem) (cast (void *) (aof live)) vac_answers_cb)
       (COCOLOG_HUNGRY_cursor (aof ce_mem) (cast (void *) (aof live)) vac_hungry_cb)
+      (COCOLOG_OUTBOX_cursor (aof ce_mem) (cast (void *) (aof live)) vac_outbox_cb)
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG live)
       (emit_result s CE_DONE)))
@@ -1466,6 +1759,13 @@
     ;; -- and a row set since is the next take's, as on the server.
     (if (== 0 (strcmp p "cocolog::hungry_clear"))    (return 2))
     (if (== 0 (strcmp p "cocolog::hungry_take"))     (return 2))
+    ;; 3.82.0's: a put finds its key and inserts under the guard, as
+    ;; hungry_set does; a note set and a forget may wait on a row a turn or a
+    ;; dispatcher holds, so they are 2; a mark is a claim, 0, at SERIALIZABLE
+    (if (== 0 (strcmp p "cocolog::outbox_put"))       (return 1))
+    (if (== 0 (strcmp p "cocolog::outbox_forget"))    (return 2))
+    (if (== 0 (strcmp p "cocolog::outbox_forget_key")) (return 2))
+    (if (== 0 (strcmp p "cocolog::machine_note_set")) (return 2))
     (return 0))
 
   (decl) (func ce_run ((const char * p) (CeSess * s)) (out int))
@@ -1525,6 +1825,13 @@
         ((== 0 (strcmp p "cocolog::tensor_piece"))       (run_tensor_piece s))
         ((== 0 (strcmp p "cocolog::tensors_all"))        (run_tensors_all s))
         ((== 0 (strcmp p "cocolog::tensors_forget"))     (run_tensors_forget s))
+        ((== 0 (strcmp p "cocolog::hungry_list"))        (run_hungry_list s))
+        ((== 0 (strcmp p "cocolog::machine_note_set"))   (run_machine_note_set s))
+        ((== 0 (strcmp p "cocolog::outbox_put"))         (run_outbox_put s))
+        ((== 0 (strcmp p "cocolog::outbox_list"))        (run_outbox_list s))
+        ((== 0 (strcmp p "cocolog::outbox_mark"))        (run_outbox_mark s))
+        ((== 0 (strcmp p "cocolog::outbox_forget"))      (run_outbox_forget s))
+        ((== 0 (strcmp p "cocolog::outbox_forget_key"))  (run_outbox_forget_key s))
         ((== 0 (strcmp p "cocolog::vacuum"))             (run_vacuum s))
         (#t (return (ce_fail s "no such procedure"))))
       (return 1)))
@@ -1567,6 +1874,8 @@
   (thread-local) (var int ce_unbegun . 0)
 
   (func ce_begin () (out int)
+    ;; a transaction begun has written nothing a standby is owed
+    (ce_cap_clear)
     (try
       (block
         (begin_transaction (aof ce_mem))
@@ -1635,6 +1944,725 @@
           (set ok 0)))
       (ce_args_clear s)
       (return ok)))
+
+  ;; ==================================================================
+  ;; ---- a standby: synchronous replication (3.82.0) ------------------
+  ;; ==================================================================
+  ;;;
+  ;;; A COMMIT THAT RETURNS IS IN TWO STORES. A store set to replicate
+  ;;; (`cocolog --embed DIR replicate HOST:PORT') ships each transaction
+  ;;; that wrote to a standby -- another process holding a store of its
+  ;;; own, `cocolog --embed DIR2 standby PORT' -- and commits only once the
+  ;;; standby says it has committed the same changes: the rows the
+  ;;; transaction inserted, updated and deleted, each by its id
+  ;;; (`ce_cap_row'), and every sequence where it stands. A standby that
+  ;;; cannot be reached, or will not take the commit, refuses it: the
+  ;;; transaction is rolled back and the caller told, so nothing a program
+  ;;; was told committed is in one store alone. That strictness is also
+  ;;; what fences a primary after a failover: promoted, the standby listens
+  ;;; no more, and the old primary can commit nothing.
+  ;;;
+  ;;; IN STEP, OR WHOLE. Each side counts the commits they have shared,
+  ;;; the POSITION, and the standby names the store it FOLLOWS. A primary
+  ;;; greets the standby once a connection (`ce_repl_hello'); where the
+  ;;; standby follows this store at this store's position, each commit
+  ;;; carries its own changes, else -- a new standby, one a crash left a
+  ;;; commit apart, a primary whose own commit failed after the standby
+  ;;; took it -- the commit carries the WHOLE STORE as its transaction sees
+  ;;; it, which the standby takes in place of everything it holds. The
+  ;;; standby applies each in one transaction of its own, so it is the old
+  ;;; state or the new, never a mixture; and it refuses a change whose row
+  ;;; is not there, which sends the primary back to the whole store.
+  ;;;
+  ;;; THE STATE IS A FILE BESIDE THE STORE, DIR/replica, written after the
+  ;;; commit it counts: a crash between the two leaves the count behind,
+  ;;; never ahead, and behind costs one whole store, never a wrong one.
+  ;;; Not in a row: a primary's every commit would write the one row, and
+  ;;; two threads' transactions would wait on each other for it.
+  ;;;
+  ;;; NOT CARRIED: a store of another byte order (refused at the greeting:
+  ;;; a row is packed in this machine's), and the server arrangement --
+  ;;; ZiguratIP has no standby of its own, and library(replicate) copies a
+  ;;; server's knowledge base asynchronously. THE WIRE TRUSTS ITS PEER: no
+  ;;; certificate and no password, so a standby listens on the loopback
+  ;;; unless told a host, and a host it is told is a network the operator
+  ;;; trusts.
+
+  (code "extern \"C\" {")
+  (code "int zg_net_dial(const char*, int, char*, size_t);")
+  (code "int zg_net_listen(const char*, char*, size_t);")
+  (code "int zg_net_accept(int, int);")
+  (code "int zg_net_send(int, const void*, size_t);")
+  (code "int zg_net_recv(int, void*, size_t);")
+  (code "void zg_net_close(int);")
+  (code "}")
+  (decl) (func zg_net_dial ((const char * spec) (int t) (char * err) (size_t cap)) (out int))
+  (decl) (func zg_net_listen ((const char * spec) (char * err) (size_t cap)) (out int))
+  (decl) (func zg_net_accept ((int lfd) (int idle)) (out int))
+  (decl) (func zg_net_send ((int fd) (const void * p) (size_t n)) (out int))
+  (decl) (func zg_net_recv ((int fd) (void * p) (size_t n)) (out int))
+  (decl) (func zg_net_close ((int fd)) (out void))
+  (decl) (func ce_now_ms () (out llong))
+
+  (func ce_buf_init ((CeBuf * b)) (out void)
+    (set (-> b p) nil)
+    (set (-> b n) 0)
+    (set (-> b cap) 0)
+    (set (-> b lost) 0))
+
+  ;;; a short text: a byte of its length, then its bytes
+  (func ce_buf_id ((CeBuf * b) (const char * s)) (out void)
+    (let ((size_t n . #'(strlen s)))
+      (if (> n 255) (set n 255))
+      (ce_buf_u8 b (cast int n))
+      (ce_buf_put b (cast (const void *) s) n)))
+
+  ;;; ROW unpacked from N bytes at P, as its table packs it
+  (func ce_rp_unpack ((BaseTable * row) (const char * p) (size_t n)) (out void)
+    (letin* ((bs (Zigurat::bufferstream (std::string p n))))
+      ((-> row unpack) bs)))
+
+  ;;; EACH TABLE'S FOUR VERBS: its rows into a buffer as a whole store
+  ;;; carries them, every row of it deleted, and one change made -- an
+  ;;; insert as it came, an update or a delete to the row of its id, 0 when
+  ;;; there is no such row (the standby is out of step)
+  (DEFMACRO ce-repl-table (sname num)
+    (LET* ((row   (INTERN (FORMAT NIL "COCOLOG_~A" sname)))
+           (ins   (INTERN (FORMAT NIL "COCOLOG_~A_insert" sname)))
+           (upd   (INTERN (FORMAT NIL "COCOLOG_~A_update" sname)))
+           (del   (INTERN (FORMAT NIL "COCOLOG_~A_delete" sname)))
+           (cur   (INTERN (FORMAT NIL "COCOLOG_~A_cursor" sname)))
+           (eqf   (INTERN (FORMAT NIL "IDX_COCOLOG_~A_ID_equal" sname)))
+           (gst   (INTERN (FORMAT NIL "CeRpGot_~A" sname)))
+           (gcb   (INTERN (FORMAT NIL "ce_rp_got_~A" sname)))
+           (allcb (INTERN (FORMAT NIL "ce_rp_all_cb_~A" sname)))
+           (all   (INTERN (FORMAT NIL "ce_rp_all_~A" sname)))
+           (idcb  (INTERN (FORMAT NIL "ce_rp_id_cb_~A" sname)))
+           (wipe  (INTERN (FORMAT NIL "ce_rp_wipe_~A" sname)))
+           (app   (INTERN (FORMAT NIL "ce_rp_apply_~A" sname))))
+      `($$$
+        (struct ,gst (member ,row row) (member int got))
+        (func ,gcb ((void * u) (,row * r)) (out bool)
+          (let ((,gst * c . #'(cast (,gst *) u)))
+            (set (-> c row) (cof r))
+            (set (-> c got) 1)
+            (return #t)))
+        (func ,allcb ((void * u) (,row * r)) (out bool)
+          (ce_buf_row (cast (CeBuf *) u) 73 ,num (cast (BaseTable *) r))
+          (return #t))
+        (func ,all ((CeBuf * b)) (out void)
+          (,cur (aof ce_mem) (cast (void *) b) ,allcb))
+        (func ,idcb ((void * u) (,row * r)) (out bool)
+          (ce_ids_push (cast (CeIds *) u) (-> r ID))
+          (return #t))
+        (func ,wipe () (out void)
+          (let ((CeIds ids))
+            (set ($ ids v) nil) (set ($ ids n) 0) (set ($ ids cap) 0)
+            (,cur (aof ce_mem) (cast (void *) (aof ids)) ,idcb)
+            (let ((int i . 0))
+              (while (< i ($ ids n))
+                (let ((,gst g))
+                  (set ($ g got) 0)
+                  (,eqf (aof ce_mem) (nth i ($ ids v)) (cast (void *) (aof g)) ,gcb)
+                  (if (== ($ g got) 1) (,del (aof ce_mem) (aof ($ g row)))))
+                (set i (+ i 1))))
+            (ce_ids_free (aof ids))))
+        (func ,app ((int op) (const char * p) (size_t n)) (out int)
+          (let ((,row row))
+            (ce_rp_unpack (cast (BaseTable *) (aof row)) p n)
+            (if (== op 73)
+                (block (,ins (aof ce_mem) (aof row)) (return 1)))
+            (let ((,gst g))
+              (set ($ g got) 0)
+              (,eqf (aof ce_mem) ($ row ID) (cast (void *) (aof g)) ,gcb)
+              (if (== ($ g got) 0) (return 0))
+              (if (== op 85) (,upd (aof ce_mem) (aof ($ g row)) (aof row)))
+              (if (== op 68) (,del (aof ce_mem) (aof ($ g row))))
+              (return 1)))))))
+
+  (ce-repl-table "CLAUSES" 1)
+  (ce-repl-table "PROPS" 2)
+  (ce-repl-table "MACHINES" 3)
+  (ce-repl-table "MACHINE_STATE" 4)
+  (ce-repl-table "TENSORS" 5)
+  (ce-repl-table "ANSWERS" 6)
+  (ce-repl-table "HUNGRY" 7)
+  (ce-repl-table "OUTBOX" 8)
+
+  (func ce_rp_apply ((int op) (int tbl) (const char * p) (size_t n)) (out int)
+    (cond ((== tbl 1) (return (ce_rp_apply_CLAUSES op p n)))
+          ((== tbl 2) (return (ce_rp_apply_PROPS op p n)))
+          ((== tbl 3) (return (ce_rp_apply_MACHINES op p n)))
+          ((== tbl 4) (return (ce_rp_apply_MACHINE_STATE op p n)))
+          ((== tbl 5) (return (ce_rp_apply_TENSORS op p n)))
+          ((== tbl 6) (return (ce_rp_apply_ANSWERS op p n)))
+          ((== tbl 7) (return (ce_rp_apply_HUNGRY op p n)))
+          ((== tbl 8) (return (ce_rp_apply_OUTBOX op p n))))
+    (return 0))
+
+  ;;; every row of the store, as the transaction sees it
+  (func ce_rp_all ((CeBuf * b)) (out void)
+    (ce_rp_all_CLAUSES b)
+    (ce_rp_all_PROPS b)
+    (ce_rp_all_MACHINES b)
+    (ce_rp_all_MACHINE_STATE b)
+    (ce_rp_all_TENSORS b)
+    (ce_rp_all_ANSWERS b)
+    (ce_rp_all_HUNGRY b)
+    (ce_rp_all_OUTBOX b))
+
+  ;;; every row of the store deleted, in the transaction open
+  (func ce_rp_wipe () (out void)
+    (ce_rp_wipe_MACHINE_STATE)
+    (ce_rp_wipe_MACHINES)
+    (ce_rp_wipe_CLAUSES)
+    (ce_rp_wipe_PROPS)
+    (ce_rp_wipe_TENSORS)
+    (ce_rp_wipe_ANSWERS)
+    (ce_rp_wipe_HUNGRY)
+    (ce_rp_wipe_OUTBOX))
+
+  ;;; THE SEQUENCES BY NUMBER: where each stands, the next value it hands
+  ;;; out. A standby's goes no further back than its primary's, so a store
+  ;;; promoted hands out no id the primary handed out already.
+  (func ce_seq_now ((int k)) (out int64_t)
+    (cond ((== k 1) (return (COCOLOG_CLAUSES_SEQ_current)))
+          ((== k 2) (return (COCOLOG_PROPS_SEQ_current)))
+          ((== k 3) (return (COCOLOG_MACHINES_SEQ_current)))
+          ((== k 4) (return (COCOLOG_MACHINE_STATE_SEQ_current)))
+          ((== k 5) (return (COCOLOG_TENSORS_SEQ_current)))
+          ((== k 6) (return (COCOLOG_ANSWERS_SEQ_current)))
+          ((== k 7) (return (COCOLOG_HUNGRY_SEQ_current)))
+          ((== k 8) (return (COCOLOG_PIECES_SEQ_current)))
+          ((== k 9) (return (COCOLOG_OUTBOX_SEQ_current))))
+    (return 0))
+
+  (func ce_seq_reach ((int k) (int64_t v)) (out void)
+    (if (<= v (ce_seq_now k)) (return))
+    (cond ((== k 1) (COCOLOG_CLAUSES_SEQ_set_current v))
+          ((== k 2) (COCOLOG_PROPS_SEQ_set_current v))
+          ((== k 3) (COCOLOG_MACHINES_SEQ_set_current v))
+          ((== k 4) (COCOLOG_MACHINE_STATE_SEQ_set_current v))
+          ((== k 5) (COCOLOG_TENSORS_SEQ_set_current v))
+          ((== k 6) (COCOLOG_ANSWERS_SEQ_set_current v))
+          ((== k 7) (COCOLOG_HUNGRY_SEQ_set_current v))
+          ((== k 8) (COCOLOG_PIECES_SEQ_set_current v))
+          ((== k 9) (COCOLOG_OUTBOX_SEQ_set_current v))))
+
+  ;;; every sequence, a Q record each (81 and its number), after the rows
+  (func ce_buf_seqs ((CeBuf * b)) (out void)
+    (let ((int k . 1))
+      (while (<= k 9)
+        (ce_buf_u8 b 81)
+        (ce_buf_u8 b k)
+        (ce_buf_u32 b 8)
+        (ce_buf_i64 b (ce_seq_now k))
+        (set k (+ k 1)))))
+
+  ;; ---- the replica's state -------------------------------------------
+  ;;; ROLE `primary', `standby', or `-' for a store that never said;
+  ;;; STANDBY the HOST:PORT a primary ships to (`-' none); FOLLOWS the
+  ;;; store a standby takes commits from (`-' none yet: the first primary
+  ;;; to reach it); POSITION the commits shared. STORE names this store,
+  ;;; made the first time it replicates and made anew by a promotion.
+  (var pthread_mutex_t ce_repl_mx . PTHREAD_MUTEX_INITIALIZER)
+  (var char ce_repl_store [40])
+  (var char ce_repl_role [16])
+  (var char ce_repl_standby [256])
+  (var char ce_repl_follows [40])
+  (var int64_t ce_repl_pos . 0)
+  ;; the primary's connection to its standby, -1 none; and whether the
+  ;; greeting found the standby at this store's position
+  (var int ce_repl_fd . -1)
+  (var int ce_repl_instep . 0)
+  ;; this process is the standby: its own commits are its primary's
+  (var int ce_repl_serving . 0)
+
+  ;;; whether this store ships its commits
+  (func ce_repl_ships () (out int)
+    (return (and (== 0 (strcmp ce_repl_role "primary")) (!= 0 (strcmp ce_repl_standby "-")))))
+
+  ;;; what is kept as transactions write, from the state
+  (func ce_repl_settle () (out void)
+    (set ce_cap_on (or (ce_repl_ships) (== 0 (strcmp ce_repl_role "standby")))))
+
+  (func ce_repl_drop () (out void)
+    (if (>= ce_repl_fd 0) (zg_net_close ce_repl_fd))
+    (set ce_repl_fd -1)
+    (set ce_repl_instep 0))
+
+  ;;; a new name for this store: sixteen hex digits from the system's
+  ;;; random source, or from the clock and the process where it has none
+  (func ce_repl_new_id () (out void)
+    (let ((uint64_t x . 0) (int fd . #'(open "/dev/urandom" O_RDONLY)) (int got . 0))
+      (if (>= fd 0)
+          (block
+            (set got (== 8 (read fd (cast (void *) (aof x)) 8)))
+            (close fd)))
+      (if (not got)
+          (set x (+ (* (cast uint64_t (ce_now_ms)) 6364136223846793005)
+                    (cast uint64_t (getpid)))))
+      (snprintf ce_repl_store 40 "%016llx" (cast ullong x))))
+
+  ;;; DIR/replica read into the state, the defaults where there is none
+  (func ce_repl_load ((const char * dir)) (out void)
+    (let ((char path [600]) (FILE * f . nil) (char line [400]))
+      (set (nth 0 ce_repl_store) (cast char 0))
+      (snprintf ce_repl_role 16 "%s" "-")
+      (snprintf ce_repl_standby 256 "%s" "-")
+      (snprintf ce_repl_follows 40 "%s" "-")
+      (set ce_repl_pos 0)
+      (set ce_repl_fd -1)
+      (set ce_repl_instep 0)
+      (snprintf path 600 "%s/replica" dir)
+      (set f (fopen path "r"))
+      (if (!= f nil)
+          (block
+            (while (!= (fgets line 400 f) nil)
+              (let ((size_t n . #'(strlen line)))
+                (while (and (> n 0) (or (== (nth (- n 1) line) (cast char 10))
+                                        (== (nth (- n 1) line) (cast char 13))))
+                  (set n (- n 1))
+                  (set (nth n line) (cast char 0)))
+                (cond ((== 0 (strncmp line "store " 6))
+                       (snprintf ce_repl_store 40 "%s" (+ line 6)))
+                      ((== 0 (strncmp line "role " 5))
+                       (snprintf ce_repl_role 16 "%s" (+ line 5)))
+                      ((== 0 (strncmp line "standby " 8))
+                       (snprintf ce_repl_standby 256 "%s" (+ line 8)))
+                      ((== 0 (strncmp line "follows " 8))
+                       (snprintf ce_repl_follows 40 "%s" (+ line 8)))
+                      ((== 0 (strncmp line "position " 9))
+                       (set ce_repl_pos (cast int64_t (strtoll (+ line 9) nil 10)))))))
+            (fclose f)))
+      (ce_repl_settle)))
+
+  ;;; the state into DIR/replica, written whole and renamed over the last:
+  ;;; 1, or 0 when the file would not be written (the next greeting then
+  ;;; finds the count behind, and the standby is sent the whole store)
+  (func ce_repl_save () (out int)
+    (let ((char path [600]) (char tmp [620]) (FILE * f . nil) (int ok . 1))
+      (snprintf path 600 "%s/replica" ce_dir)
+      (snprintf tmp 620 "%s.tmp" path)
+      (set f (fopen tmp "w"))
+      (if (== f nil) (return 0))
+      (if (< (fprintf f "cocolog replica 1\nstore %s\nrole %s\nstandby %s\nfollows %s\nposition %lld\n"
+                      ce_repl_store ce_repl_role ce_repl_standby ce_repl_follows
+                      (cast llong ce_repl_pos)) 0)
+          (set ok 0))
+      (if (!= (fclose f) 0) (set ok 0))
+      (if (and ok (!= 0 (rename tmp path))) (set ok 0))
+      (if (not ok) (unlink tmp))
+      (return ok)))
+
+  ;;; the seconds a primary waits on its standby: COCOLOG_STANDBY_WAIT, 60
+  (func ce_repl_wait () (out int)
+    (let ((const char * w . #'(getenv "COCOLOG_STANDBY_WAIT")))
+      (if (and (!= w nil) (!= (nth 0 w) (cast char 0)))
+          (let ((long v . #'(strtol w nil 10)))
+            (if (> v 0) (return (cast int v)))))
+      (return 60)))
+
+  ;;; THE SECONDS A STANDBY WAITS ON A PRIMARY'S CONNECTION THAT SAYS
+  ;;; NOTHING, half its own wait: a primary whose host died leaves its end
+  ;;; open, and dropped before the next primary's greeting gives up, it
+  ;;; holds the standby no longer. A live primary that was idle as long
+  ;;; finds its connection broken at its next commit and greets again.
+  (func ce_repl_idle () (out int)
+    (let ((int w . #'(/ (ce_repl_wait) 2)))
+      (return (? (< w 1) 1 w))))
+
+  ;; ---- the wire: frames ----------------------------------------------
+  ;;; A FRAME is a byte of what it is, eight of its length, and that many
+  ;;; bytes: H the primary's greeting, S the standby's answer to it, D a
+  ;;; commit's changes, B the whole store, A the standby holds it, N it
+  ;;; would not (a byte: 1 out of step, 2 refused; then why). Numbers in
+  ;;; this machine's byte order, which the greeting checks.
+  (func ce_frame_send ((int fd) (int type) (const char * p) (size_t n)) (out int)
+    (let ((char head [9]) (uint64_t len . n))
+      (set (nth 0 head) (cast char type))
+      (memcpy (cast (void *) (+ head 1)) (cast (const void *) (aof len)) 8)
+      (if (not (zg_net_send fd (cast (const void *) head) 9)) (return 0))
+      (if (and (> n 0) (not (zg_net_send fd (cast (const void *) p) n))) (return 0))
+      (return 1)))
+
+  ;;; the next frame's payload into B and its type into *TYPE; 0 at the end
+  ;;; of the stream, a timeout, a broken frame or memory refused
+  (func ce_frame_read ((int fd) (int * type) (CeBuf * b)) (out int)
+    (let ((char head [9]) (uint64_t len . 0))
+      (set (-> b n) 0)
+      (set (-> b lost) 0)
+      (if (not (zg_net_recv fd (cast (void *) head) 9)) (return 0))
+      (memcpy (cast (void *) (aof len)) (cast (const void *) (+ head 1)) 8)
+      (set (cof type) (cast int (cast uint8_t (nth 0 head))))
+      ;; no frame of ours is a terabyte
+      (if (> len (cast uint64_t 1099511627776)) (return 0))
+      (if (not (ce_buf_room b (cast size_t len))) (return 0))
+      (if (and (> len 0) (not (zg_net_recv fd (cast (void *) (-> b p)) (cast size_t len))))
+          (return 0))
+      (set (-> b n) (cast size_t len))
+      (return 1)))
+
+  ;;; A READER OF A PAYLOAD: a read past its end marks it bad, and every
+  ;;; read after answers 0
+  (struct CeRd
+    (member const char * p)
+    (member size_t n)
+    (member size_t at)
+    (member int bad))
+
+  (func ce_rd_on ((CeRd * r) (CeBuf * b)) (out void)
+    (set (-> r p) (-> b p))
+    (set (-> r n) (-> b n))
+    (set (-> r at) 0)
+    (set (-> r bad) 0))
+
+  (func ce_rd_take ((CeRd * r) (void * out) (size_t k)) (out int)
+    (if (or (-> r bad) (> (+ (-> r at) k) (-> r n)))
+        (block (set (-> r bad) 1) (return 0)))
+    (if (> k 0) (memcpy out (cast (const void *) (+ (-> r p) (-> r at))) k))
+    (set (-> r at) (+ (-> r at) k))
+    (return 1))
+
+  (func ce_rd_u8 ((CeRd * r)) (out int)
+    (let ((uint8_t x . 0))
+      (ce_rd_take r (cast (void *) (aof x)) 1)
+      (return (cast int x))))
+
+  (func ce_rd_u32 ((CeRd * r)) (out uint32_t)
+    (let ((uint32_t x . 0))
+      (ce_rd_take r (cast (void *) (aof x)) 4)
+      (return x)))
+
+  (func ce_rd_i64 ((CeRd * r)) (out int64_t)
+    (let ((int64_t x . 0))
+      (ce_rd_take r (cast (void *) (aof x)) 8)
+      (return x)))
+
+  ;;; a short text into OUT (CAP)
+  (func ce_rd_id ((CeRd * r) (char * out) (size_t cap)) (out void)
+    (let ((int n . #'(ce_rd_u8 r)))
+      (set (nth 0 out) (cast char 0))
+      (if (or (-> r bad) (>= (cast size_t n) cap))
+          (block (set (-> r bad) 1) (return)))
+      (if (ce_rd_take r (cast (void *) out) (cast size_t n))
+          (set (nth n out) (cast char 0)))))
+
+  ;;; what is left of the payload, as text, into OUT (CAP)
+  (func ce_rd_rest ((CeRd * r) (char * out) (size_t cap)) (out void)
+    (let ((size_t k . #'(? (> (-> r n) (-> r at)) (- (-> r n) (-> r at)) 0)))
+      (if (>= k cap) (set k (- cap 1)))
+      (if (> k 0) (memcpy (cast (void *) out) (cast (const void *) (+ (-> r p) (-> r at))) k))
+      (set (nth k out) (cast char 0))))
+
+  ;; ---- the primary ---------------------------------------------------
+
+  ;;; THE GREETING: who this store is, where it stands, in this machine's
+  ;;; byte order; the standby answers where it stands and of whom, or why it
+  ;;; will take nothing of this store. 1 with the connection open and
+  ;;; `ce_repl_instep' said, 0 with WHY.
+  (func ce_repl_hello ((char * why) (size_t cap)) (out int)
+    (let ((CeBuf b) (CeBuf in) (int type . 0) (int ok . 0) (char follows [40])
+          (int64_t spos . 0) (int good . 0))
+      (ce_buf_init (aof b))
+      (ce_buf_init (aof in))
+      (set ce_repl_fd (zg_net_dial ce_repl_standby (ce_repl_wait) why cap))
+      (if (< ce_repl_fd 0) (return 0))
+      (ce_buf_u32 (aof b) 16909060)            ;; 0x01020304: this machine's order
+      (ce_buf_u32 (aof b) 1)                   ;; the wire's version
+      (ce_buf_i64 (aof b) ce_repl_pos)
+      (ce_buf_id (aof b) ce_repl_store)
+      (set ok (and (not ($ b lost)) (ce_frame_send ce_repl_fd 72 ($ b p) ($ b n))))
+      (ce_buf_free (aof b))
+      (if ok (set ok (ce_frame_read ce_repl_fd (aof type) (aof in))))
+      (if (or (not ok) (!= type 83))
+          (block (ce_buf_free (aof in))
+                 (snprintf why cap "the standby at %s did not answer the greeting" ce_repl_standby)
+                 (ce_repl_drop)
+                 (return 0)))
+      (let ((CeRd r) (char said [300]))
+        (ce_rd_on (aof r) (aof in))
+        (set spos (ce_rd_i64 (aof r)))
+        (ce_rd_id (aof r) follows 40)
+        (set good (ce_rd_u8 (aof r)))
+        (ce_rd_rest (aof r) said 300)
+        (if (or ($ r bad) (not good))
+            (block (ce_buf_free (aof in))
+                   (snprintf why cap "the standby at %s takes nothing of this store: %s"
+                             ce_repl_standby (? ($ r bad) "its answer was broken" said))
+                   (ce_repl_drop)
+                   (return 0))))
+      (ce_buf_free (aof in))
+      (set ce_repl_instep (and (== 0 (strcmp follows ce_repl_store)) (== spos ce_repl_pos)))
+      (return 1)))
+
+  ;;; ONE COMMIT TO THE STANDBY: KIND 68 (D) this thread's changes, 66 (B)
+  ;;; the whole store as the transaction sees it, every sequence after
+  ;;; them, at the next position. 1 the standby holds it, -1 it is out of
+  ;;; step, 0 the connection broke or the standby refused it (WHY).
+  (func ce_repl_send ((int kind) (char * why) (size_t cap)) (out int)
+    (let ((CeBuf b) (CeBuf in) (int type . 0) (int ok . 0) (int rc . 0)
+          (int64_t next . #'(+ ce_repl_pos 1)))
+      (ce_buf_init (aof b))
+      (ce_buf_init (aof in))
+      (ce_buf_i64 (aof b) next)
+      (ce_buf_id (aof b) ce_repl_store)
+      (if (== kind 66)
+          (ce_rp_all (aof b))
+        (ce_buf_put (aof b) (cast (const void *) ($ ce_cap p)) ($ ce_cap n)))
+      (ce_buf_seqs (aof b))
+      (if ($ b lost)
+          (block (ce_buf_free (aof b))
+                 (snprintf why cap "%s" "out of memory putting the commit together for the standby")
+                 (return 0)))
+      (set ok (ce_frame_send ce_repl_fd kind ($ b p) ($ b n)))
+      (ce_buf_free (aof b))
+      (if ok (set ok (ce_frame_read ce_repl_fd (aof type) (aof in))))
+      (if (not ok)
+          (block (ce_buf_free (aof in))
+                 (snprintf why cap "the standby at %s stopped answering" ce_repl_standby)
+                 (return 0)))
+      (let ((CeRd r) (char said [300]))
+        (ce_rd_on (aof r) (aof in))
+        (cond
+          ((== type 65)
+           (if (== (ce_rd_i64 (aof r)) next)
+               (set rc 1)
+             (snprintf why cap "the standby at %s answered for another commit" ce_repl_standby)))
+          ((== type 78)
+           (let ((int code . #'(ce_rd_u8 (aof r))))
+             (ce_rd_rest (aof r) said 300)
+             (if (== code 1)
+                 (set rc -1)
+               (snprintf why cap "the standby at %s refused the commit: %s" ce_repl_standby said))))
+          (#t (snprintf why cap "the standby at %s answered something else" ce_repl_standby))))
+      (ce_buf_free (aof in))
+      (return rc)))
+
+  ;;; THE STANDBY TAKES THIS THREAD'S TRANSACTION, under `ce_repl_mx': its
+  ;;; changes where the standby is in step, else the whole store. A
+  ;;; connection kept from an earlier commit that has broken since -- the
+  ;;; standby restarted -- is greeted afresh once. 1, or 0 with WHY.
+  (func ce_repl_ship ((char * why) (size_t cap)) (out int)
+    (let ((int tries . #'(? (>= ce_repl_fd 0) 2 1)) (int r . 0))
+      (while (> tries 0)
+        (set tries (- tries 1))
+        (if (and (< ce_repl_fd 0) (not (ce_repl_hello why cap))) (return 0))
+        (if ce_repl_instep
+            (block
+              (set r (ce_repl_send 68 why cap))
+              (if (== r 1) (return 1))
+              (if (== r 0) (ce_repl_drop) (set ce_repl_instep 0))))
+        (if (>= ce_repl_fd 0)
+            (block
+              (set r (ce_repl_send 66 why cap))
+              (if (== r 1) (block (set ce_repl_instep 1) (return 1)))
+              (if (== r -1)
+                  (snprintf why cap "the standby at %s would not take this store whole" ce_repl_standby))
+              (ce_repl_drop))))
+      (return 0)))
+
+  ;;; THE LOCAL COMMIT, as `ce_commit' always made it: 1, or 0 with the
+  ;;; session's error said
+  (func ce_commit_local ((CeSess * s)) (out int)
+    (try
+      (commit_transaction (aof ce_mem))
+      (catch ((const ZiguratException & e))
+        (ce_say (-> s err) 512 "commit" (($ e what)))
+        (return 0))
+      ;; A COMMIT REFUSED MEMORY IS REFUSED AND ROLLED BACK (3.62.7). The
+      ;; engine allocates only in the index entries it maps before its
+      ;; intention is written (ZiguratIP 1.0.4's README), so a refusal is
+      ;; a commit that never began, and a rollback takes every row it
+      ;; staged; through 3.62.6 nothing caught it and the process aborted
+      (catch ((const std::bad_alloc & e))
+        (cast void e)
+        (snprintf (-> s err) 512 "%s"
+                  "out of memory: the commit was refused, and its transaction was rolled back")
+        (set ce_wrote 0)
+        (ce_restart)
+        (return 0)))
+    (set ce_wrote 0)
+    ;; the commit stands whatever the begin after it is told
+    (ce_begin)
+    (return 1))
+
+  ;;; THE COMMIT OF A TRANSACTION THAT WROTE, on a store that keeps what
+  ;;; transactions write: shipped first where this store replicates,
+  ;;; refused where it is a standby and this process is not, and refused
+  ;;; where what it wrote could not all be kept.
+  (func ce_commit_carried ((CeSess * s)) (out int)
+    (if ($ ce_cap lost)
+        (block
+          (snprintf (-> s err) 512 "%s"
+                    "out of memory: what the transaction wrote could not be kept for the standby, so it was rolled back")
+          (set ce_wrote 0)
+          (ce_restart)
+          (return 0)))
+    (if (and (== 0 (strcmp ce_repl_role "standby")) (not ce_repl_serving))
+        (block
+          (snprintf (-> s err) 512
+                    "the store in %s is a standby of store %s and takes no commit but its primary's: `cocolog --embed %s promote' makes it a store of its own"
+                    ce_dir ce_repl_follows ce_dir)
+          (set ce_wrote 0)
+          (ce_restart)
+          (return 0)))
+    (if (not (ce_repl_ships)) (return (ce_commit_local s)))
+    (letin* ((g (MutexGuard (aof ce_repl_mx))))
+      (let ((char why [400]) (int ok . 0))
+        (set (nth 0 why) (cast char 0))
+        (if (not (ce_repl_ship why 400))
+            (block
+              (snprintf (-> s err) 512 "the standby did not take the commit, so it was rolled back: %s" why)
+              (set ce_wrote 0)
+              (ce_restart)
+              (return 0)))
+        (set ok (ce_commit_local s))
+        (if ok
+            (block (set ce_repl_pos (+ ce_repl_pos 1))
+                   (ce_repl_save))
+          ;; the standby holds a commit this store does not: out of step,
+          ;; and the next commit carries the whole store
+          (ce_repl_drop))
+        (return ok))))
+
+  ;;; THE STANDBY BROUGHT TO THIS STORE NOW, outside any commit: greeted,
+  ;;; and sent the whole store where it is not in step. Under the lock.
+  (func ce_repl_sync_now ((char * why) (size_t cap)) (out int)
+    (letin* ((g (MutexGuard (aof ce_repl_mx))))
+      (ce_repl_drop)
+      (if (not (ce_repl_hello why cap)) (return 0))
+      (if ce_repl_instep (return 1))
+      (let ((int r . #'(ce_repl_send 66 why cap)))
+        (if (!= r 1)
+            (block
+              (if (== r -1)
+                  (snprintf why cap "the standby at %s would not take this store whole" ce_repl_standby))
+              (ce_repl_drop)
+              (return 0))))
+      (set ce_repl_instep 1)
+      (set ce_repl_pos (+ ce_repl_pos 1))
+      (ce_repl_save)
+      (return 1)))
+
+  ;; ---- the standby ---------------------------------------------------
+
+  ;;; ONE FRAME'S CHANGES, in a transaction of their own: a whole store
+  ;;; (WHOLE) in place of everything here, or a commit's onto what is here.
+  ;;; 1 committed; -1 a row a change names is not here -- out of step; 0
+  ;;; refused, WHY said. Either failure leaves the store as it was.
+  (func ce_repl_apply ((int whole) (CeRd * r) (char * why) (size_t cap)) (out int)
+    (let ((int rc . 1))
+      (try
+        (block
+          (ce_begin)
+          (if whole (ce_rp_wipe))
+          (while (and (== rc 1) (< (-> r at) (-> r n)))
+            (let ((int op . #'(ce_rd_u8 r)) (int tbl . #'(ce_rd_u8 r))
+                  (size_t len . #'(cast size_t (ce_rd_u32 r))))
+              (if (or (-> r bad) (> (+ (-> r at) len) (-> r n)))
+                  (block (snprintf why cap "%s" "a change arrived broken") (set rc 0))
+                (block
+                  (if (== op 81)
+                      (let ((int64_t v . 0))
+                        (if (== len 8)
+                            (memcpy (cast (void *) (aof v)) (cast (const void *) (+ (-> r p) (-> r at))) 8))
+                        (ce_seq_reach tbl v))
+                    (if (not (ce_rp_apply op tbl (+ (-> r p) (-> r at)) len))
+                        (block (snprintf why cap "%s" "a row a change names is not here")
+                               (set rc -1))))
+                  (set (-> r at) (+ (-> r at) len))))))
+          (if (== rc 1)
+              (commit_transaction (aof ce_mem))
+            (rollback_transaction (aof ce_mem))))
+        (catch ((const ZiguratException & e))
+          (snprintf why cap "%s" (($ e what)))
+          (try (rollback_transaction (aof ce_mem))
+               (catch ((const ZiguratException & e2)) (cast void e2))
+               (catch ((const std::bad_alloc & e3)) (cast void e3)))
+          (set rc 0))
+        (catch ((const std::bad_alloc & e))
+          (cast void e)
+          (snprintf why cap "%s" "out of memory")
+          (try (rollback_transaction (aof ce_mem))
+               (catch ((const ZiguratException & e2)) (cast void e2))
+               (catch ((const std::bad_alloc & e3)) (cast void e3)))
+          (set rc 0)))
+      (ce_begin)
+      (return rc)))
+
+  ;;; a refusal of the greeting: the S frame's flag 0, then WHY
+  (func ce_repl_refuse ((CeBuf * out) (const char * why)) (out int)
+    (ce_buf_u8 out 0)
+    (ce_buf_put out (cast (const void *) why) (strlen why))
+    (return 83))
+
+  (func ce_repl_nak ((CeBuf * out) (int code) (const char * why)) (out int)
+    (set (-> out n) 0)
+    (ce_buf_u8 out code)
+    (ce_buf_put out (cast (const void *) why) (strlen why))
+    (return 78))
+
+  ;;; THE STANDBY'S ANSWER TO ONE FRAME into OUT: the answer's type, or 0
+  ;;; to hang up. FOLLOW, when not "", is the one store it takes commits of.
+  (func ce_repl_take ((int type) (CeBuf * in) (const char * follow) (CeBuf * out)) (out int)
+    (let ((CeRd r) (char store [40]) (char why [400]) (int64_t pos . 0))
+      (ce_rd_on (aof r) in)
+      (set (nth 0 why) (cast char 0))
+      (if (== type 72)
+          (let ((uint32_t order . #'(ce_rd_u32 (aof r))) (uint32_t ver . #'(ce_rd_u32 (aof r))))
+            (set pos (ce_rd_i64 (aof r)))
+            (ce_rd_id (aof r) store 40)
+            (ce_buf_i64 out ce_repl_pos)
+            (ce_buf_id out ce_repl_follows)
+            (cond
+              ((or ($ r bad) (!= order 16909060))
+               (return (ce_repl_refuse out "the primary is a machine of another byte order, and a store does not travel")))
+              ((!= ver 1)
+               (return (ce_repl_refuse out "the primary speaks another version of this wire")))
+              ((and (!= (nth 0 follow) (cast char 0)) (!= 0 (strcmp follow store)))
+               (block (snprintf why 400 "this standby takes commits of store %s alone" follow)
+                      (return (ce_repl_refuse out why))))
+              ((and (!= 0 (strcmp ce_repl_follows "-")) (!= 0 (strcmp ce_repl_follows store)))
+               (block (snprintf why 400 "this standby follows store %s" ce_repl_follows)
+                      (return (ce_repl_refuse out why)))))
+            (ce_buf_u8 out 1)
+            (return 83)))
+      (if (and (!= type 68) (!= type 66)) (return 0))
+      (set pos (ce_rd_i64 (aof r)))
+      (ce_rd_id (aof r) store 40)
+      (if ($ r bad) (return (ce_repl_nak out 2 "the frame arrived broken")))
+      (if (and (!= (nth 0 follow) (cast char 0)) (!= 0 (strcmp follow store)))
+          (return (ce_repl_nak out 2 "this standby takes no commit of that store")))
+      (if (== type 68)
+          (block
+            (if (or (!= 0 (strcmp ce_repl_follows store)) (!= pos (+ ce_repl_pos 1)))
+                (return (ce_repl_nak out 1 "out of step"))))
+        (if (and (!= 0 (strcmp ce_repl_follows "-")) (!= 0 (strcmp ce_repl_follows store)))
+            (return (ce_repl_nak out 2 "this standby follows another store"))))
+      (let ((int rc . #'(ce_repl_apply (== type 66) (aof r) why 400)))
+        (if (== rc -1) (return (ce_repl_nak out 1 why)))
+        (if (== rc 0) (return (ce_repl_nak out 2 why))))
+      (snprintf ce_repl_follows 40 "%s" store)
+      (set ce_repl_pos pos)
+      (ce_repl_save)
+      (ce_buf_i64 out pos)
+      (return 65)))
+
+  ;;; one primary's connection, frame by frame, to its end
+  (func ce_repl_serve_conn ((int fd) (const char * follow)) (out void)
+    (let ((CeBuf in) (CeBuf out) (int type . 0) (int reply . 0))
+      (ce_buf_init (aof in))
+      (ce_buf_init (aof out))
+      (while (ce_frame_read fd (aof type) (aof in))
+        (set ($ out n) 0)
+        (set ($ out lost) 0)
+        (set reply (ce_repl_take type (aof in) follow (aof out)))
+        (if (or (== reply 0) ($ out lost)) break)
+        (if (not (ce_frame_send fd reply ($ out p) ($ out n))) break))
+      (ce_buf_free (aof in))
+      (ce_buf_free (aof out))
+      (zg_net_close fd)))
 
   ;; ---- the store's page ---------------------------------------------
   ;;; THE PAGE IS A PROPERTY OF THE STORE, as the server's is (ZiguratIP,
@@ -1922,7 +2950,6 @@
   ;;; each 10 ms sleep made 40). One leaf of C++ text, as the engine's own
   ;;; clocks are (mvccs_wall_micros): no binding here declares the struct.
   (code "long long ce_now_ms() { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; }")
-  (decl) (func ce_now_ms () (out llong))
 
   ;;; takes DIR's lock (`ce_lock_fd'), waiting as COCOLOG_STORE_WAIT says --
   ;;; unset or empty, for as long as it takes; S, S seconds at most; 0, not
@@ -2114,6 +3141,12 @@
                   (IDX_COCOLOG_HUNGRY_ID_rebuild (aof ce_mem)))
               (if (== 1 (IDX_COCOLOG_HUNGRY_KB_attach (aof ce_mem)))
                   (IDX_COCOLOG_HUNGRY_KB_rebuild (aof ce_mem)))
+              ;; and 3.82.0's outbox, whose indexes a store made before
+              ;; meets for the first time over no rows
+              (if (== 1 (IDX_COCOLOG_OUTBOX_ID_attach (aof ce_mem)))
+                  (IDX_COCOLOG_OUTBOX_ID_rebuild (aof ce_mem)))
+              (if (== 1 (IDX_COCOLOG_OUTBOX_KB_OKEY_attach (aof ce_mem)))
+                  (IDX_COCOLOG_OUTBOX_KB_OKEY_rebuild (aof ce_mem)))
               ;; the machines' name index is UNIQUE, and the one rebuild
               ;; that can refuse rows: a store holding two machines under
               ;; one name -- which only a store from before the twin fix
@@ -2144,6 +3177,7 @@
               (COCOLOG_ANSWERS_SEQ_attach (aof ce_mem))
               (COCOLOG_HUNGRY_SEQ_attach (aof ce_mem))
               (COCOLOG_PIECES_SEQ_attach (aof ce_mem))
+              (COCOLOG_OUTBOX_SEQ_attach (aof ce_mem))
               ;; the open transaction the first session inherits is not
               ;; wanted -- sessions begin their own; a rebuild above
               ;; lands with it
@@ -2174,6 +3208,8 @@
               (set ok 0)))
           (if (== ok 0)
               (block (ce_store_unlock) (pthread_mutex_unlock (aof ce_open_access)) (return 0))))
+        ;; AND WHETHER IT REPLICATES, and to whom (3.82.0, DIR/replica)
+        (ce_repl_load dir)
         (set ce_open_count 1)
         (pthread_mutex_unlock (aof ce_open_access))
         (return 1)))
@@ -2183,6 +3219,7 @@
       (if (> ce_open_count 0) (set ce_open_count (- ce_open_count 1)))
       (if (== ce_open_count 0)
           (block
+            (ce_repl_drop)
             (try (sync_disk (aof ce_mem))
                  (catch ((const ZiguratException & e)) (cast void e)))
             ;; synced, the store is the next process's (`ce_store_unlock')
@@ -2203,6 +3240,7 @@
             (free (cast (void *) s))
             (return nil)))
         (set ce_unbegun 0)
+        (ce_cap_clear)
         (return (cast (void *) s))))
 
     (func ce_session_free ((void * sp)) (out void)
@@ -2212,9 +3250,11 @@
              (catch ((const ZiguratException & e)) (cast void e))
              (catch ((const std::bad_alloc & e)) (cast void e)))
         (set ce_unbegun 0)
-        ;; the thread's transaction is gone, and the refusal with it
+        ;; the thread's transaction is gone, and the refusal with it, and
+        ;; what it kept for a standby
         (set ce_refused 0)
         (set ce_wrote 0)
+        (ce_buf_free (aof ce_cap))
         (ce_toks_clear s)
         (ce_args_clear s)
         (if (!= (-> s toks) nil) (free (cast (void *) (-> s toks))))
@@ -2400,27 +3440,11 @@
                         "out of memory: no transaction was begun, so none was committed")
               (ce_begin)
               (return 0)))
-        (try
-          (commit_transaction (aof ce_mem))
-          (catch ((const ZiguratException & e))
-            (ce_say (-> s err) 512 "commit" (($ e what)))
-            (return 0))
-          ;; A COMMIT REFUSED MEMORY IS REFUSED AND ROLLED BACK (3.62.7). The
-          ;; engine allocates only in the index entries it maps before its
-          ;; intention is written (ZiguratIP 1.0.4's README), so a refusal is
-          ;; a commit that never began, and a rollback takes every row it
-          ;; staged; through 3.62.6 nothing caught it and the process aborted
-          (catch ((const std::bad_alloc & e))
-            (cast void e)
-            (snprintf (-> s err) 512 "%s"
-                      "out of memory: the commit was refused, and its transaction was rolled back")
-            (set ce_wrote 0)
-            (ce_restart)
-            (return 0)))
-        (set ce_wrote 0)
-        ;; the commit stands whatever the begin after it is told
-        (ce_begin)
-        (return 1)))
+        ;; A TRANSACTION THAT WROTE ON A STORE THAT KEEPS ITS WRITES (3.82.0):
+        ;; its standby holds it first, or it is refused (`ce_commit_carried')
+        (if (or (> ($ ce_cap n) 0) ($ ce_cap lost))
+            (return (ce_commit_carried s)))
+        (return (ce_commit_local s))))
 
     (func ce_rollback ((void * sp)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
@@ -2451,6 +3475,143 @@
             (snprintf (-> s err) 512 "%s" "isolate: out of memory")
             (return 0)))
         (return 1)))
+
+    ;;; ONE FIELD, ITS TYPE SAID (3.82.0): what client/zigurat.c's
+    ;;; zg_read_field reads off the wire by the field's descriptor, read
+    ;;; here by the token's -- a Long or an Int as kind 1, a String or a
+    ;;; Text as 3, a vector as 4 with its elements after it, a field each,
+    ;;; as the wire sends them. zigurat_call/3's reply, on an embedded store.
+    (func ce_read_field ((void * sp) (int * kind) (llong * i) (double * d)
+                         (char * text) (size_t cap) (uint32_t * veclen)) (out int)
+      (let ((CeSess * s . #'(cast (CeSess *) sp)))
+        (if (> (-> s vleft) 0)
+            (let ((CeTok * v . #'(aof (nth (-> s vtok) (-> s toks)))))
+              (set (cof kind) 2)
+              (if (!= d nil) (set (cof d) (nth (-> s vat) (-> v vec))))
+              (set (-> s vat) (+ (-> s vat) 1))
+              (set (-> s vleft) (- (-> s vleft) 1))
+              (return 1)))
+        (if (>= (-> s rtok) (-> s ntoks))
+            (return (ce_fail s "nothing left to read")))
+        (let ((CeTok * t . #'(aof (nth (-> s rtok) (-> s toks)))))
+          (if (!= (-> t kind) CE_FIELD)
+              (return (ce_fail s "a result is next, not a field")))
+          (cond
+            ((or (== (-> t tag) CE_TDB_INT) (== (-> t tag) CE_TDB_LONG))
+             (block (set (cof kind) 1)
+                    (if (!= i nil) (set (cof i) (cast llong (-> t num))))))
+            ((or (== (-> t tag) CE_TDB_STRING) (== (-> t tag) CE_TDB_TEXT))
+             (let ((const char * str . #'(? (== (-> t str) nil) "" (-> t str))))
+               (if (> (+ (strlen str) 1) cap)
+                   (return (ce_fail s "the Text does not fit in the buffer given")))
+               (set (cof kind) 3)
+               (snprintf text cap "%s" str)))
+            ((== (-> t tag) CE_TDB_DVEC)
+             (block (set (cof kind) 4)
+                    (if (!= veclen nil) (set (cof veclen) (-> t nvec)))
+                    (set (-> s vtok) (-> s rtok))
+                    (set (-> s vat) 0)
+                    (set (-> s vleft) (? (== (-> t vec) nil) 0 (-> t nvec)))))
+            (#t (return (ce_fail s "a field of a type this store does not write"))))
+          (set (-> s rtok) (+ (-> s rtok) 1))
+          (return 1))))
+
+    ;;; THE STORE'S REPLICA STATE, a `key value' line each (3.82.0)
+    (func ce_repl_info ((char * out) (size_t cap)) (out int)
+      (pthread_mutex_lock (aof ce_repl_mx))
+      (snprintf out cap "store %s\nrole %s\nstandby %s\nfollows %s\nposition %lld\n"
+                (? (== (nth 0 ce_repl_store) (cast char 0)) "-" ce_repl_store)
+                ce_repl_role ce_repl_standby ce_repl_follows (cast llong ce_repl_pos))
+      (pthread_mutex_unlock (aof ce_repl_mx))
+      (return 1))
+
+    ;;; WHAT, done to this store (3.82.0), by the one thread of a command:
+    ;;; "replicate" ARG -- every commit shipped to the standby at ARG
+    ;;; (HOST:PORT) first, which is brought to this store now; "off" --
+    ;;; none shipped; "promote" -- a standby made a store of its own, under
+    ;;; a new name, following none, its count begun again. 1, or 0 with the
+    ;;; session's error said and the state as it was.
+    (func ce_repl_set ((void * sp) (const char * what) (const char * arg)) (out int)
+      (let ((CeSess * s . #'(cast (CeSess *) sp))
+            (char role [16]) (char standby [256]) (char follows [40]) (char store [40])
+            (int64_t pos . ce_repl_pos) (char why [400]))
+        (snprintf role 16 "%s" ce_repl_role)
+        (snprintf standby 256 "%s" ce_repl_standby)
+        (snprintf follows 40 "%s" ce_repl_follows)
+        (snprintf store 40 "%s" ce_repl_store)
+        (set (nth 0 why) (cast char 0))
+        (cond
+          ((== 0 (strcmp what "replicate"))
+           (block
+             (if (or (== arg nil) (== (nth 0 arg) (cast char 0)))
+                 (return (ce_fail s "replicate needs the standby's HOST:PORT")))
+             (if (== 0 (strcmp ce_repl_role "standby"))
+                 (return (ce_fail s "this store is a standby: `promote' makes it a store of its own first")))
+             (if (== (nth 0 ce_repl_store) (cast char 0)) (ce_repl_new_id))
+             (snprintf ce_repl_role 16 "%s" "primary")
+             (snprintf ce_repl_standby 256 "%s" arg)
+             (ce_repl_settle)
+             (if (not (ce_repl_sync_now why 400))
+                 (block
+                   (snprintf ce_repl_role 16 "%s" role)
+                   (snprintf ce_repl_standby 256 "%s" standby)
+                   (snprintf ce_repl_follows 40 "%s" follows)
+                   (snprintf ce_repl_store 40 "%s" store)
+                   (set ce_repl_pos pos)
+                   (ce_repl_settle)
+                   (snprintf (-> s err) 512 "%s; nothing was changed" why)
+                   (return 0)))))
+          ((== 0 (strcmp what "off"))
+           (block
+             (if (== 0 (strcmp ce_repl_role "standby"))
+                 (return (ce_fail s "this store is a standby: `promote' makes it a store of its own")))
+             (ce_repl_drop)
+             (snprintf ce_repl_standby 256 "%s" "-")))
+          ((== 0 (strcmp what "promote"))
+           (block
+             (ce_repl_drop)
+             (ce_repl_new_id)
+             (snprintf ce_repl_role 16 "%s" "primary")
+             (snprintf ce_repl_standby 256 "%s" "-")
+             (snprintf ce_repl_follows 40 "%s" "-")
+             (set ce_repl_pos 0)))
+          (#t (return (ce_fail s "no such replication verb"))))
+        (ce_repl_settle)
+        (if (not (ce_repl_save))
+            (block (snprintf (-> s err) 512 "cannot write %s/replica: %s" ce_dir (strerror errno))
+                   (return 0)))
+        (return 1)))
+
+    ;;; THIS PROCESS IS THE STORE'S STANDBY (3.82.0): listening on SPEC
+    ;;; ([HOST:]PORT), each primary's connection served in turn, its
+    ;;; commits applied as they come (`ce_repl_take'). FOLLOW, when not "",
+    ;;; is the one store it takes commits of. The first commit of a primary
+    ;;; it does not follow yet replaces every knowledge base in the store.
+    ;;; Answers only when it can listen no more.
+    (func ce_repl_serve ((void * sp) (const char * spec) (const char * follow)) (out int)
+      (let ((CeSess * s . #'(cast (CeSess *) sp)) (int lfd . -1))
+        (if (ce_repl_ships)
+            (return (ce_fail s "this store ships its commits to a standby: `replicate off' first")))
+        (set lfd (zg_net_listen spec (-> s err) 512))
+        (if (< lfd 0) (return 0))
+        (snprintf ce_repl_role 16 "%s" "standby")
+        (snprintf ce_repl_standby 256 "%s" "-")
+        (set ce_repl_serving 1)
+        (ce_repl_settle)
+        (ce_repl_save)
+        (fprintf stdout "standby on %s: store %s follows %s at position %lld\n" spec
+                 (? (== (nth 0 ce_repl_store) (cast char 0)) "-" ce_repl_store)
+                 ce_repl_follows (cast llong ce_repl_pos))
+        (fflush stdout)
+        (while 1
+          (let ((int fd . #'(zg_net_accept lfd (ce_repl_idle))))
+            (if (< fd 0)
+                (block (snprintf (-> s err) 512 "the standby stopped listening: %s" (strerror errno))
+                       break))
+            (ce_repl_serve_conn fd follow)))
+        (zg_net_close lfd)
+        (set ce_repl_serving 0)
+        (return 0)))
 
     ;; the embedded `redial': whatever was in flight is abandoned and the
     ;; session gets a fresh transaction, like a socket reopened

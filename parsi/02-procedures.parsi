@@ -638,3 +638,108 @@ REQUIRES cocolog::tensors
 BEGIN
     SELECT name, seq, vec FROM cocolog::tensors WHERE kb == p_kb;
 END
+
+-- ---------------------------------------------------------------------------
+-- After dead workers (3.82.0)
+-- ---------------------------------------------------------------------------
+
+-- Every hungry worker of a knowledge base: what `cocolog reap' reads, to
+-- forget the rows of workers that are gone.
+PROCEDURE cocolog::hungry_list(p_kb AS String)
+RETURNS Void
+REQUIRES cocolog::hungry
+BEGIN
+    SELECT worker FROM cocolog::hungry WHERE kb == p_kb;
+END
+
+-- One machine's note set, its status as it is: `cocolog reap' says a dead
+-- worker's machine is nobody's.
+PROCEDURE cocolog::machine_note_set(p_name AS String, p_note AS String)
+RETURNS Long
+REQUIRES cocolog::machines
+BEGIN
+    DECLARE found AS Long = 0;
+    SELECT found = id FROM cocolog::machines WHERE name == p_name;
+    IF found <> 0 BEGIN
+        UPDATE cocolog::machines SET note = p_note WHERE id == found;
+    END
+    RETURN found;
+END
+
+-- ---------------------------------------------------------------------------
+-- The outbox (3.82.0)
+-- ---------------------------------------------------------------------------
+
+-- One effect, put once: the key's row where it has one, else a new row
+-- whose note is P_NOTE (`-' for one that waits). Checked at READ COMMITTED,
+-- as hungry_set is: two transactions that put one key at once, neither
+-- committed, both write it -- the receiver's dedupe by key absorbs it.
+PROCEDURE cocolog::outbox_put(p_kb AS String, p_key AS String, p_topic AS String,
+                              p_body AS Text, p_note AS String)
+RETURNS Long
+REQUIRES cocolog::outbox, cocolog::outbox_seq
+BEGIN
+    DECLARE found AS Long = 0;
+    SELECT found = id FROM cocolog::outbox WHERE kb == p_kb AND okey == p_key;
+    IF found == 0 BEGIN
+        SET found = cocolog::outbox_seq::NEXT();
+        INSERT INTO cocolog::outbox VALUES (found, p_kb, p_key, p_topic, p_body, p_note);
+    END
+    RETURN found;
+END
+
+-- Every row of a knowledge base, delivered or not. Sorted by the client.
+PROCEDURE cocolog::outbox_list(p_kb AS String)
+RETURNS Void
+REQUIRES cocolog::outbox
+BEGIN
+    SELECT id, okey, topic, body, note FROM cocolog::outbox WHERE kb == p_kb;
+END
+
+-- A row's note made P_NEW where it says P_OLD: a dispatcher's claim, its
+-- delivery and its giving up are each this. At SERIALIZABLE, as a
+-- machine's claim is, so two dispatchers asking at once cannot both walk
+-- away holding one row. The row's id, or 0 when the note said otherwise.
+PROCEDURE cocolog::outbox_mark(p_id AS Long, p_old AS String, p_new AS String)
+RETURNS Long
+REQUIRES cocolog::outbox
+BEGIN
+    TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    DECLARE found AS Long = 0;
+    SELECT found = id FROM cocolog::outbox WHERE id == p_id AND note == p_old;
+    IF found <> 0 BEGIN
+        UPDATE cocolog::outbox SET note = p_new WHERE id == found;
+    END
+    TRANSACTION ISOLATION LEVEL READ COMMITTED;
+    RETURN found;
+END
+
+-- A knowledge base's rows forgotten: the delivered alone where P_DONE is 1,
+-- every one where it is 0 (a restore's).
+PROCEDURE cocolog::outbox_forget(p_kb AS String, p_done AS Long)
+RETURNS Long
+REQUIRES cocolog::outbox
+BEGIN
+    DECLARE total AS Long = 0;
+    DECLARE done AS String = 'done';
+    IF p_done == 1 BEGIN
+        SELECT total = total + 1 FROM cocolog::outbox WHERE kb == p_kb AND note >= done;
+        DELETE FROM cocolog::outbox WHERE kb == p_kb AND note >= done;
+    END
+    IF p_done <> 1 BEGIN
+        SELECT total = total + 1 FROM cocolog::outbox WHERE kb == p_kb;
+        DELETE FROM cocolog::outbox WHERE kb == p_kb;
+    END
+    RETURN total;
+END
+
+-- One key's row forgotten: what a delta's removal of it does.
+PROCEDURE cocolog::outbox_forget_key(p_kb AS String, p_key AS String)
+RETURNS Long
+REQUIRES cocolog::outbox
+BEGIN
+    DECLARE total AS Long = 0;
+    SELECT total = total + 1 FROM cocolog::outbox WHERE kb == p_kb AND okey == p_key;
+    DELETE FROM cocolog::outbox WHERE kb == p_kb AND okey == p_key;
+    RETURN total;
+END

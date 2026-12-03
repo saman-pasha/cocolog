@@ -16,7 +16,9 @@
 %% chunk for chunk, and the answers their turns have found -- as it stood
 %% at ONE moment (`cocolog dump', one transaction read at SNAPSHOT) and
 %% writes it there in ONE transaction (`cocolog restore'). rep_follow/3
-%% does that again and again.
+%% does that again and again. Given the dump the replica was given last,
+%% base(File), a sync carries only what changed since (`cocolog delta',
+%% 3.82.0): each predicate, machine or query's answers that differ, whole.
 %%
 %% THREE THINGS TO KNOW:
 %%   - A replica is a state the primary had, never a mixture: a turn that
@@ -77,12 +79,25 @@ lesson(Dir, PDir, Primary, Replica) :-
     must('and its machine is suspended', End0, running(1)),
 
     format("~n-- the primary's knowledge base, made the replica's~n"),
-    rep_sync(Primary, Replica, [], Counts),
+    %% base(Base): the dump the replica was given, kept for the next sync
+    atom_concat(Dir, '/base.dump', Base),
+    rep_sync(Primary, Replica, [base(Base)], Counts),
     show('what one sync carried', Counts),
     ( memberchk(machines(1), Counts) -> Carried = yes ; Carried = no ),
     must('the suspended machine with it', Carried, yes),
+    last(Counts, How),
+    must('the whole knowledge base, the first time', How, carried(whole)),
     ( rep_same(Primary, Replica) -> Same = yes ; Same = no ),
     must('the two stores hold one state, byte for byte', Same, yes),
+
+    format("~n-- a turn more in the primary; the next sync carries what changed~n"),
+    dist_step(q, O3, Primary),
+    must('a third turn, and work left', O3, more),
+    rep_sync(Primary, Replica, [base(Base)], Counts3),
+    last(Counts3, How3),
+    must('the machine and its answers alone, written over the base', How3, carried(delta(2, 0))),
+    ( rep_same(Primary, Replica) -> Same3 = yes ; Same3 = no ),
+    must('and the two hold one state again', Same3, yes),
 
     format("~n-- a dump cut short is refused~n"),
     atom_concat(Dir, '/whole.dump', Whole),

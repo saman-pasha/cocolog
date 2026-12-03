@@ -91,6 +91,13 @@ extern int  ce_commit(void *s) CE_WEAK;
 extern int  ce_rollback(void *s) CE_WEAK;
 extern int  ce_isolate(void *s, int level) CE_WEAK;
 extern int  ce_reset(void *s) CE_WEAK;
+/* 3.82.0: a field read without its type named (zigurat_call/3's reply),
+ * and the store's synchronous replication (embed/embed.cicili, `ce_repl_*') */
+extern int  ce_read_field(void *s, int *kind, long long *i, double *d,
+                          char *text, size_t cap, uint32_t *veclen) CE_WEAK;
+extern int  ce_repl_info(char *out, size_t cap) CE_WEAK;
+extern int  ce_repl_set(void *s, const char *what, const char *arg) CE_WEAK;
+extern int  ce_repl_serve(void *s, const char *spec, const char *follow) CE_WEAK;
 
 struct zg_conn {
   int  fd;
@@ -1323,9 +1330,18 @@ int zg_read_field(zg_conn *c, int *kind, int64_t *i, double *d,
   uint8_t tdb;
   int null = 0;
 
-  if (c->embed)
-    return say(c, "reading a field without naming its type needs the wire's"
-               " descriptors; an embedded connection has none to offer");
+  /* THE EMBEDDED SESSION KNOWS EACH FIELD'S TYPE (3.82.0): its tokens carry
+   * the descriptor the wire would have, so zigurat_call/3 reads a reply
+   * there too -- library(outbox) calls its procedures so */
+  if (c->embed) {
+    void *sess = ce_of(c);
+    long long lv = 0;
+    if (!sess) return say(c, ce_no_session);
+    if (!ce_read_field) return say(c, "this build's embedded store reads no field by itself");
+    if (!emb(c, ce_read_field(sess, kind, &lv, d, text, cap, veclen))) return 0;
+    if (i) *i = (int64_t)lv;
+    return 1;
+  }
 
   if (!field_head(c, &tdb, &null)) return 0;
   if (null) { *kind = ZG_F_NULL; return 1; }
@@ -1400,4 +1416,203 @@ int zg_drain(zg_conn *c, unsigned row_fields)
     }
     /* CURSOR_CLOSE carries nothing */
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* the standby (3.82.0)                                               */
+/* ------------------------------------------------------------------ */
+
+/* AN EMBEDDED STORE THAT REPLICATES SYNCHRONOUSLY ships every commit that
+ * wrote to a standby process and commits only once the standby says it
+ * holds it (embed/embed.cicili, `ce_repl_*', which has the protocol). These
+ * are the four verbs a host has for it, refused on a server's connection:
+ * ZiguratIP has no standby of its own, and library(replicate) is how a
+ * server's knowledge base reaches a second store. */
+static int repl_embed(zg_conn *c)
+{
+  if (!c) return 0;
+  if (!c->embed)
+    return say(c, "a standby is an embedded store's (--embed DIR); a server's"
+               " knowledge base is copied by library(replicate)");
+  if (!ce_repl_info) return say(c, "this build has no embedded store");
+  return 1;
+}
+
+int zg_repl_info(zg_conn *c, char *out, size_t cap)
+{
+  if (!repl_embed(c)) return 0;
+  return ce_repl_info(out, cap) ? 1 : say(c, "the store's replica state cannot be read");
+}
+
+int zg_repl_set(zg_conn *c, const char *what, const char *arg)
+{
+  void *sess;
+  if (!repl_embed(c)) return 0;
+  sess = ce_of(c);
+  if (!sess) return say(c, ce_no_session);
+  return emb(c, ce_repl_set(sess, what, arg ? arg : ""));
+}
+
+int zg_repl_serve(zg_conn *c, const char *spec, const char *follow)
+{
+  void *sess;
+  if (!repl_embed(c)) return 0;
+  sess = ce_of(c);
+  if (!sess) return say(c, ce_no_session);
+  return emb(c, ce_repl_serve(sess, spec, follow ? follow : ""));
+}
+
+/* THE STANDBY'S WIRE: a socket, and nothing on it but what the embed
+ * writes. HOST:PORT, or PORT alone for the loopback. A standby trusts the
+ * primary that reaches it -- there is no certificate and no password on
+ * this wire -- so it listens on the loopback unless told a host. */
+static void net_split(const char *spec, char *host, size_t hcap,
+                      char *port, size_t pcap)
+{
+  const char *colon = strrchr(spec, ':');
+  if (!colon) {
+    snprintf(host, hcap, "127.0.0.1");
+    snprintf(port, pcap, "%s", spec);
+    return;
+  }
+  snprintf(host, hcap, "%.*s", (int)(colon - spec), spec);
+  snprintf(port, pcap, "%s", colon + 1);
+  if (!host[0]) snprintf(host, hcap, "127.0.0.1");
+}
+
+/* a read or a write that waits SECONDS with nothing moving fails, where
+   SECONDS is more than 0 */
+static void net_timeouts(int fd, int seconds)
+{
+  if (seconds > 0) {
+    struct timeval tv;
+    tv.tv_sec = seconds;
+    tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+  }
+}
+
+/* a write to a standby that went away is an answer of 0, never SIGPIPE */
+static void net_quiet(int fd)
+{
+  int one = 1;
+  (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+#ifdef SO_NOSIGPIPE
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+  (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+}
+
+int zg_net_dial(const char *spec, int timeout_seconds, char *err, size_t cap)
+{
+  char host[256], port[64];
+  struct addrinfo hints, *list = NULL, *ai;
+  int fd = -1, rc, e = 0;
+  net_split(spec, host, sizeof host, port, sizeof port);
+  memset(&hints, 0, sizeof hints);
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  rc = getaddrinfo(host, port, &hints, &list);
+  if (rc != 0) {
+    snprintf(err, cap, "cannot resolve the standby %s: %s", spec, gai_strerror(rc));
+    return -1;
+  }
+  for (ai = list; ai != NULL; ai = ai->ai_next) {
+    fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (fd < 0) { e = errno; continue; }
+    if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+    e = errno;
+    close(fd);
+    fd = -1;
+  }
+  freeaddrinfo(list);
+  if (fd < 0) {
+    snprintf(err, cap, "cannot reach the standby at %s: %s", spec,
+             e ? strerror(e) : "no address");
+    return -1;
+  }
+  net_quiet(fd);
+  net_timeouts(fd, timeout_seconds);
+  return fd;
+}
+
+int zg_net_listen(const char *spec, char *err, size_t cap)
+{
+  char host[256], port[64];
+  struct addrinfo hints, *list = NULL, *ai;
+  int fd = -1, rc, e = 0, one = 1;
+  net_split(spec, host, sizeof host, port, sizeof port);
+  memset(&hints, 0, sizeof hints);
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_flags = AI_PASSIVE;
+  rc = getaddrinfo(host, port, &hints, &list);
+  if (rc != 0) {
+    snprintf(err, cap, "cannot resolve %s: %s", spec, gai_strerror(rc));
+    return -1;
+  }
+  for (ai = list; ai != NULL; ai = ai->ai_next) {
+    fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (fd < 0) { e = errno; continue; }
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(fd, 8) == 0) break;
+    e = errno;
+    close(fd);
+    fd = -1;
+  }
+  freeaddrinfo(list);
+  if (fd < 0) {
+    snprintf(err, cap, "cannot listen on %s: %s", spec, e ? strerror(e) : "no address");
+    return -1;
+  }
+  (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+  return fd;
+}
+
+/* A CONNECTION THAT SAYS NOTHING FOR IDLE_SECONDS IS DROPPED: a primary
+   whose host died leaves its end open, and a standby that waited on it
+   for ever would answer no other primary again */
+int zg_net_accept(int lfd, int idle_seconds)
+{
+  int fd;
+  do fd = accept(lfd, NULL, NULL); while (fd < 0 && errno == EINTR);
+  if (fd >= 0) {
+    net_quiet(fd);
+    net_timeouts(fd, idle_seconds);
+  }
+  return fd;
+}
+
+/* all N bytes, or 0 */
+int zg_net_send(int fd, const void *p, size_t n)
+{
+  const char *b = (const char *)p;
+  while (n > 0) {
+    ssize_t k = send(fd, b, n, MSG_NOSIGNAL);
+    if (k < 0 && errno == EINTR) continue;
+    if (k <= 0) return 0;
+    b += k;
+    n -= (size_t)k;
+  }
+  return 1;
+}
+
+/* all N bytes, or 0 at the end of the stream, a timeout or an error */
+int zg_net_recv(int fd, void *p, size_t n)
+{
+  char *b = (char *)p;
+  while (n > 0) {
+    ssize_t k = recv(fd, b, n, 0);
+    if (k < 0 && errno == EINTR) continue;
+    if (k <= 0) return 0;
+    b += k;
+    n -= (size_t)k;
+  }
+  return 1;
+}
+
+void zg_net_close(int fd)
+{
+  if (fd >= 0) close(fd);
 }

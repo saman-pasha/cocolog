@@ -100,7 +100,7 @@ states in the code why it does not.
   losses in: syntax errors, tabling, strings, ecosystem. See
   [bench/README.md](bench/README.md).
 * **Documentation that runs.** Every tutorial is a program whose claims are
-  `must/3` checks; the suite runs all 134 lessons. A lesson that stops being
+  `must/3` checks; the suite runs all 135 lessons. A lesson that stops being
   true fails and names both answers. The whole tree lints clean, held there by
   `cocolint` and `test/lint.pl`.
 * **One mechanism, not two.** Errors are catchable and carry the raised ball; a
@@ -155,8 +155,8 @@ is a module of cocolog's own that holds a name swipl has built in: a first
 `open/3` loads `library(stream)`, a first `thread_create/2` `library(thread)`.
 Tier 2 is loaded on demand from `$COCOLOG_LIBRARY`:
 `http`, `httpd`, `websocket`, `json`, `xml`, `html`, `ca`, `kbs`, `cowork`,
-`distribute`, `replicate`, `main`, `astar`, `hex`, `template`, `clay_ray`,
-`tensor_expr`, `llm`, plus the family below -- `library/flow/`.
+`distribute`, `replicate`, `outbox`, `main`, `astar`, `hex`, `template`,
+`clay_ray`, `tensor_expr`, `llm`, plus the family below -- `library/flow/`.
 
 **The modules** (twenty-one; `sh modules/NAME/build.sh`, not part of `make`):
 
@@ -172,7 +172,7 @@ wrappers every build uses); `bench/langs.sh` and `bench/concurrency.sh` (the
 benchmarks against CPython, Go, Rust, asyncio and the reference Prolog),
 and `bench/tokens.pl` (what a model spends writing the same programs in
 cocolog and in Python);
-`tutorials/` (134 lessons that run); `test/` (the suite).
+`tutorials/` (135 lessons that run); `test/` (the suite).
 
 ## Solutions to real problems
 
@@ -202,7 +202,16 @@ a second store: `cocolog dump` writes it whole as it stood at one moment --
 clauses, declarations, the machines chunk for chunk, the answers, the tensors
 -- and `cocolog restore` makes another store that state in one transaction.
 Lose the first store and a pool finishes the query on the replica, every
-answer once and in Prolog's order; a dump cut short is refused.
+answer once and in Prolog's order; a dump cut short is refused. Since 3.82.0
+a sync carries only what changed (`cocolog delta`, restored only over the
+state it was made against), and an embedded store keeps a STANDBY in step:
+`cocolog --embed P replicate HOST:PORT` ships each commit to a `cocolog
+--embed S standby PORT` before it makes it, so a primary killed mid-work has
+lost no commit it reported, and `promote` makes the standby a store of its
+own. What a turn does to the world it asks for with `outbox_put/2`, a row of
+the turn's own transaction, which `library(outbox)` delivers at least once
+under a key its receiver can know a second delivery by; and a pool takes a
+dead worker's machine at once, `cocolog reap` clearing what it left.
 
 **Knowledge that must be durable and fast.** A clause is a row; a keyed lookup
 is an index probe. On the language benchmark's store lane, a thousand keyed
