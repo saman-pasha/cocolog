@@ -237,6 +237,10 @@ raised_tail(_, Text) :-
 %%   distribute  one query shared through the store (3.79.0): a turn's
 %%           answers as rows of its transaction, a split read back in
 %%           Prolog's order, workers killed -9, and `work --split'
+%%   replicate  a knowledge base whole, from one store into another
+%%           (3.81.0): dump and restore byte for byte, a damaged file
+%%           refused, and a query that finishes on the replica after its
+%%           pool, its follower and its store are lost
 %%   ruler   one interpreter writing the KNOWLEDGE BASE while eight read it
 %%   store-lock  an embedded store one process's at a time: four writers
 %%           at once, the holder named, a waiter in its turn, and a
@@ -247,7 +251,7 @@ pl_names([files, trace, backtrace, cyclic, window, journal, vacuum, repl, script
           curl, ray, clay, stream, numpy, opencv, hex, astar, serialize, flowchart, flowdebug, httpd, 'httpd-tls', websocket, crypto,
           cowork,
           tls, 'zigurat-tls', tutorials, colab, lint, static, argv, string, units, langs, tokens,
-          directives, groups, distribute, ruler, template, rationals, 'store-lock']).
+          directives, groups, distribute, replicate, ruler, template, rationals, 'store-lock']).
 
 pl_cases(Only, Red0, Red) :-
     pl_names(All),

@@ -26405,3 +26405,132 @@ NOT DONE (NOTDONE.md): a snapshot pinned with no copy needs a transaction
 ZiguratIP can begin at a past version; a query's own writes reach its
 other pieces in commit order, never Prolog's, and are never written back
 to the knowledge base the copy was taken from.
+
+## library(replicate): a knowledge base, and its suspended work, in a second store (3.81.0)
+
+Asked: a second outside review -- the turn's one transaction (machine,
+answers, writes, split and claim committed together) the strongest thing
+built; exactly-once committed effects over at-least-once execution; text
+order of search-path regions worth a formal comparator; and as next
+priorities external effects, worker lifecycle, replication and failover
+"beneath ZiguratIP without changing Cocolog's execution semantics" and
+fault injection, the milestone a multi-host run whose workers die and
+whose answers come back identical and in order -- and "implement library
+replicate".
+
+`cocolog dump FILE` WRITES A KNOWLEDGE BASE WHOLE (`cmd_dump`): its clauses
+and declarations (`predicates_of`, `props_of`, `clauses_of`), its machines
+chunk for chunk (`machine_list`, `machine_owners`, `machine_load`), its
+queries' answer rows and its tensor pieces -- the last two through two new
+procedures, `answers_all` and `tensors_all`, in parsi/02-procedures.parsi
+and the embedded store -- all in ONE transaction begun afresh and read at
+SNAPSHOT, as `copy` reads: a turn that committed while the dump ran is all
+in the file or none of it. `cocolog restore FILE` MAKES A KNOWLEDGE BASE
+THAT STATE (`cmd_restore`): the file read and checked whole first
+(`dump_parse`), then in ONE transaction --KB's clauses, declarations and
+tensors forgotten (`forget_all`), its machines dropped, its answer rows
+forgotten, and the file's written in its order, the clauses, chunks, rows
+and pieces in a window of 128 calls standing (one through an embedded
+store). `-` is standard output and standard input.
+
+THE FILE IS CANONICAL. Each section in one order -- predicates by name and
+arity, clauses by ordinal, machines by name, chunks by seq, answers by
+query, place, seq and part, tensors by name and seq -- with no row id and
+no knowledge base's name; a machine is restored `suspended`, and an
+owner's note (`by:`, `for:`) is dumped as `-`, the worker it names being the
+old store's; the hungry workers' rows are not carried. So two stores that
+hold one state write the same bytes, which library(replicate)'s
+rep_same/2 compares with cmp(1): a store dumped, restored elsewhere and
+dumped again gives the first file's bytes, through an embedded store and a
+server alike, and a tensor piece comes back bit for bit (sixteen hex digits
+a double: -0.0, 0.1, 1e-300, an infinity, a piece of none). A record is a
+line of a tag and numbers, its payloads' lengths among them, then each
+payload ended by a newline; the last line counts the records and gives
+FNV-1a 64 of every byte before it.
+
+A FILE CUT SHORT OR CHANGED IS REFUSED BEFORE ANYTHING IS WRITTEN: cut in
+the middle, its last line gone, one character of a clause changed,
+something after its last line, no dump, an empty file, a file not there --
+each refused, said, `nothing was written', and the knowledge base dumps the
+same bytes after the seven as before them.
+
+A PLACE IS ONE CHARACTER A COMPONENT, and the review's question about a
+formal comparator has that answer: a place is `r` and a digit a split,
+0, 1 or 2 (`coco_split_parent`), halves appending two, so strcmp compares
+component by component and an ancestor, a prefix, sorts first -- the
+search tree's pre-order, a node's own answers before its descendants'.
+`ans_row_cmp` says why now, and a dump's answer row whose place is of any
+other shape is refused (`place_ok`): through the binary built before it,
+the same file was refused only by its hash.
+
+A MACHINE'S NAME IS THE STORE'S. `name` is UNIQUE across knowledge bases
+and `machine_open` deletes the row of its name, so a restore refuses a
+machine another knowledge base holds (`machine_kb_of`), naming both, and
+writes nothing. AND A PIECE A SPLIT DRAWS PASSES BY A NAME THE STORE
+HOLDS (`piece_name`): a restore brings pieces numbered by another store's
+sequence, and a split on the replica drew one of their names. THE ARM:
+3.80.0's `piece_name` in a copy of the tree, built alone, its case run --
+a store restored with `sq`, `sq#1` and `sq#2`, its own sequence at 1;
+`split 'sq#1'` named its pieces `sq#1` and `sq#2`, put over the restored
+two, and the query `finished` with 9 answers of its 24, fifteen lost and
+nothing said. With the check the split names `sq#3` and `sq#4`, the
+restored pieces stay, and all 24 come back in order. One call more a split.
+
+`vec(List)` IS A Vector<Double> PARAMETER of zigurat_call/2,3 (lib/
+zigurat-mod.cicili), beside `int/1`, `bool/1` and `text/1`: a proper list of
+numbers sent as the doubles they are -- how a program, or the case, writes
+a tensor's piece without library(torch).
+
+library(replicate) (library/replicate.pl, lesson 59) IS THE LAYER OVER THE
+TWO, every verb one `cocolog` command through library(distribute)'s:
+rep_sync/3,4 dumps one store's knowledge base into a file of its own and
+restores it into another, and raises where the restore's counts are not
+the dump's; rep_follow/3 syncs again and again -- every(Secs), rounds(N),
+until(Goal), log(File); rep_dump/3, rep_restore/3, rep_same/2, rep_up/1;
+a store its own replica is refused. A Store is library(distribute)'s
+options. library(distribute) gained dist_step/3, one turn by one process,
+finished or more, for stopping a query part way on purpose.
+
+THE FAILOVER, as far as one box goes. A server's knowledge base, a query
+of 24 costly answers started in it and worked by a pool of three `work
+--split` processes; a follower process syncing it into an embedded replica
+every 0.05 s; once a sync has found the query part way -- an answer row
+committed, a machine still at work -- everything killed at once with
+`kill -9`: the follower stopped first, its tree killed from the leaves (a
+dump or a restore half done), then the pool; and the server's query
+dropped and its knowledge base forgotten. The replica held what the last
+sync before the kill found -- in five runs one or two answer rows of the
+24 and three to five machines, the query split -- and a pool of three
+threads over it finished the query, every answer once and in Prolog's
+order, five runs of five. The turns the server committed after that sync
+were run again on the replica, and their answers written once, by the
+replica's run. (Waiting for the second sync alone, the first cut killed
+in five runs of five before any answer was committed: the replica held
+three machines and no row, and the test asked less than it seemed to.)
+
+WHAT IT COSTS, the processes' whole runs, three of each: a server's
+knowledge base of 20 000 clauses dumped in 0.12 to 0.13 s (3.4 MB),
+restored into an embedded store in 0.26 to 0.30 s, into a server 0.41 s,
+0.67 to 0.71 s where 20 000 clauses were forgotten first. A sync is the
+whole knowledge base every time.
+
+PROVED, each alone: test/replicate.pl, a case of its own, GREEN, 73 checks
+in 3 s, five runs of five -- the round trip through files and standard
+streams, a restored query finishing, the seven refusals and the place, a
+restore over a knowledge base that held more (answers, machines, tensors:
+all of it replaced), the collision, the pieces, the tensors, the library
+over embedded stores (a sync's counts,
+rep_same/2 both ways, three rounds of rep_follow/3 and one ended by
+until/1, a store refused as its own replica, no file left behind), and the
+failover above; RED on the arm binary for exactly the pieces section and
+the place, as above. Lesson 59 alone, 0.4 s; lesson 58 alone, 1.4 s; the
+distribute (10 s), zigurat-lib, argv and lint (74 s) cases GREEN; the
+dialect card's 33 cites all anchored. `make test` not run: the owner's to
+ask for.
+
+NOT DONE (NOTDONE.md): replication beneath the store (ZiguratIP's log
+shipped as it is written, a commit that returns once a second store holds
+it) is ZiguratIP's to build; a sync carries the whole knowledge base; no
+failover decision or fencing; an embedded primary cannot be followed while
+a pool works it; and a real run on separate hosts, which this box cannot
+make.

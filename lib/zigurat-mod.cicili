@@ -46,8 +46,9 @@
 ;;; procedure's parameter order is a contract: a bare integer travels as a
 ;;; Long, a float as a Double, an atom (or code list) as a String, and the
 ;;; wrappers `int(N)', `bool(B)' and `text(A)' pick the narrower types a
-;;; parameter may demand. A mismatch is refused by the server, never
-;;; guessed past.
+;;; parameter may demand, and `vec(List)' a Vector<Double>, a list of
+;;; numbers (3.81.0). A mismatch is refused by the server, never guessed
+;;; past.
 ;;;
 ;;; UNDER --local THERE IS NO CONNECTION, and every predicate here throws
 ;;; `error(cocolog_error(zigurat), _)' saying so rather than pretending a
@@ -228,7 +229,23 @@
                     (block
                      (if (not (coco_m_text e inner tbuf 65536))
                          (block (set (cof type_ok) 0) (return 0)))
-                     (return (zg_write_text db tbuf))))))
+                     (return (zg_write_text db tbuf))))
+                ;; vec(List), a Vector<Double> parameter (3.81.0): a proper
+                ;; list of numbers, sent as the doubles they are -- how a
+                ;; program writes a tensor's piece without library(torch)
+                (if (== 0 (strcmp f "vec"))
+                    (let ((size_t * items . nil) (size_t n . 0) (double * dv2 . nil) (int good . 1))
+                      (if (not (coco_m_list_array e inner (aof items) (aof n)))
+                          (block (if (not (-> mm oom)) (set (cof type_ok) 0)) (return 0)))
+                      (set dv2 (cast (double *) (malloc (* (+ n 1) (sizeof double)))))
+                      (if (== dv2 nil) (block (free items) (coco_oom mm) (return 0)))
+                      (for ((size_t k . 0)) (and good (< k n)) ((++ k))
+                        (if (not (coco_m_float e (nth k items) (aof (nth k dv2)))) (set good 0)))
+                      (free items)
+                      (if (not good) (block (free dv2) (set (cof type_ok) 0) (return 0)))
+                      (let ((int sent . #'(zg_write_dvector db dv2 (cast u32 n))))
+                        (free dv2)
+                        (return sent))))))
           (if (coco_m_int e a (aof iv)) (return (zg_write_long db iv)))
           (if (coco_m_float e a (aof dv)) (return (zg_write_double db dv)))
           (if (coco_m_text e a tbuf 256) (return (zg_write_string db tbuf)))

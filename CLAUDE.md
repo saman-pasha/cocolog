@@ -732,7 +732,12 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     free, and a piece made for a hungry worker would go to whoever claimed
     next.
   - **A region is compared as text, a prefix first**: a split of R gives
-    R0, R1 (R10 and R11 in halves) and R2, one digit a region.
+    R0, R1 (R10 and R11 in halves) and R2, one digit a region. ONE
+    CHARACTER A COMPONENT is what makes strcmp the tree's pre-order
+    (`ans_row_cmp`'s comment): **a split that wants more than three parts
+    nests them**, as the halves do -- a component `10' would sort `r10'
+    before `r2' -- and a dump's place of any other shape is refused
+    (`place_ok`, 3.81.0).
   - **An answer row is the query written QUOTED** (3.80.0, `coco_write_term`
     with 1 in `cmd_step`), so a reader takes it back as the term it was --
     library(distribute) does; the worker's printed line stays the REPL's,
@@ -757,6 +762,26 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     `check_lock`, the holder's save at `Streams::lock`). **A new embedded
     procedure that updates or deletes a row another session may hold is a
     2**, or it is a deadlock.
+  - **`cocolog dump FILE` and `cocolog restore FILE` carry a knowledge base
+    WHOLE** (3.81.0, `cmd_dump`, `cmd_restore`; library(replicate), lesson
+    59, test/replicate.pl): clauses, declarations, machines chunk for
+    chunk, answer rows and tensor pieces, read in ONE transaction at
+    SNAPSHOT and written in ONE. The file is canonical -- each section
+    sorted, no row id, no knowledge base's name, a machine restored
+    `suspended` and an owner's note (`by:`, `for:`) dumped as `-` -- so two
+    stores in one state dump the same bytes (rep_same/2): **a new column a
+    dump carries is written in a fixed order and restored as it was**, and
+    **a new table of a knowledge base goes into the dump and into what the
+    restore forgets first**, or a replica keeps its own rows beside the
+    file's. The last line hashes every byte before it (FNV-1a 64), and
+    `dump_parse` checks the whole file before the transaction begins.
+  - **A machine's name is the store's, not its knowledge base's** (`name`
+    is UNIQUE, and `machine_open` deletes the row of its name): a restore
+    refuses a name another knowledge base holds, and **`piece_name` passes
+    by a name the store holds** (3.81.0, `machine_kb_of`). A restore brings
+    pieces numbered by another store's sequence, and through 3.80.0 a split
+    on the replica drew one of their names and put its new piece over the
+    restored one (STATUS.md has the arm).
 * **Raise the server detached**, with its libraries on the path:
 
   ```sh
@@ -778,8 +803,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 67 `.pl` cases in `pl_names/1`
--- **74 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 68 `.pl` cases in `pl_names/1`
+-- **75 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -1478,7 +1503,7 @@ path is anchored to the binary, so an installed cocolog loads its own
 libraries, and the last entry is where `library(sort)`, swipl's own file
 read by no start, is found (3.76.0). `library/*.pl` are clauses only (http, httpd, websocket, json,
 async (green threads over the compiled-in green module),
-xml, html, ca, kbs, cowork, distribute, main, astar, hex, template, clay_ray, tensor_expr, llm,
+xml, html, ca, kbs, cowork, distribute, replicate, main, astar, hex, template, clay_ray, tensor_expr, llm,
 and `library/flow/`: `flow/chart` and
 `flow/debug`, each with its parts beside it, `dbg*.pl` the debugger's);
 `library/*.so` are modules built from `modules/`. A file whose first line
@@ -5846,7 +5871,7 @@ SPKI's contents; `der_wrap(48, K, S)` puts the header back.
 
 ## Tutorials are documentation that runs
 
-`tutorials/` holds 133 files -- `basics/` 13, `library/` 55, `opencv/` 23,
+`tutorials/` holds 134 files -- `basics/` 13, `library/` 56, `opencv/` 23,
 `tensor/` 42 -- and `test/tutorials.pl` runs them all (300 s a lesson, 600 s
 for opencv). **Every claim is a `must/3`**,
 repeated at the bottom of each file so a lesson can be copied anywhere; a

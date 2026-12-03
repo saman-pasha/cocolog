@@ -451,6 +451,8 @@
         (if (== 0 (strcmp a "split"))   (return 1))
         (if (== 0 (strcmp a "answers")) (return 1))
         (if (== 0 (strcmp a "copy"))    (return 1))
+        (if (== 0 (strcmp a "dump"))    (return 1))
+        (if (== 0 (strcmp a "restore")) (return 1))
         (return 0))
 
   ;;; THE VERSION, AND THE ONE PLACE IT IS WRITTEN.
@@ -464,7 +466,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "3.80.0"))
+  (func coco_version_text () (out const char *) (return "3.81.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -503,7 +505,15 @@
         (fprintf stderr "  cocolog [options] copy NEW    --kb's clauses and declarations into\n")
         (fprintf stderr "                                NEW, its own replaced, in one\n")
         (fprintf stderr "                                transaction read at SNAPSHOT: the\n")
-        (fprintf stderr "                                knowledge base at one moment\n\n")
+        (fprintf stderr "                                knowledge base at one moment\n")
+        (fprintf stderr "  cocolog [options] dump FILE   --kb whole -- clauses, declarations,\n")
+        (fprintf stderr "                                machines, answers, tensors -- as it\n")
+        (fprintf stderr "                                stood at one moment, into FILE (`-'\n")
+        (fprintf stderr "                                standard output)\n")
+        (fprintf stderr "  cocolog [options] restore FILE\n")
+        (fprintf stderr "                                --kb made FILE's state, its own\n")
+        (fprintf stderr "                                replaced, in one transaction; a file\n")
+        (fprintf stderr "                                cut short or changed is refused\n\n")
         (fprintf stderr "  --kb NAME     knowledge base            (default main)\n")
         (fprintf stderr "  --host HOST   (default 127.0.0.1)\n")
         (fprintf stderr "  --tcp [PORT]  the binary protocol, in the clear (default 2160)\n")
@@ -2017,14 +2027,51 @@
           (machine_names_free v n)
           (return left)))
 
+  ;;; Whether the store holds a machine named NAME: 1, its knowledge base
+  ;;; into KB; 0 none; -1 when the call broke
+  (func machine_kb_of ((const char * name) (char * kb) (size_t cap)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (int rows . 0) (int ok . 1))
+          (set (nth 0 kb) (cast char 0))
+          (if (not (and (zg_call db "cocolog::machine_find") (zg_write_string db name))) (return -1))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((i64 id . 0) (char k [256]) (char status [256]) (i32 chunks . 0))
+                 (if (not (and (zg_read_long db (aof id) nil)
+                               (and (zg_read_string db k (sizeof k) nil)
+                                    (and (zg_read_string db status (sizeof status) nil)
+                                         (zg_read_int db (aof chunks) nil)))))
+                     (block (set ok 0) break))
+                 (if (== rows 0) (snprintf kb cap "%s" k))
+                 (set rows (+ rows 1))))
+              ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
+              (#t (block))))
+          (if (not ok) (return -1))
+          (return (? (> rows 0) 1 0))))
+
   ;;; A new piece's name, GROUP and `#N' with N from the store's sequence,
   ;;; into OUT; 0 with WHY said when the store would not answer.
+  ;;;
+  ;;; A NAME THE STORE HOLDS ALREADY IS PASSED BY (3.81.0). `restore' brings
+  ;;; pieces named by another store's sequence, and this store's may draw
+  ;;; one of their names: `machine_open' would put the new piece over the
+  ;;; restored one, and the search that piece held would be lost -- its
+  ;;; answers with it, with no word. One more call a split.
   (func piece_name ((const char * grp) (char * out) (size_t cap) (char * why) (size_t wcap)) (out int)
-        (let ((i64 num . 0))
-          (if (not (and (zg_call db "cocolog::piece_next") (db_long_result (aof num))))
-              (block (snprintf why wcap "piece_next: %s" (zg_error db)) (return 0)))
-          (snprintf out cap "%s#%lld" grp (cast llong num))
-          (return 1)))
+        (for ((int tries . 0)) (< tries 1000000) ((++ tries))
+          (let ((i64 num . 0) (char k [256]) (int there . 0))
+            (if (not (and (zg_call db "cocolog::piece_next") (db_long_result (aof num))))
+                (block (snprintf why wcap "piece_next: %s" (zg_error db)) (return 0)))
+            (snprintf out cap "%s#%lld" grp (cast llong num))
+            (set there (machine_kb_of out k (sizeof k)))
+            (if (< there 0)
+                (block (snprintf why wcap "machine_find: %s" (zg_error db)) (return 0)))
+            (if (== there 0) (return 1))))
+        (snprintf why wcap "%s" "no piece name is free")
+        (return 0))
 
   ;;; M's region made PLACE and the digit D after it; 0 when memory refused.
   (func place_into ((coco_machine * m) (const char * place) (int d)) (out int)
@@ -3268,6 +3315,16 @@
   ;;; Prolog's order: the place as text -- a region before the regions a
   ;;; split cut it into, `r0' before `r1' before `r2' -- then the piece's
   ;;; number, then the part.
+  ;;;
+  ;;; TEXT ORDER IS THE SEARCH TREE'S ORDER BECAUSE EVERY COMPONENT OF A
+  ;;; PLACE IS ONE CHARACTER. A place is `r' and a digit a split, 0, 1 or 2
+  ;;; (`coco_split_parent' in lib/state.cicili), and halves append two
+  ;;; (`place_into'), so strcmp compares component by component, and an
+  ;;; ancestor, a prefix, comes before its descendants: the tree's
+  ;;; pre-order, a node's own answers first. A component of two characters
+  ;;; -- a tenth part, `10' -- would sort `r10' before `r2'; a split that
+  ;;; wants more than three parts nests them, as the halves do, and a dump
+  ;;; with a place of any other shape is refused (`place_ok', 3.81.0).
   (func ans_row_cmp ((const void * x) (const void * y)) (out int)
         (let ((const ans_row * a . #'(cast (const ans_row *) x))
               (const ans_row * b . #'(cast (const ans_row *) y))
@@ -3580,6 +3637,987 @@
                 (return 1)))
           (printf "copied '%s' into '%s': %llu clause(s) of %llu predicate(s), %llu declaration(s)\n"
                   ($ opts kb) to (cast ullong clauses) (cast ullong np) (cast ullong decls))
+          (return 0)))
+
+  ;;; ---- dump and restore: a knowledge base whole, as a file (3.81.0) ------
+  ;;;
+  ;;; A KNOWLEDGE BASE WHOLE is its clauses and declarations, its machines
+  ;;; -- the suspended proofs, every chunk of each -- its queries' answer
+  ;;; rows and its tensors. `cocolog dump FILE' writes all of it as it
+  ;;; stood at ONE moment: one transaction read at SNAPSHOT, as `copy'
+  ;;; reads, so a turn committed while the dump ran is all in the file or
+  ;;; none of it. `cocolog restore FILE' makes --kb that state: the file
+  ;;; read and checked whole first, then --kb's own forgotten and the
+  ;;; file's written, in ONE transaction, so the knowledge base is the old
+  ;;; state or the new, never a mixture. library(replicate) is the layer
+  ;;; over the two: a dump of one store restored into another.
+  ;;;
+  ;;; THE FILE IS CANONICAL: each section in one order (predicates by name
+  ;;; and arity, clauses by ordinal, machines by name, chunks by seq,
+  ;;; answers by query, place, seq and part, tensors by name and seq), no
+  ;;; row's id, no knowledge base's name, and a machine with no claim and no
+  ;;; owner's note: the workers those name are the old store's. So two
+  ;;; stores whose knowledge bases hold one state write the same bytes
+  ;;; (library(replicate)'s rep_same/2). A machine is restored `suspended',
+  ;;; and the hungry workers' rows are not carried: a replica has none of
+  ;;; the primary's workers.
+  ;;;
+  ;;; ITS SHAPE: a first line `cocolog dump 1', then records, each a line of
+  ;;; a tag and numbers -- the lengths of its payloads among them -- then
+  ;;; each payload, ended by a newline; a payload holds any byte but NUL, a
+  ;;; newline too. The last line counts the records and gives FNV-1a 64 of
+  ;;; every byte before it, so a file cut short or changed is refused
+  ;;; before anything is written.
+  ;;;
+  ;;;   P ARITY DYNAMIC LEN        a predicate: its NAME; its clauses follow
+  ;;;   C ORDINAL LEN              a clause: its stored TEXT
+  ;;;   M CHUNKS LEN LEN           a machine: its NAME and NOTE; its chunks follow
+  ;;;   S SEQ LEN                  a CHUNK of its frozen state, from 0
+  ;;;   G LEN                      a query: its NAME; its answer rows follow
+  ;;;   A SEQ PART KIND LEN LEN    an answer row: its PLACE and its TEXT
+  ;;;   V LEN                      a tensor: its NAME; its pieces follow
+  ;;;   T SEQ N                    a piece: N doubles, their bits, 16 hex digits each
+  ;;;   E RECORDS HASH
+
+  ;;; FNV-1a 64 of N bytes at S, on from H; `fnv_basis' to begin
+  (func fnv_basis () (out u64) (return (cast u64 -3750763034362895579)))
+
+  (func fnv_on ((u64 h) (const char * s) (size_t n)) (out u64)
+        (for ((size_t i . 0)) (< i n) ((++ i))
+          (set h (* (xor h (cast u64 (cast u8 (nth i s)))) 1099511628211)))
+        (return h))
+
+  (struct dump_w
+    (member FILE * f)
+    (member u64 h)
+    (member u64 records)
+    (member int bad))
+
+  (func dump_put ((dump_w * w) (const char * s) (size_t n)) (out void)
+        (if (and (> n 0) (!= (fwrite (cast (const void *) s) 1 n (-> w f)) n)) (set (-> w bad) 1))
+        (set (-> w h) (fnv_on (-> w h) s n)))
+
+  ;;; a record: HEAD, its line, then N payloads (0 to 2), a newline after each
+  (func dump_rec ((dump_w * w) (const char * head) (int n)
+                  (const char * a) (size_t na) (const char * b) (size_t nb)) (out void)
+        (dump_put w head (strlen head))
+        (dump_put w "\n" 1)
+        (if (>= n 1) (block (dump_put w a na) (dump_put w "\n" 1)))
+        (if (>= n 2) (block (dump_put w b nb) (dump_put w "\n" 1)))
+        (set (-> w records) (+ (-> w records) 1)))
+
+  (func copy_row_cmp ((const void * x) (const void * y)) (out int)
+        (let ((const copy_row * a . #'(cast (const copy_row *) x))
+              (const copy_row * b . #'(cast (const copy_row *) y)))
+          (if (!= (-> a ord) (-> b ord)) (return (? (< (-> a ord) (-> b ord)) -1 1)))
+          (return 0)))
+
+  ;;; V's N predicates sorted and each once, dynamic where any of its rows
+  ;;; said so; the count left
+  (func preds_unique ((copy_pred * v) (size_t n)) (out size_t)
+        (let ((size_t u . 1))
+          (if (< n 2) (return n))
+          (qsort (cast (void *) v) n (sizeof copy_pred) copy_pred_cmp)
+          (for ((size_t i . 1)) (< i n) ((++ i))
+            (if (!= 0 (copy_pred_cmp (cast (const void *) (aof (nth i v)))
+                                     (cast (const void *) (aof (nth (- u 1) v)))))
+                (block (if (!= i u) (set (nth u v) (nth i v)))
+                       (set u (+ u 1)))
+              (if (!= ($ (nth i v) dyn) 0) (set ($ (nth (- u 1) v) dyn) 1))))
+          (return u)))
+
+  (struct dump_mach
+    (member char name [256])
+    (member char note [256])
+    (member i64  id)
+    (member i32  chunks))
+
+  (func dump_mach_cmp ((const void * x) (const void * y)) (out int)
+        (let ((const dump_mach * a . #'(cast (const dump_mach *) x))
+              (const dump_mach * b . #'(cast (const dump_mach *) y)))
+          (return (strcmp (-> a name) (-> b name)))))
+
+  ;;; KB's machines, (id, name, chunks), into *V, each note `-'; 0 when the
+  ;;; call broke, a growth refused reading the rest past and setting *OOM
+  (func dump_machines ((const char * kb) (dump_mach ** v) (size_t * n) (size_t * cap)
+                       (int * oom)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (int ok . 1))
+          (set (cof n) 0)
+          (if (not (and (zg_call db "cocolog::machine_list") (zg_write_string db kb))) (return 0))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((i64 id . 0) (char nm [256]) (char status [256]) (i32 chunks . 0))
+                 (if (not (and (zg_read_long db (aof id) nil)
+                               (and (zg_read_string db nm (sizeof nm) nil)
+                                    (and (zg_read_string db status (sizeof status) nil)
+                                         (zg_read_int db (aof chunks) nil)))))
+                     (block (set ok 0) break))
+                 (if (and (not (cof oom)) (== (cof n) (cof cap)))
+                     (let ((size_t c2 . #'(? (== (cof cap) 0) 16 (* 2 (cof cap))))
+                           (dump_mach * grown . #'(cast (dump_mach *)
+                                                       (realloc (cast (void *) (cof v))
+                                                                (* c2 (sizeof dump_mach))))))
+                       (if (== grown nil)
+                           (set (cof oom) 1)
+                         (block (set (cof v) grown) (set (cof cap) c2)))))
+                 (if (not (cof oom))
+                     (let ((dump_mach * p . #'(aof (nth (cof n) (cof v)))))
+                       (snprintf (-> p name) (sizeof (-> p name)) "%s" nm)
+                       (snprintf (-> p note) (sizeof (-> p note)) "%s" "-")
+                       (set (-> p id) id)
+                       (set (-> p chunks) chunks)
+                       (set (cof n) (+ (cof n) 1))))))
+              ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
+              (#t (block))))
+          (return ok)))
+
+  ;;; Each machine of V's note, from `machine_owners', V sorted by name:
+  ;;; where it names an owner (`by:', `for:') it stays `-', the owner being
+  ;;; a worker of this store's; 0 when the call broke
+  (func dump_notes ((const char * kb) (dump_mach * v) (size_t n)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (int ok . 1))
+          (if (not (and (zg_call db "cocolog::machine_owners") (zg_write_string db kb))) (return 0))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((dump_mach key) (char status [256]) (char note [512]) (char who [128])
+                     (llong age . 0) (dump_mach * hit . nil))
+                 (if (not (and (zg_read_string db ($ key name) (sizeof ($ key name)) nil)
+                               (and (zg_read_string db status (sizeof status) nil)
+                                    (zg_read_string db note (sizeof note) nil))))
+                     (block (set ok 0) break))
+                 (set hit (cast (dump_mach *) (bsearch (cast (const void *) (aof key))
+                                                       (cast (const void *) v)
+                                                       n (sizeof dump_mach) dump_mach_cmp)))
+                 (if (and (!= hit nil)
+                          (and (!= (nth 0 note) (cast char 0))
+                               (== 0 (note_owner note who (sizeof who) (aof age)))))
+                     (snprintf (-> hit note) (sizeof (-> hit note)) "%s" note))))
+              ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
+              (#t (block))))
+          (return ok)))
+
+  (struct dump_chunk
+    (member i32    seq)
+    (member char * text))
+
+  (func dump_chunk_cmp ((const void * x) (const void * y)) (out int)
+        (let ((const dump_chunk * a . #'(cast (const dump_chunk *) x))
+              (const dump_chunk * b . #'(cast (const dump_chunk *) y)))
+          (if (!= (-> a seq) (-> b seq)) (return (? (< (-> a seq) (-> b seq)) -1 1)))
+          (return 0)))
+
+  ;;; machine MID's chunks, (seq, text), into *V; 0 when the call broke, a
+  ;;; growth refused reading the rest past and setting *OOM
+  (func dump_chunks ((i64 mid) (dump_chunk ** v) (size_t * n) (size_t * cap) (int * oom)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (int ok . 1))
+          (set (cof n) 0)
+          (if (not (and (zg_call db "cocolog::machine_load") (zg_write_long db mid))) (return 0))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((i32 seq . 0) (char * text . nil))
+                 (if (not (and (zg_read_int db (aof seq) nil)
+                               (zg_read_text_alloc db (aof text) nil nil)))
+                     (block (free text) (set ok 0) break))
+                 (if (and (not (cof oom)) (== (cof n) (cof cap)))
+                     (let ((size_t c2 . #'(? (== (cof cap) 0) 16 (* 2 (cof cap))))
+                           (dump_chunk * grown . #'(cast (dump_chunk *)
+                                                        (realloc (cast (void *) (cof v))
+                                                                 (* c2 (sizeof dump_chunk))))))
+                       (if (== grown nil)
+                           (set (cof oom) 1)
+                         (block (set (cof v) grown) (set (cof cap) c2)))))
+                 (if (or (cof oom) (== text nil))
+                     (block (free text) (set (cof oom) 1))
+                   (block (set ($ (nth (cof n) (cof v)) seq) seq)
+                          (set ($ (nth (cof n) (cof v)) text) text)
+                          (set (cof n) (+ (cof n) 1))))))
+              ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
+              (#t (block))))
+          (return ok)))
+
+  (struct dump_ans
+    (member char   grp [256])
+    (member char * place)
+    (member i64    seq)
+    (member i32    part)
+    (member i32    kind)
+    (member char * body))
+
+  (func dump_ans_cmp ((const void * x) (const void * y)) (out int)
+        (let ((const dump_ans * a . #'(cast (const dump_ans *) x))
+              (const dump_ans * b . #'(cast (const dump_ans *) y))
+              (int c . #'(strcmp (-> a grp) (-> b grp))))
+          (if (!= c 0) (return c))
+          (set c (strcmp (-> a place) (-> b place)))
+          (if (!= c 0) (return c))
+          (if (!= (-> a seq) (-> b seq)) (return (? (< (-> a seq) (-> b seq)) -1 1)))
+          (if (!= (-> a part) (-> b part)) (return (? (< (-> a part) (-> b part)) -1 1)))
+          (if (!= (-> a kind) (-> b kind)) (return (? (< (-> a kind) (-> b kind)) -1 1)))
+          (return (strcmp (-> a body) (-> b body)))))
+
+  (func dump_ans_free ((dump_ans * v) (size_t n)) (out void)
+        (for ((size_t i . 0)) (< i n) ((++ i))
+          (free ($ (nth i v) place))
+          (free ($ (nth i v) body)))
+        (free (cast (void *) v)))
+
+  ;;; KB's answer rows, every query's, into *V; 0 when the call broke, a
+  ;;; growth refused reading the rest past and setting *OOM
+  (func dump_answers ((const char * kb) (dump_ans ** v) (size_t * n) (size_t * cap)
+                      (int * oom)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (int ok . 1))
+          (set (cof n) 0)
+          (if (not (and (zg_call db "cocolog::answers_all") (zg_write_string db kb))) (return 0))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((char grp [256]) (char * place . nil) (i64 seq . 0) (i32 part . 0)
+                     (i32 kind . 0) (char * body . nil))
+                 (if (not (and (zg_read_string db grp (sizeof grp) nil)
+                               (and (zg_read_text_alloc db (aof place) nil nil)
+                                    (and (zg_read_long db (aof seq) nil)
+                                         (and (zg_read_int db (aof part) nil)
+                                              (and (zg_read_int db (aof kind) nil)
+                                                   (zg_read_text_alloc db (aof body) nil nil)))))))
+                     (block (free place) (free body) (set ok 0) break))
+                 (if (and (not (cof oom)) (== (cof n) (cof cap)))
+                     (let ((size_t c2 . #'(? (== (cof cap) 0) 64 (* 2 (cof cap))))
+                           (dump_ans * grown . #'(cast (dump_ans *)
+                                                      (realloc (cast (void *) (cof v))
+                                                               (* c2 (sizeof dump_ans))))))
+                       (if (== grown nil)
+                           (set (cof oom) 1)
+                         (block (set (cof v) grown) (set (cof cap) c2)))))
+                 (if (or (cof oom) (or (== place nil) (== body nil)))
+                     (block (free place) (free body) (set (cof oom) 1))
+                   (let ((dump_ans * p . #'(aof (nth (cof n) (cof v)))))
+                     (snprintf (-> p grp) (sizeof (-> p grp)) "%s" grp)
+                     (set (-> p place) place)
+                     (set (-> p seq) seq)
+                     (set (-> p part) part)
+                     (set (-> p kind) kind)
+                     (set (-> p body) body)
+                     (set (cof n) (+ (cof n) 1))))))
+              ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
+              (#t (block))))
+          (return ok)))
+
+  (struct dump_vec
+    (member char     name [256])
+    (member i64      seq)
+    (member u32      n)
+    (member double * v))
+
+  (func dump_vec_cmp ((const void * x) (const void * y)) (out int)
+        (let ((const dump_vec * a . #'(cast (const dump_vec *) x))
+              (const dump_vec * b . #'(cast (const dump_vec *) y))
+              (int c . #'(strcmp (-> a name) (-> b name))))
+          (if (!= c 0) (return c))
+          (if (!= (-> a seq) (-> b seq)) (return (? (< (-> a seq) (-> b seq)) -1 1)))
+          (return 0)))
+
+  ;;; KB's tensor pieces into *V, each piece's doubles a block of its own,
+  ;;; read through TMP, 8192 doubles: a row is one page, 65536 bytes, so no
+  ;;; piece is wider. 0 when the call broke, a growth refused reading the
+  ;;; rest past and setting *OOM
+  (func dump_tensors ((const char * kb) (double * tmp) (dump_vec ** v) (size_t * n)
+                      (size_t * cap) (int * oom)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (int ok . 1))
+          (set (cof n) 0)
+          (if (not (and (zg_call db "cocolog::tensors_all") (zg_write_string db kb))) (return 0))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((char nm [256]) (i64 seq . 0) (u32 cnt . 0) (double * copy . nil))
+                 (if (not (and (zg_read_string db nm (sizeof nm) nil)
+                               (and (zg_read_long db (aof seq) nil)
+                                    (zg_read_dvector db tmp 8192 (aof cnt) nil))))
+                     (block (set ok 0) break))
+                 (if (and (not (cof oom)) (== (cof n) (cof cap)))
+                     (let ((size_t c2 . #'(? (== (cof cap) 0) 16 (* 2 (cof cap))))
+                           (dump_vec * grown . #'(cast (dump_vec *)
+                                                      (realloc (cast (void *) (cof v))
+                                                               (* c2 (sizeof dump_vec))))))
+                       (if (== grown nil)
+                           (set (cof oom) 1)
+                         (block (set (cof v) grown) (set (cof cap) c2)))))
+                 (if (not (cof oom))
+                     (block
+                       (set copy (cast (double *) (malloc (* (+ (cast size_t cnt) 1) (sizeof double)))))
+                       (if (== copy nil)
+                           (set (cof oom) 1)
+                         (let ((dump_vec * p . #'(aof (nth (cof n) (cof v)))))
+                           (if (> cnt 0)
+                               (memcpy (cast (void *) copy) (cast (const void *) tmp)
+                                       (* (cast size_t cnt) (sizeof double))))
+                           (snprintf (-> p name) (sizeof (-> p name)) "%s" nm)
+                           (set (-> p seq) seq)
+                           (set (-> p n) cnt)
+                           (set (-> p v) copy)
+                           (set (cof n) (+ (cof n) 1))))))))
+              ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
+              (#t (block))))
+          (return ok)))
+
+  ;;; N doubles at V as their bits, sixteen hex digits each, into HEX
+  (func dump_hex ((const double * v) (u32 n) (char * hex)) (out void)
+        (for ((u32 i . 0)) (< i n) ((++ i))
+          (let ((u64 bits . 0))
+            (memcpy (cast (void *) (aof bits)) (cast (const void *) (aof (nth i v))) 8)
+            (snprintf (+ hex (* 16 (cast size_t i))) 17 "%016llx" (cast ullong bits)))))
+
+  ;;; and back: N doubles from HEX into OUT, the digits checked already
+  (func hex_doubles ((const char * hex) (u32 n) (double * out)) (out void)
+        (for ((u32 i . 0)) (< i n) ((++ i))
+          (let ((u64 bits . 0))
+            (for ((int j . 0)) (< j 16) ((++ j))
+              (let ((int c . #'(cast int (nth (+ (* 16 (cast size_t i)) (cast size_t j)) hex))))
+                (set bits (bitor (<< bits 4)
+                                 (cast u64 (? (<= c 57) (- c 48) (+ (- c 97) 10)))))))
+            (memcpy (cast (void *) (aof (nth i out))) (cast (const void *) (aof bits)) 8))))
+
+  (func cmd_dump ((const char * to)) (out int)
+        (let ((copy_pred * preds . nil) (size_t np . 0) (size_t pcap . 0)
+              (copy_pred * props . nil) (size_t nd . 0) (size_t dcap . 0)
+              (copy_row * rows . nil) (size_t nr . 0) (size_t rcap . 0)
+              (dump_mach * ms . nil) (size_t nm . 0) (size_t mcap . 0)
+              (dump_chunk * cs . nil) (size_t nc . 0) (size_t ccap . 0)
+              (dump_ans * ans . nil) (size_t na . 0) (size_t acap . 0)
+              (dump_vec * vs . nil) (size_t nv . 0) (size_t vcap . 0)
+              (double * tmp . nil)
+              (size_t clauses . 0) (size_t decls . 0) (size_t npo . 0) (size_t chunks . 0)
+              (int oom . 0) (int ok . 1) (int tostd . 0)
+              (char tmpath [4096]) (char head [192]) (char why [512])
+              (dump_w w))
+          (if ($ opts local)
+              (block (fprintf stderr "cocolog: dump needs a database\n") (return 1)))
+          (if (!= ($ opts http) nil)
+              (block (fprintf stderr "cocolog: dump cannot go over Zeytun; use the binary protocol or --embed\n")
+                     (return 1)))
+          (set tostd (== 0 (strcmp to "-")))
+          (set (nth 0 why) (cast char 0))
+          (snprintf tmpath (sizeof tmpath) "%s.tmp" to)
+          (set ($ w f) (? tostd stdout (fopen tmpath "wb")))
+          (if (== ($ w f) nil)
+              (block (fprintf stderr "cocolog: dump: cannot write %s: %s\n" tmpath (strerror errno))
+                     (return 1)))
+          (set ($ w h) (fnv_basis))
+          (set ($ w records) 0)
+          (set ($ w bad) 0)
+          (set tmp (cast (double *) (malloc (* 8192 (sizeof double)))))
+          (if (== tmp nil) (set oom 1))
+          ;; THE SNAPSHOT BEGINS HERE, as `copy''s: everything below is read
+          ;; as it stood when this transaction began
+          (if (not (and (zg_rollback db) (zg_isolate db ZG_SNAPSHOT))) (set ok 0))
+          (if (and ok (not oom))
+              (set ok (copy_preds "cocolog::predicates_of" ($ opts kb)
+                                  (aof preds) (aof np) (aof pcap) (aof oom))))
+          (if (and ok (not oom))
+              (set ok (copy_preds "cocolog::props_of" ($ opts kb)
+                                  (aof props) (aof nd) (aof dcap) (aof oom))))
+          (if (and ok (not oom))
+              (block (set np (preds_unique preds np))
+                     (set nd (preds_unique props nd))))
+          (if (and ok (not oom))
+              (set ok (dump_machines ($ opts kb) (aof ms) (aof nm) (aof mcap) (aof oom))))
+          (if (and ok (not oom) (> nm 1))
+              (qsort (cast (void *) ms) nm (sizeof dump_mach) dump_mach_cmp))
+          (if (and ok (not oom) (> nm 0))
+              (set ok (dump_notes ($ opts kb) ms nm)))
+          (if (and ok (not oom))
+              (set ok (dump_answers ($ opts kb) (aof ans) (aof na) (aof acap) (aof oom))))
+          (if (and ok (not oom) (> na 1))
+              (qsort (cast (void *) ans) na (sizeof dump_ans) dump_ans_cmp))
+          (if (and ok (not oom))
+              (set ok (dump_tensors ($ opts kb) tmp (aof vs) (aof nv) (aof vcap) (aof oom))))
+          (if (and ok (not oom) (> nv 1))
+              (qsort (cast (void *) vs) nv (sizeof dump_vec) dump_vec_cmp))
+          (if (and ok (not oom))
+              (dump_put (aof w) "cocolog dump 1\n" 15))
+          ;; the predicates: the clauses' and the declarations' walked
+          ;; together, each predicate once
+          (let ((size_t i . 0) (size_t j . 0))
+            (while (and ok (and (not oom) (or (< i np) (< j nd))))
+              (let ((copy_pred * p . nil) (int dyn . 0) (int has . 0) (int c . 0))
+                (cond ((>= i np) (set c 1))
+                      ((>= j nd) (set c -1))
+                      (#t (set c (copy_pred_cmp (cast (const void *) (aof (nth i preds)))
+                                                (cast (const void *) (aof (nth j props)))))))
+                (if (<= c 0) (block (set p (aof (nth i preds))) (set has 1) (set i (+ i 1))))
+                (if (>= c 0)
+                    (block (if (== p nil) (set p (aof (nth j props))))
+                           (set dyn (!= ($ (nth j props) dyn) 0))
+                           (set j (+ j 1))))
+                (snprintf head (sizeof head) "P %d %d %llu" (-> p arity) dyn
+                          (cast ullong (strlen (-> p name))))
+                (dump_rec (aof w) head 1 (-> p name) (strlen (-> p name)) nil 0)
+                (set npo (+ npo 1))
+                (if dyn (set decls (+ decls 1)))
+                (if has
+                    (block
+                      (set ok (copy_rows ($ opts kb) p (aof rows) (aof nr) (aof rcap) (aof oom)))
+                      (if (and ok (not oom) (> nr 1))
+                          (qsort (cast (void *) rows) nr (sizeof copy_row) copy_row_cmp))
+                      (for ((size_t k . 0)) (and ok (and (not oom) (< k nr))) ((++ k))
+                        (snprintf head (sizeof head) "C %lld %llu" (cast llong ($ (nth k rows) ord))
+                                  (cast ullong (strlen ($ (nth k rows) body))))
+                        (dump_rec (aof w) head 1 ($ (nth k rows) body) (strlen ($ (nth k rows) body))
+                                  nil 0))
+                      (set clauses (+ clauses nr))
+                      (for ((size_t k . 0)) (< k nr) ((++ k)) (free ($ (nth k rows) body)))
+                      (set nr 0))))))
+          ;; the machines, each with its chunks
+          (for ((size_t i . 0)) (and ok (and (not oom) (< i nm))) ((++ i))
+            (let ((dump_mach * p . #'(aof (nth i ms))))
+              (set ok (dump_chunks (-> p id) (aof cs) (aof nc) (aof ccap) (aof oom)))
+              (if (and ok (not oom) (> nc 1))
+                  (qsort (cast (void *) cs) nc (sizeof dump_chunk) dump_chunk_cmp))
+              ;; a header and its chunks are written in one transaction, and a
+              ;; snapshot sees both or neither: chunks that are not the
+              ;; header's are a damaged machine, no state to carry
+              (if (and ok (not oom))
+                  (block
+                    (if (!= (cast i64 nc) (cast i64 (-> p chunks)))
+                        (block (set ok 0)
+                               (snprintf why (sizeof why) "machine %s has %llu chunk(s) of %d"
+                                         (-> p name) (cast ullong nc) (-> p chunks))))
+                    (for ((size_t k . 0)) (and ok (< k nc)) ((++ k))
+                      (if (!= (cast size_t ($ (nth k cs) seq)) k)
+                          (block (set ok 0)
+                                 (snprintf why (sizeof why) "machine %s has no chunk %llu"
+                                           (-> p name) (cast ullong k)))))))
+              (if (and ok (not oom))
+                  (block
+                    (snprintf head (sizeof head) "M %d %llu %llu" (-> p chunks)
+                              (cast ullong (strlen (-> p name))) (cast ullong (strlen (-> p note))))
+                    (dump_rec (aof w) head 2 (-> p name) (strlen (-> p name))
+                              (-> p note) (strlen (-> p note)))
+                    (for ((size_t k . 0)) (< k nc) ((++ k))
+                      (snprintf head (sizeof head) "S %d %llu" ($ (nth k cs) seq)
+                                (cast ullong (strlen ($ (nth k cs) text))))
+                      (dump_rec (aof w) head 1 ($ (nth k cs) text) (strlen ($ (nth k cs) text)) nil 0))
+                    (set chunks (+ chunks nc))))
+              (for ((size_t k . 0)) (< k nc) ((++ k)) (free ($ (nth k cs) text)))
+              (set nc 0)))
+          ;; the answer rows, a query's after its name
+          (let ((const char * grp . nil))
+            (for ((size_t i . 0)) (and ok (and (not oom) (< i na))) ((++ i))
+              (let ((dump_ans * a . #'(aof (nth i ans))))
+                (if (or (== grp nil) (!= 0 (strcmp grp (-> a grp))))
+                    (block
+                      (set grp (-> a grp))
+                      (snprintf head (sizeof head) "G %llu" (cast ullong (strlen grp)))
+                      (dump_rec (aof w) head 1 grp (strlen grp) nil 0)))
+                (snprintf head (sizeof head) "A %lld %d %d %llu %llu" (cast llong (-> a seq))
+                          (-> a part) (-> a kind)
+                          (cast ullong (strlen (-> a place))) (cast ullong (strlen (-> a body))))
+                (dump_rec (aof w) head 2 (-> a place) (strlen (-> a place))
+                          (-> a body) (strlen (-> a body))))))
+          ;; the tensors' pieces, a tensor's after its name
+          (let ((const char * tn . nil) (char * hex . nil))
+            (for ((size_t i . 0)) (and ok (and (not oom) (< i nv))) ((++ i))
+              (let ((dump_vec * tv . #'(aof (nth i vs))))
+                (if (or (== tn nil) (!= 0 (strcmp tn (-> tv name))))
+                    (block
+                      (set tn (-> tv name))
+                      (snprintf head (sizeof head) "V %llu" (cast ullong (strlen tn)))
+                      (dump_rec (aof w) head 1 tn (strlen tn) nil 0)))
+                (set hex (cast (char *) (malloc (+ (* 16 (cast size_t (-> tv n))) 1))))
+                (if (== hex nil)
+                    (set oom 1)
+                  (block
+                    (dump_hex (-> tv v) (-> tv n) hex)
+                    (snprintf head (sizeof head) "T %lld %u" (cast llong (-> tv seq)) (-> tv n))
+                    (dump_rec (aof w) head 1 hex (* 16 (cast size_t (-> tv n))) nil 0)
+                    (free hex)
+                    (set hex nil))))))
+          ;; the last line: no record, and in no hash
+          (if (and ok (not oom))
+              (block
+                (snprintf head (sizeof head) "E %llu %016llx"
+                          (cast ullong ($ w records)) (cast ullong ($ w h)))
+                (if (< (fprintf ($ w f) "%s\n" head) 0) (set ($ w bad) 1))))
+          ;; a read alone: nothing to commit
+          (if (zg_is_open db) (zg_rollback db))
+          (if (!= (fflush ($ w f)) 0) (set ($ w bad) 1))
+          (if (not tostd) (if (!= (fclose ($ w f)) 0) (set ($ w bad) 1)))
+          (if (and ok (and (not oom) ($ w bad)))
+              (block (set ok 0)
+                     (snprintf why (sizeof why) "writing %s failed" (? tostd "standard output" tmpath))))
+          (if (and ok (and (not oom) (not tostd)))
+              (if (!= (rename tmpath to) 0)
+                  (block (set ok 0)
+                         (snprintf why (sizeof why) "cannot rename %s to %s: %s" tmpath to
+                                   (strerror errno)))))
+          (if (and (not tostd) (not (and ok (not oom)))) (remove tmpath))
+          (free (cast (void *) preds))
+          (free (cast (void *) props))
+          (free (cast (void *) rows))
+          (free (cast (void *) ms))
+          (free (cast (void *) cs))
+          (dump_ans_free ans na)
+          (for ((size_t i . 0)) (< i nv) ((++ i)) (free (cast (void *) ($ (nth i vs) v))))
+          (free (cast (void *) vs))
+          (free (cast (void *) tmp))
+          (if oom (snprintf why (sizeof why) "%s" "out of memory"))
+          (if (not (and ok (not oom)))
+              (let ((const char * e . #'(zg_error db)))
+                (if (and (== (nth 0 why) (cast char 0)) (and (!= e nil) (!= (nth 0 e) (cast char 0))))
+                    (snprintf why (sizeof why) "%s" e))
+                (if (== (nth 0 why) (cast char 0))
+                    (snprintf why (sizeof why) "%s" "the store would not answer"))
+                (fprintf stderr "cocolog: dump: %s; %s\n" why
+                         (? tostd "what went out has no last line, and no restore takes it"
+                            "nothing was written"))
+                (return 1)))
+          (fprintf (? tostd stderr stdout)
+                   "dumped '%s' into %s: %llu predicate(s), %llu clause(s), %llu declaration(s), %llu machine(s), %llu chunk(s), %llu answer row(s), %llu tensor piece(s)\n"
+                   ($ opts kb) (? tostd "standard output" to)
+                   (cast ullong npo) (cast ullong clauses) (cast ullong decls) (cast ullong nm)
+                   (cast ullong chunks) (cast ullong na) (cast ullong nv))
+          (return 0)))
+
+  ;;; A RECORD OF A DUMP, as `dump_parse' found it: its tag, its numbers, and
+  ;;; its payloads, each a C string in the file's buffer
+  (struct drec
+    (member char   tag)
+    (member i64    v [6])
+    (member char * a)
+    (member size_t na)
+    (member char * b)
+    (member size_t nb))
+
+  ;;; The numbers of a record's LINE after its tag into V (CAP at most), each
+  ;;; after one space, digits with a minus before them or none: how many, or
+  ;;; -1 for a line that is anything else
+  (func dump_nums ((const char * line) (i64 * v) (int cap)) (out int)
+        (let ((size_t i . 1) (int n . 0))
+          (while (== (nth i line) (cast char 32))
+            (let ((i64 x . 0) (int neg . 0) (int digits . 0))
+              (set i (+ i 1))
+              (if (== (nth i line) (cast char 45)) (block (set neg 1) (set i (+ i 1))))
+              (while (and (>= (nth i line) (cast char 48)) (<= (nth i line) (cast char 57)))
+                (if (>= digits 18) (return -1))
+                (set x (+ (* x 10) (cast i64 (- (nth i line) (cast char 48)))))
+                (set digits (+ digits 1))
+                (set i (+ i 1)))
+              (if (or (== digits 0) (>= n cap)) (return -1))
+              (set (nth n v) (? neg (- 0 x) x))
+              (set n (+ n 1))))
+          (if (!= (nth i line) (cast char 0)) (return -1))
+          (return n)))
+
+  ;;; what a record of TAG carries: its numbers times ten and its payloads;
+  ;;; -1 for no record's tag
+  (func drec_shape ((char tag)) (out int)
+        (cond ((== tag (cast char 80)) (return 31))   ;; P
+              ((== tag (cast char 67)) (return 21))   ;; C
+              ((== tag (cast char 77)) (return 32))   ;; M
+              ((== tag (cast char 83)) (return 21))   ;; S
+              ((== tag (cast char 71)) (return 11))   ;; G
+              ((== tag (cast char 65)) (return 52))   ;; A
+              ((== tag (cast char 86)) (return 11))   ;; V
+              ((== tag (cast char 84)) (return 21)))  ;; T
+        (return -1))
+
+  ;;; A PLACE: `r' and a digit a split, each 0, 1 or 2 -- one character a
+  ;;; component, which is what makes text order the tree's (`ans_row_cmp')
+  (func place_ok ((const char * s) (size_t n)) (out int)
+        (if (or (== n 0) (!= (nth 0 s) (cast char 114))) (return 0))
+        (for ((size_t i . 1)) (< i n) ((++ i))
+          (if (or (< (nth i s) (cast char 48)) (> (nth i s) (cast char 50))) (return 0)))
+        (return 1))
+
+  (func hex_ok ((const char * s) (size_t n)) (out int)
+        (for ((size_t i . 0)) (< i n) ((++ i))
+          (let ((int c . #'(cast int (nth i s))))
+            (if (not (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102)))) (return 0))))
+        (return 1))
+
+  ;;; A payload of LEN bytes at POS in BUF of SIZE: it fits, a newline ends
+  ;;; it, and it holds no NUL; the position after its newline, or 0
+  (func dump_payload ((const char * buf) (size_t size) (size_t pos) (i64 len)) (out size_t)
+        (if (or (< len 0) (> (cast u64 len) (cast u64 size))) (return 0))
+        (if (>= (+ pos (cast size_t len)) size) (return 0))
+        (if (!= (nth (+ pos (cast size_t len)) buf) (cast char 10)) (return 0))
+        (if (and (> len 0) (!= (memchr (cast (const void *) (+ buf pos)) 0 (cast size_t len)) nil))
+            (return 0))
+        (return (+ (+ pos (cast size_t len)) 1)))
+
+  ;;; THE WHOLE FILE CHECKED before anything is written: its first line,
+  ;;; each record's tag, numbers and payloads, a clause after a predicate, a
+  ;;; machine's chunks all there and in order, a row after a query, a piece
+  ;;; after a tensor and its digits hex, and the last line's count and hash,
+  ;;; with nothing after it. Each payload's newline then becomes its NUL, so
+  ;;; a payload is a C string. Into *RECS and *N; 0 with WHY.
+  (func dump_parse ((char * buf) (size_t size) (drec ** recs) (size_t * nrecs)
+                    (char * why) (size_t wcap)) (out int)
+        (let ((size_t pos . 15) (size_t n . 0) (size_t cap . 0) (drec * v . nil)
+              (char owner . 0) (i64 want . 0) (i64 got . 0) (int done . 0) (int ok . 1))
+          (set (cof recs) nil)
+          (set (cof nrecs) 0)
+          (if (or (< size 15)
+                  (!= 0 (memcmp (cast (const void *) buf) (cast (const void *) "cocolog dump 1\n") 15)))
+              (block (snprintf why wcap "%s" "it is no cocolog dump") (return 0)))
+          (while (and ok (not done))
+            (let ((char line [192]) (size_t le . pos) (drec r) (int shape . 0) (int k . 0)
+                  (int np . 0) (i64 la . 0) (i64 lb . 0) (size_t at . 0) (int noplace . 0))
+              (while (and (< le size) (and (!= (nth le buf) (cast char 10)) (< (- le pos) 190)))
+                (set le (+ le 1)))
+              (if (or (>= le size) (!= (nth le buf) (cast char 10)))
+                  (block (snprintf why wcap "it is cut short, or damaged at byte %llu" (cast ullong pos))
+                         (set ok 0) break))
+              (memcpy (cast (void *) line) (cast (const void *) (+ buf pos)) (- le pos))
+              (set (nth (- le pos) line) (cast char 0))
+              ;; a machine's chunks end where anything else begins
+              (if (and (== owner (cast char 77)) (and (!= (nth 0 line) (cast char 83)) (!= got want)))
+                  (block (snprintf why wcap "a machine before byte %llu has %lld chunk(s) of %lld"
+                                   (cast ullong pos) (cast llong got) (cast llong want))
+                         (set ok 0) break))
+              (if (== (nth 0 line) (cast char 69))
+                  (let ((char e [192]))
+                    (snprintf e (sizeof e) "E %llu %016llx" (cast ullong n)
+                              (cast ullong (fnv_on (fnv_basis) buf pos)))
+                    (cond ((!= 0 (strcmp e line))
+                           (block (snprintf why wcap "%s" "it is damaged: its last line is not its records'")
+                                  (set ok 0)))
+                          ((!= (+ le 1) size)
+                           (block (snprintf why wcap "%s" "something follows its last line")
+                                  (set ok 0)))
+                          (#t (set done 1))))
+                (block
+                  (set shape (drec_shape (nth 0 line)))
+                  (if (or (< shape 0) (!= (nth 1 line) (cast char 32)))
+                      (block (snprintf why wcap "byte %llu begins no record" (cast ullong pos))
+                             (set ok 0) break))
+                  (set k (dump_nums line ($ r v) 6))
+                  (if (!= k (/ shape 10))
+                      (block (snprintf why wcap "the record at byte %llu is damaged" (cast ullong pos))
+                             (set ok 0) break))
+                  (set ($ r tag) (nth 0 line))
+                  (set np (% shape 10))
+                  (cond ((== ($ r tag) (cast char 84))
+                         (block (if (or (< (nth 1 ($ r v)) 0) (> (nth 1 ($ r v)) 8192))
+                                    (block (snprintf why wcap "the piece at byte %llu is too wide"
+                                                     (cast ullong pos))
+                                           (set ok 0) break))
+                                (set la (* 16 (nth 1 ($ r v))))))
+                        ((== np 1) (set la (nth (- k 1) ($ r v))))
+                        (#t (block (set la (nth (- k 2) ($ r v))) (set lb (nth (- k 1) ($ r v))))))
+                  (set at (dump_payload buf size (+ le 1) la))
+                  (if (and (!= at 0) (== np 2))
+                      (block (set ($ r a) (+ buf (+ le 1)))
+                             (set ($ r na) (cast size_t la))
+                             (set ($ r b) (+ buf at))
+                             (set ($ r nb) (cast size_t lb))
+                             (set at (dump_payload buf size at lb)))
+                    (block (set ($ r a) (+ buf (+ le 1)))
+                           (set ($ r na) (cast size_t la))
+                           (set ($ r b) nil)
+                           (set ($ r nb) 0)))
+                  (if (== at 0)
+                      (block (snprintf why wcap "the record at byte %llu is cut short or damaged"
+                                       (cast ullong pos))
+                             (set ok 0) break))
+                  ;; where each record may stand
+                  (cond ((== ($ r tag) (cast char 67))
+                         (if (!= owner (cast char 80)) (set ok 0)))
+                        ((== ($ r tag) (cast char 83))
+                         (block (if (or (!= owner (cast char 77)) (!= (nth 0 ($ r v)) got)) (set ok 0))
+                                (set got (+ got 1))))
+                        ((== ($ r tag) (cast char 65))
+                         (cond ((!= owner (cast char 71)) (set ok 0))
+                               ((not (place_ok ($ r a) ($ r na)))
+                                (block (set ok 0) (set noplace 1)))))
+                        ((== ($ r tag) (cast char 84))
+                         (if (or (!= owner (cast char 86)) (not (hex_ok ($ r a) ($ r na)))) (set ok 0)))
+                        ((== ($ r tag) (cast char 77))
+                         (block (set owner ($ r tag))
+                                (set want (nth 0 ($ r v)))
+                                (set got 0)
+                                (if (< want 1) (set ok 0))))
+                        ((== ($ r tag) (cast char 80))
+                         (block (set owner ($ r tag))
+                                (if (or (< (nth 0 ($ r v)) 0)
+                                        (and (!= (nth 1 ($ r v)) 0) (!= (nth 1 ($ r v)) 1)))
+                                    (set ok 0))))
+                        (#t (set owner ($ r tag))))
+                  (if (not ok)
+                      (block (if noplace
+                                 (snprintf why wcap
+                                           "the answer row at byte %llu has a place that is no region of a search"
+                                           (cast ullong pos))
+                               (snprintf why wcap "the record at byte %llu stands where none of its kind may"
+                                         (cast ullong pos)))
+                             break))
+                  (if (== n cap)
+                      (let ((size_t c2 . #'(? (== cap 0) 256 (* 2 cap)))
+                            (drec * grown . #'(cast (drec *) (realloc (cast (void *) v)
+                                                                      (* c2 (sizeof drec))))))
+                        (if (== grown nil)
+                            (block (snprintf why wcap "%s" "out of memory") (set ok 0) break))
+                        (set v grown)
+                        (set cap c2)))
+                  (set (nth n v) r)
+                  (set n (+ n 1))
+                  (set pos at)))))
+          (if (not ok) (block (free (cast (void *) v)) (return 0)))
+          ;; every payload a C string, its newline its NUL
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (set (nth ($ (nth i v) na) ($ (nth i v) a)) (cast char 0))
+            (if (!= ($ (nth i v) b) nil)
+                (set (nth ($ (nth i v) nb) ($ (nth i v) b)) (cast char 0))))
+          (set (cof recs) v)
+          (set (cof nrecs) n)
+          (return 1)))
+
+  ;;; FROM's bytes (`-' standard input) into *BUF, a NUL after them, their
+  ;;; count into *LEN; 0 with WHY
+  (func dump_slurp ((const char * from) (char ** buf) (size_t * len) (char * why) (size_t wcap))
+        (out int)
+        (let ((int tostd . #'(== 0 (strcmp from "-")))
+              (FILE * f . nil) (size_t cap . 65536) (size_t n . 0) (char * b . nil) (int bad . 0))
+          (set (cof buf) nil)
+          (set (cof len) 0)
+          (set f (? tostd stdin (fopen from "rb")))
+          (if (== f nil)
+              (block (snprintf why wcap "cannot read %s: %s" from (strerror errno)) (return 0)))
+          (set b (cast (char *) (malloc (+ cap 1))))
+          (while (and (!= b nil) (not bad))
+            (if (== n cap)
+                (let ((size_t c2 . #'(* 2 cap))
+                      (char * grown . #'(cast (char *) (realloc (cast (void *) b) (+ c2 1)))))
+                  (if (== grown nil) (block (free b) (set b nil) break))
+                  (set b grown)
+                  (set cap c2)))
+            (let ((size_t got . #'(fread (cast (void *) (+ b n)) 1 (- cap n) f)))
+              (set n (+ n got))
+              (if (== got 0) (block (if (!= (ferror f) 0) (set bad 1)) break))))
+          (if (not tostd) (fclose f))
+          (if (== b nil) (block (snprintf why wcap "%s" "out of memory") (return 0)))
+          (if bad (block (free b) (snprintf why wcap "cannot read %s" from) (return 0)))
+          (set (nth n b) (cast char 0))
+          (set (cof buf) b)
+          (set (cof len) n)
+          (return 1)))
+
+  ;;; ONE WINDOW OF CALLS standing on the wire, as `copy_write''s -- one
+  ;;; through an embedded store, whose calls cannot stand: `win_to' begins a
+  ;;; call of PROC, waiting first for every call of another procedure and
+  ;;; for the oldest where the window is full, and its arguments follow;
+  ;;; `win_drain' waits for every call standing. 0 when a call broke.
+  (struct win_t
+    (member const char * proc)
+    (member size_t standing)
+    (member size_t window))
+
+  (func win_wait_one ((win_t * w)) (out int)
+        (let ((i64 id . 0))
+          (if (not (zg_call_wait db (-> w proc))) (return 0))
+          (if (not (db_long_result (aof id))) (return 0))
+          (set (-> w standing) (- (-> w standing) 1))
+          (return 1)))
+
+  (func win_drain ((win_t * w)) (out int)
+        (while (> (-> w standing) 0)
+          (if (not (win_wait_one w)) (return 0)))
+        (return 1))
+
+  (func win_to ((win_t * w) (const char * proc)) (out int)
+        (if (!= 0 (strcmp (-> w proc) proc))
+            (block (if (not (win_drain w)) (return 0))
+                   (set (-> w proc) proc)))
+        (if (>= (-> w standing) (-> w window))
+            (if (not (win_wait_one w)) (return 0)))
+        (if (not (zg_call_send db proc)) (return 0))
+        (set (-> w standing) (+ (-> w standing) 1))
+        (return 1))
+
+  (func cmd_restore ((const char * from)) (out int)
+        (let ((char * buf . nil) (size_t len . 0) (drec * recs . nil) (size_t nr . 0)
+              (char why [512]) (int ok . 1) (int oom . 0)
+              (dump_mach * ms . nil) (size_t nm . 0) (size_t mcap . 0)
+              (dump_ans * ans . nil) (size_t na . 0) (size_t acap . 0)
+              (double * dv . nil) (i64 gone . 0) (i64 one . 0) (i64 mid . 0)
+              (const char * pname . "") (i32 parity . 0) (const char * grp . "")
+              (const char * tname . "")
+              (size_t npo . 0) (size_t clauses . 0) (size_t decls . 0) (size_t machines . 0)
+              (size_t chunks . 0) (size_t arows . 0) (size_t pieces . 0)
+              (win_t win))
+          (if ($ opts local)
+              (block (fprintf stderr "cocolog: restore needs a database\n") (return 1)))
+          (if (!= ($ opts http) nil)
+              (block (fprintf stderr "cocolog: restore cannot go over Zeytun; use the binary protocol or --embed\n")
+                     (return 1)))
+          (set (nth 0 why) (cast char 0))
+          (if (not (dump_slurp from (aof buf) (aof len) why (sizeof why)))
+              (block (fprintf stderr "cocolog: restore: %s; nothing was written\n" why) (return 1)))
+          (if (not (dump_parse buf len (aof recs) (aof nr) why (sizeof why)))
+              (block (free buf)
+                     (fprintf stderr "cocolog: restore: %s is refused: %s; nothing was written\n"
+                              (? (== 0 (strcmp from "-")) "standard input" from) why)
+                     (return 1)))
+          (set dv (cast (double *) (malloc (* 8192 (sizeof double)))))
+          (if (== dv nil) (set oom 1))
+          (set ($ win proc) "")
+          (set ($ win standing) 0)
+          (set ($ win window) (? (zg_embedded db) 1 128))
+          ;; ONE TRANSACTION, begun afresh, at the store's own level
+          (if (not (zg_rollback db)) (set ok 0))
+          ;; a machine's name is the store's, not the knowledge base's: one
+          ;; another knowledge base holds here would be put over --
+          ;; `machine_open' deletes the row of its name -- so it is refused
+          (for ((size_t i . 0)) (and ok (and (not oom) (< i nr))) ((++ i))
+            (if (== ($ (nth i recs) tag) (cast char 77))
+                (let ((char k [256]) (int there . #'(machine_kb_of ($ (nth i recs) a) k (sizeof k))))
+                  (if (< there 0)
+                      (set ok 0)
+                    (if (and (== there 1) (!= 0 (strcmp k ($ opts kb))))
+                        (block (snprintf why (sizeof why)
+                                         "machine %s belongs to knowledge base '%s' in this store"
+                                         ($ (nth i recs) a) k)
+                               (set ok 0)))))))
+          ;; --kb's own state goes: clauses, declarations and tensors, then
+          ;; machines, then answer rows
+          (if (and ok (not oom))
+              (set ok (and (zg_call db "cocolog::forget_all")
+                           (and (zg_write_string db ($ opts kb)) (db_long_result (aof gone))))))
+          (if (and ok (not oom))
+              (set ok (dump_machines ($ opts kb) (aof ms) (aof nm) (aof mcap) (aof oom))))
+          (for ((size_t i . 0)) (and ok (and (not oom) (< i nm))) ((++ i))
+            (set ok (and (zg_call db "cocolog::machine_drop")
+                         (and (zg_write_string db ($ (nth i ms) name)) (db_long_result (aof one))))))
+          (if (and ok (not oom))
+              (set ok (dump_answers ($ opts kb) (aof ans) (aof na) (aof acap) (aof oom))))
+          (if (and ok (not oom) (> na 1))
+              (qsort (cast (void *) ans) na (sizeof dump_ans) dump_ans_cmp))
+          (for ((size_t i . 0)) (and ok (and (not oom) (< i na))) ((++ i))
+            (if (or (== i 0) (!= 0 (strcmp ($ (nth i ans) grp) ($ (nth (- i 1) ans) grp))))
+                (set ok (and (zg_call db "cocolog::answers_forget")
+                             (and (zg_write_string db ($ opts kb))
+                                  (and (zg_write_string db ($ (nth i ans) grp))
+                                       (db_long_result (aof one))))))))
+          ;; and the file's is written, record by record in its order
+          (for ((size_t i . 0)) (and ok (and (not oom) (< i nr))) ((++ i))
+            (let ((drec * r . #'(aof (nth i recs))) (char tag . #'($ (nth i recs) tag)))
+              (cond
+                ((== tag (cast char 80))
+                 (block
+                   (set pname (-> r a))
+                   (set parity (cast i32 (nth 0 (-> r v))))
+                   (set npo (+ npo 1))
+                   (if (!= (nth 1 (-> r v)) 0)
+                       (block
+                         (set ok (win_drain (aof win)))
+                         (if ok
+                             (set ok (and (zg_call db "cocolog::declare_dynamic")
+                                          (and (zg_write_string db ($ opts kb))
+                                               (and (zg_write_string db pname)
+                                                    (and (zg_write_int db parity)
+                                                         (db_long_result (aof one))))))))
+                         (set decls (+ decls 1))))))
+                ((== tag (cast char 67))
+                 (block
+                   (set ok (win_to (aof win) "cocolog::assert_clause"))
+                   (if ok
+                       (set ok (and (zg_write_string db ($ opts kb))
+                                    (and (zg_write_string db pname)
+                                         (and (zg_write_int db parity)
+                                              (and (zg_write_long db (nth 0 (-> r v)))
+                                                   (zg_write_text db (-> r a))))))))
+                   (set clauses (+ clauses 1))))
+                ((== tag (cast char 77))
+                 (block
+                   (set ok (win_drain (aof win)))
+                   (if ok
+                       (set ok (and (zg_call db "cocolog::machine_open")
+                                    (and (zg_write_string db (-> r a))
+                                         (and (zg_write_string db ($ opts kb))
+                                              (and (zg_write_string db "suspended")
+                                                   (and (zg_write_int db (cast i32 (nth 0 (-> r v))))
+                                                        (and (zg_write_string
+                                                              db (? (== (nth 0 (-> r b)) (cast char 0))
+                                                                    "-" (-> r b)))
+                                                             (db_long_result (aof mid))))))))))
+                   (if (and ok (<= mid 0))
+                       (block (snprintf why (sizeof why) "machine_open gave machine %s no id" (-> r a))
+                              (set ok 0)))
+                   (set machines (+ machines 1))))
+                ((== tag (cast char 83))
+                 (block
+                   (set ok (win_to (aof win) "cocolog::machine_chunk"))
+                   (if ok
+                       (set ok (and (zg_write_long db mid)
+                                    (and (zg_write_int db (cast i32 (nth 0 (-> r v))))
+                                         (zg_write_text db (-> r a))))))
+                   (set chunks (+ chunks 1))))
+                ((== tag (cast char 71)) (set grp (-> r a)))
+                ((== tag (cast char 65))
+                 (block
+                   (set ok (win_to (aof win) "cocolog::answer_put"))
+                   (if ok
+                       (set ok (and (zg_write_string db ($ opts kb))
+                                    (and (zg_write_string db grp)
+                                         (and (zg_write_text db (-> r a))
+                                              (and (zg_write_long db (nth 0 (-> r v)))
+                                                   (and (zg_write_int db (cast i32 (nth 1 (-> r v))))
+                                                        (and (zg_write_int db (cast i32 (nth 2 (-> r v))))
+                                                             (zg_write_text db (-> r b))))))))))
+                   (set arows (+ arows 1))))
+                ((== tag (cast char 86)) (set tname (-> r a)))
+                ((== tag (cast char 84))
+                 (block
+                   (hex_doubles (-> r a) (cast u32 (nth 1 (-> r v))) dv)
+                   (set ok (win_to (aof win) "cocolog::tensor_put"))
+                   (if ok
+                       (set ok (and (zg_write_string db ($ opts kb))
+                                    (and (zg_write_string db tname)
+                                         (and (zg_write_long db (nth 0 (-> r v)))
+                                              (zg_write_dvector db dv (cast u32 (nth 1 (-> r v)))))))))
+                   (set pieces (+ pieces 1))))
+                (#t (block)))))
+          (if (and ok (not oom)) (set ok (win_drain (aof win))))
+          (free buf)
+          (free (cast (void *) recs))
+          (free (cast (void *) ms))
+          (dump_ans_free ans na)
+          (free (cast (void *) dv))
+          (if oom (block (set ok 0) (snprintf why (sizeof why) "%s" "out of memory")))
+          (if (and ok (not (zg_commit db)))
+              (block (fprintf stderr "cocolog: restore: commit failed: %s; nothing was written\n"
+                              (zg_error db))
+                     (return 1)))
+          (if (not ok)
+              (let ((const char * e . #'(zg_error db)))
+                (if (and (== (nth 0 why) (cast char 0)) (and (!= e nil) (!= (nth 0 e) (cast char 0))))
+                    (snprintf why (sizeof why) "%s" e))
+                (if (== (nth 0 why) (cast char 0))
+                    (snprintf why (sizeof why) "%s" "the store would not answer"))
+                (fprintf stderr "cocolog: restore: %s; nothing was written\n" why)
+                (if (zg_is_open db) (zg_rollback db))
+                (return 1)))
+          (printf "restored %s into '%s': %llu predicate(s), %llu clause(s), %llu declaration(s), %llu machine(s), %llu chunk(s), %llu answer row(s), %llu tensor piece(s)\n"
+                  (? (== 0 (strcmp from "-")) "standard input" from) ($ opts kb)
+                  (cast ullong npo) (cast ullong clauses) (cast ullong decls) (cast ullong machines)
+                  (cast ullong chunks) (cast ullong arows) (cast ullong pieces))
           (return 0)))
 
   ;;; ---- the command line ---------------------------------------------------
@@ -4040,6 +5078,14 @@
                (if (>= (+ i 1) argc)
                    (block (fprintf stderr "cocolog: copy needs the knowledge base to copy into\n") (set rc 1))
                  (set rc (cmd_copy (nth (+ i 1) argv)))))
+              ((== 0 (strcmp cmd "dump"))
+               (if (>= (+ i 1) argc)
+                   (block (fprintf stderr "cocolog: dump needs a file (`-' for standard output)\n") (set rc 1))
+                 (set rc (cmd_dump (nth (+ i 1) argv)))))
+              ((== 0 (strcmp cmd "restore"))
+               (if (>= (+ i 1) argc)
+                   (block (fprintf stderr "cocolog: restore needs a file (`-' for standard input)\n") (set rc 1))
+                 (set rc (cmd_restore (nth (+ i 1) argv)))))
               (#t (block (fprintf stderr "cocolog: unknown command %s\n" cmd)
                          (usage) (set rc 1))))))
 

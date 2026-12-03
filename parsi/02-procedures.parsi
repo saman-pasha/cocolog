@@ -502,6 +502,16 @@ BEGIN
     RETURN total;
 END
 
+-- Every answer row of one knowledge base, its query's name first: what
+-- `cocolog dump' reads (3.81.0). Sorted by the client.
+PROCEDURE cocolog::answers_all(p_kb AS String)
+RETURNS Void
+REQUIRES cocolog::answers
+BEGIN
+    SELECT grp, place, seq, part, kind, body FROM cocolog::answers
+    WHERE kb == p_kb;
+END
+
 -- A worker says it has nothing to do. Once: a second call while its row is
 -- there adds none.
 PROCEDURE cocolog::hungry_set(p_kb AS String, p_worker AS String)
@@ -618,4 +628,13 @@ BEGIN
     SELECT total = total + 1 FROM cocolog::tensors WHERE kb == p_kb AND name == p_name;
     DELETE FROM cocolog::tensors WHERE kb == p_kb AND name == p_name;
     RETURN total;
+END
+
+-- Every piece of every tensor of one knowledge base: what `cocolog dump'
+-- reads (3.81.0). Sorted by the client on name, then seq.
+PROCEDURE cocolog::tensors_all(p_kb AS String)
+RETURNS Void
+REQUIRES cocolog::tensors
+BEGIN
+    SELECT name, seq, vec FROM cocolog::tensors WHERE kb == p_kb;
 END

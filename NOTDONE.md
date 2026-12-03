@@ -197,6 +197,33 @@ that entry has the detail.
     unbound variable at run time, and their answers combined.
   - **A worker killed while hungry leaves its row** in `cocolog::hungry`.
     Busy workers split for it until one of them takes the row.
+- **What a replica cannot do** (3.81.0: `cocolog dump` and `cocolog
+  restore`, library(replicate), STATUS.md's entry).
+  - **Replication beneath the store.** A sync is a dump of one knowledge
+    base read at SNAPSHOT, restored into another store in one transaction:
+    above the store, asynchronous, the replica as old as its last sync.
+    What the primary committed after that is lost with the primary -- not
+    a query's answers, which the replica's pool finds again, but a
+    program's own writes, which nothing does again. A commit that returns
+    only once a second store holds it belongs beneath ZiguratIP: its commit
+    log shipped as it is written and applied in order, and a replica that
+    takes over by applying what it received. That is ZiguratIP's to build.
+    cocolog would change nothing above it: all it needs from a store is an
+    atomic, durable commit.
+  - **A sync carries everything, every time.** A dump is the whole
+    knowledge base, so a follower's round costs the knowledge base's size,
+    not what changed since its last round. Shipping only what changed
+    would need the store's own versions.
+  - **No failover decision.** Nothing decides that the primary is gone,
+    fences it off, or points the workers at the replica: the caller does.
+    Two stores both taken for the primary would each run the same
+    machines, and their answers together would not be one run's.
+  - **An embedded primary cannot be followed while a pool works it.** An
+    embedded store is one process's at a time, so a dump waits for the
+    pool to end. Follow a server.
+  - **Neither the hungry workers' rows nor a machine's claim is carried.**
+    A replica's pool starts with none, as it should: the primary's workers
+    are nobody there.
 
 ## Kept on purpose
 

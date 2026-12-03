@@ -100,7 +100,7 @@ states in the code why it does not.
   losses in: syntax errors, tabling, strings, ecosystem. See
   [bench/README.md](bench/README.md).
 * **Documentation that runs.** Every tutorial is a program whose claims are
-  `must/3` checks; the suite runs all 132 lessons. A lesson that stops being
+  `must/3` checks; the suite runs all 134 lessons. A lesson that stops being
   true fails and names both answers. The whole tree lints clean, held there by
   `cocolint` and `test/lint.pl`.
 * **One mechanism, not two.** Errors are catchable and carry the raised ball; a
@@ -155,8 +155,8 @@ is a module of cocolog's own that holds a name swipl has built in: a first
 `open/3` loads `library(stream)`, a first `thread_create/2` `library(thread)`.
 Tier 2 is loaded on demand from `$COCOLOG_LIBRARY`:
 `http`, `httpd`, `websocket`, `json`, `xml`, `html`, `ca`, `kbs`, `cowork`,
-`distribute`, `main`, `astar`, `hex`, `template`, `clay_ray`, `tensor_expr`,
-`llm`, plus the family below -- `library/flow/`.
+`distribute`, `replicate`, `main`, `astar`, `hex`, `template`, `clay_ray`,
+`tensor_expr`, `llm`, plus the family below -- `library/flow/`.
 
 **The modules** (twenty-one; `sh modules/NAME/build.sh`, not part of `make`):
 
@@ -172,7 +172,7 @@ wrappers every build uses); `bench/langs.sh` and `bench/concurrency.sh` (the
 benchmarks against CPython, Go, Rust, asyncio and the reference Prolog),
 and `bench/tokens.pl` (what a model spends writing the same programs in
 cocolog and in Python);
-`tutorials/` (133 lessons that run); `test/` (the suite).
+`tutorials/` (134 lessons that run); `test/` (the suite).
 
 ## Solutions to real problems
 
@@ -197,6 +197,12 @@ every piece of the query reading one snapshot of the knowledge base
 (`cocolog copy`, one transaction at SNAPSHOT isolation). Cocolog distributes
 execution, not state: what persists is the proof itself, and the store's one
 commit a turn makes each answer exactly once, though a turn may run twice.
+`library(replicate)` keeps a knowledge base, and the work suspended in it, in
+a second store: `cocolog dump` writes it whole as it stood at one moment --
+clauses, declarations, the machines chunk for chunk, the answers, the tensors
+-- and `cocolog restore` makes another store that state in one transaction.
+Lose the first store and a pool finishes the query on the replica, every
+answer once and in Prolog's order; a dump cut short is refused.
 
 **Knowledge that must be durable and fast.** A clause is a row; a keyed lookup
 is an index probe. On the language benchmark's store lane, a thousand keyed

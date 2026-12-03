@@ -54,6 +54,7 @@
 %%   dist_findall(+Template, +Goal, -List, +Options)  start, run, answers, drop: findall/3 by a pool
 %%   dist_start(+Name, +Goal, +Options)               the query, in its snapshot
 %%   dist_run(+Name, +Options)                        a pool of workers until the query is done
+%%   dist_step(+Name, -Outcome, +Options)             one turn by one process: finished or more
 %%   dist_answers(+Name, -Answers, -End, +Options)    the answers so far, terms in Prolog's order;
 %%                                                    End: finished, running(Machines), error(Message)
 %%   dist_drop(+Name, +Options)                       the query, its pieces, its answers, its snapshot
@@ -249,6 +250,26 @@ dist_run(Name, Options) :-
     get_time(T0),
     Deadline is T0 + Secs,
     dist_wait(Pids, Deadline).
+
+%% ONE TURN of the query, by one process (`cocolog step'): steps(S)
+%% inferences (1000000), the machine NAME suspended again where they run
+%% out. Outcome is finished, the machine done and gone, or more, suspended
+%% with work left; any other end raises, as a verb's does. A pool is
+%% dist_run/2; this is for stopping a query part way, on purpose (lesson
+%% 59, library(replicate)'s).
+dist_step(Name, Outcome, Options) :-
+    dist_name(Name),
+    dist_query_kb(Name, Options, QKB),
+    dist_opt(Options, steps, 1000000, Steps),
+    dist_cli(QKB, Options, Cli),
+    dist_q(Name, QN),
+    atomic_list_concat([Cli, '--steps ', Steps, ' --answers 0 step ', QN, ' 2>&1'], Cmd),
+    proc_run(Cmd, 3600000, Codes, Exit),
+    (   Exit == 0 -> Outcome = finished
+    ;   Exit == 2 -> Outcome = more
+    ;   atom_codes(Out, Codes),
+        throw(error(process_error(step, exit(Exit)), context(_, Out)))
+    ).
 
 dist_log(Options, W, To) :-
     (   memberchk(log(Dir), Options)
