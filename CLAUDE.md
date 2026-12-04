@@ -5011,6 +5011,15 @@ a session must keep:
   back whole, and through 2.11.0 a write over a partial read deleted the
   unread rows from the database (an outside review's finding, reproduced on
   the server).
+* **A fetch's rows are the database's, whatever the store's mute** (3.82.1,
+  `coco_assert_stored`: the store unmuted around each row, `muted` and
+  `ownload`): a predicate first read by a directive of a muted load -- the
+  `-s` file's own, or a module's -- came in through 3.82.0 as that load's
+  clauses, which the backend's write of a predicate passes by
+  (`coco_zg_sync_pred`), and its next write kept the process's own rows
+  alone, every earlier process's lost (the reasoning session's finding;
+  test/reconsult.pl's `muted_read`, embedded and over the wire). **A new
+  way a backend puts rows in the store goes through `coco_assert_stored`.**
 * **The step asks `coco_pred_count` (inline, 2.11.3)**: a predicate read
   already answers its clause count there, and one not read yet calls
   `coco_pred_ready` (weak, cold), which answers the count, or 0 after a

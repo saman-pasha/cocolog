@@ -1729,16 +1729,34 @@
           (if (== 0 (strcmp nm "error_message")) (return (coco_intern m "$prolog_error_message")))
           (return nid)))
 
+  ;;; A ROW IS THE DATABASE'S, WHATEVER THE STORE'S MUTE (3.82.1): a fetch's
+  ;;; clause goes in as an unmuted fetch puts it, the store unmuted around it
+  ;;; (`muted' and `ownload', as `lb_load_file' unmutes around its read) --
+  ;;; no clause of a module's, which the backend's write of the predicate
+  ;;; passes by (`coco_zg_sync_pred'), and no first clause that makes the
+  ;;; predicate a library's. A muted clause never writes through, so no row
+  ;;; was ever one, and the fetch has the write-through off (`write_through'),
+  ;;; so an unmuted assert here writes nothing. Through 3.82.0 a predicate
+  ;;; first read while the store was muted -- a directive of the `-s' file's
+  ;;; load, or of a module's -- came in as that load's clauses, and the
+  ;;; next write of the predicate forgot every row and wrote the process's
+  ;;; own alone: the rows of every process before it lost (the reasoning
+  ;;; session's finding, on 3.78.21; test/reconsult.pl, `muted_read').
   (func coco_assert_stored ((coco_store * st) (coco_machine * m) (size_t t)) (out int)
-        (let ((int was . #'(-> st nomove)) (int ok . 0))
+        (let ((int was . #'(-> st nomove)) (int ok . 0)
+              (int mu . #'(-> st muted)) (int own . #'(-> st ownload)))
           (set t (coco_deref m t))
           (set (-> st nomove) 1)
+          (set (-> st muted) 0)
+          (set (-> st ownload) 0)
           (if (and (coco_is_callable m t) (== (coco_arity m t) 2)
                    (== 0 (strcmp (coco_atom_name m (coco_name_of m t)) "$from"))
                    (coco-tag-is ATOM (nth (coco_deref m (coco_arg m t 0)) (-> m heap))))
               (set ok (coco_assert_from st m (coco_arg m t 1) 1
                                         (+ (coco_name_of m (coco_deref m (coco_arg m t 0))) 1) nil 0 nil))
               (set ok (coco_assert_from st m t 1 0 nil 0 nil)))
+          (set (-> st muted) mu)
+          (set (-> st ownload) own)
           (set (-> st nomove) was)
           (return ok)))
 

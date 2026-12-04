@@ -40,7 +40,7 @@ main :-
     atom_concat(D, '/prog.pl', F),
     twice(D, F), survives(D, F), edited(D, F), two_spellings(D, F),
     a_librarys_clauses(D), abolished(D), rules_emptied(D), rules_read_on(D), listed(D), as_a_goal(D), loaded_once(D), when_changed(D), reports(D),
-    module_reread(D), over_the_wire(F),
+    module_reread(D), muted_read(D), over_the_wire(F),
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -434,6 +434,56 @@ module_reread(D) :-
     cocolog_answer(A2, G2),
     check('a second process finds the program''s assert and none of the module''s clauses', G2,
           answer(unknown-[asserted]-unknown)).
+
+%% A ROW READ WHILE THE STORE IS MUTED IS THE DATABASE'S (3.82.1). A
+%% predicate first read by a directive of a load -- the `-s' file's own, or
+%% a module's -- came in through 3.82.0 as that load's clauses, which the
+%% backend's write of a predicate passes by, and the next write of it left
+%% the process's own rows alone: the rows of every process before it were
+%% lost (the reasoning session's finding, on 3.78.21). Two processes write a
+%% row each; a third reads them under the `-s' load's mute and writes its
+%% own, a fourth under a module's; and a process that read nothing finds
+%% all four -- in an embedded store, and over the wire when a server answers.
+muted_read(D) :-
+    section('rows read while the store is muted are kept by the next write'),
+    atom_concat(D, '/mrfile.pl', F), atom_concat(D, '/mrmod.pl', M),
+    fixture(F, [':- findall(X, mr(X), L), write(answer(L)), nl.', 'main :- assertz(mr(3)).']),
+    fixture(M, [':- module(mrm, []).', ':- findall(X, mr(X), L), write(answer(L)), nl.']),
+    atom_concat(D, '/mrstore', S),
+    sh_join(['--kb mread --embed ', S], E),
+    mr_rounds(E, F, M, embedded),
+    ( getenv('ZIGURAT_HOST', Host) -> true ; Host = '127.0.0.1' ),
+    ( getenv('ZIGURAT_PORT', Port) -> true ; Port = 2160 ),
+    cocolog(C),
+    sh_join(['timeout 20 ', C, ' --host ', Host, ' --tcp ', Port, ' --timeout 10 --kb reconsult_mread list >/dev/null 2>&1'], Probe),
+    (   sh_exit(Probe, 0)
+    ->  sh_join(['--host ', Host, ' --tcp ', Port, ' --timeout 60 --kb reconsult_mread'], W),
+        sh_join(['timeout 60 ', C, ' ', W, ' forget >/dev/null 2>&1'], Forget),
+        sh_exit(Forget, _),
+        mr_rounds(W, F, M, wire),
+        sh_exit(Forget, _)
+    ;   format("     (skipped: no Zigurat server at ~w:~w -- the wire half not run)~n", [Host, Port])
+    ).
+
+%% the four processes and the two that read what they left, against E
+mr_rounds(E, F, M, Where) :-
+    sh_join([E, ' query "assertz(mr(1))"'], W1), cocolog_out(W1, _),
+    sh_join([E, ' query "assertz(mr(2))"'], W2), cocolog_out(W2, _),
+    sh_join([E, ' -s ', F], A3), cocolog_answer(A3, G3),
+    mr_label(Where, 'the -s file''s load reads the two rows under its mute', L3),
+    check(L3, G3, answer([1,2])),
+    sh_join([E, ' query "findall(X, mr(X), L), write(answer(L)), nl"'], A4), cocolog_answer(A4, G4),
+    mr_label(Where, 'and its main''s write kept them: a process that read nothing finds three', L4),
+    check(L4, G4, answer([1,2,3])),
+    sh_join([E, ' query "use_module(''', M, '''), assertz(mr(4))"'], A5), cocolog_answer(A5, G5),
+    mr_label(Where, 'a module''s load reads the three under its mute', L5),
+    check(L5, G5, answer([1,2,3])),
+    sh_join([E, ' query "findall(X, mr(X), L), write(answer(L)), nl"'], A6), cocolog_answer(A6, G6),
+    mr_label(Where, 'and the write after it kept them: four', L6),
+    check(L6, G6, answer([1,2,3,4])).
+
+mr_label(Where, Text, Label) :-
+    atomic_list_concat([Where, ': ', Text], Label).
 
 over_the_wire(F) :-
     section('and the same three claims over the wire, when a server answers'),

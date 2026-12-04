@@ -26676,3 +26676,45 @@ wire is unauthenticated and in the clear; one standby, and no commit
 without it; a sync still reads the whole knowledge base; no failover
 decision; delivery at least once, not exactly once; a key checked at READ
 COMMITTED; another host's dead worker or dispatcher waited out.
+
+## A row read while the store is muted is the database's (3.82.1)
+
+The reasoning session found it, on 3.78.21: under `--embed`, a stored
+predicate first read while the store was muted came in as that process's
+own clauses, and the next write of the predicate kept that process's rows
+alone -- the rows of every process before it were lost. The session's
+library reads the saved rows before it mutes the store now; the fault was
+cocolog's, and is not the embedded store's alone.
+
+THE CAUSE. A fetch puts each row into the store through `coco_assert_from`
+(`coco_row_into_store`, `coco_assert_stored`), which marks every clause it
+adds with the store's mute as it stands, and under a mute makes the
+predicate's first clause a library's. A row read while a load was muted --
+by a directive of the `-s` file's own load, or of a module's -- was so a
+module's clause, and the backend's write of a predicate passes a module's
+clause by (`coco_zg_sync_pred`): it forgets every row of the predicate and
+writes the clauses that are no module's, the process's own alone. The same
+three processes lost the rows over the wire, a server's knowledge base.
+
+THE FIX. `coco_assert_stored` unmutes the store around each row, `muted`
+and `ownload`, as `lb_load_file` unmutes around its own read: a row goes
+in as an unmuted fetch puts it -- no module's clause, no library's
+predicate -- and nothing is written through, the fetch's `write_through`
+being off. A muted clause never writes through, so no row was ever one.
+Six instructions a row: a query whose first call fetches 30 000 rows
+counted 362 116 095 instructions on 3.82.0 and 362 297 459 on 3.82.1
+(callgrind, the two binaries at paths of one length), +0.05 %.
+
+THE ARM, 3.82.0's binary on the new section of test/reconsult.pl
+(`muted_read`): two processes write a row each, a third reads them in its
+`-s` file's directive and writes its own, a fourth reads them in a module's
+directive and writes its own, and a process that read nothing reads what is
+left: [3] where [1,2,3] stands and [4] where [1,2,3,4] does, embedded and
+over the wire alike, six checks red. 3.82.1 is GREEN.
+
+PROVED, each alone, with a server up: reconsult (the new section embedded
+and over the wire), the zigurat and shared binaries, tunnel (Zeytun's
+fetch), zigurat-lib, kbs, vacuum, journal, groups, ruler, standby,
+replicate, distribute, zigurat-tls, tutorials, store-lock (211 s) and async
+(287 s) GREEN; the dialect card's cites anchored. `make test` not run: the
+owner's to ask for.
