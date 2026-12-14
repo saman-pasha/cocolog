@@ -17,9 +17,6 @@ that entry has the detail.
   paused work", below, has what it found and the plan.
 - **Dicts** (3.2.0). `_{a:1}` is a syntax error (`operator_expected`).
   swipl reads it as a dict, and has the `.` operator that dicts use.
-- **`thread_initialization/1`** (3.2.0; COMPAT.md has the row). It runs its
-  goal now and never again. swipl runs it again at the start of every
-  thread created after it.
 - **`thread_create/3`**, found while checking the item above.
   library(thread) has only `thread_create/2`, so a call of
   `thread_create/3` raises an unknown-procedure error.
@@ -299,6 +296,8 @@ These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
 
 - `print_message/2` and `sumlist/2` (2.16.0).
+- `thread_initialization/1` runs its goal now and again at the start of every
+  later thread (3.82.2).
 - A worker's answers after its turn's commit, found by a kill test on
   2026-11-30 (3.79.0): each answer is a row of the turn's own transaction,
   `cocolog answers NAME` reads them from the store, and a worker flushes

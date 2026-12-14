@@ -209,6 +209,12 @@
 ;;; module's. Answers 1 succeeded, 0 failed, -1 raised with ERR filled in.
 (decl) (func coco_m_run_isolated ((const char * src) (char * err) (size_t errlen)) (out int))
 
+;;; THE SAME FOR A NEW THREAD (3.82.2): thread_initialization/1's registered
+;;; goals are run first, in the thread's own store, before SRC's goal. A
+;;; module built with this needs an interpreter that exports it.
+(decl) (func coco_m_run_thread_isolated ((const char * src) (char * err) (size_t errlen))
+            (out int))
+
 ;;; A THREAD THAT RUNS AN ENGINE IS COUNTED (3.66.0): +1 before the module
 ;;; starts it and -1 as it ends, or where it would not start. While any is
 ;;; counted, a first call of a name a module of cocolog's holds loads no

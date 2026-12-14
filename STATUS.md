@@ -26718,3 +26718,24 @@ fetch), zigurat-lib, kbs, vacuum, journal, groups, ruler, standby,
 replicate, distribute, zigurat-tls, tutorials, store-lock (211 s) and async
 (287 s) GREEN; the dialect card's cites anchored. `make test` not run: the
 owner's to ask for.
+
+## thread_initialization/1 runs in every later thread (3.82.2)
+
+The next item from NOTDONE.md: swipl's thread_initialization/1 runs its goal
+now and at the start of every thread created after it. cocolog ran it only now.
+The goals are kept as canonical text in a process-wide table
+(`coco_m_thread_init_add` in lib/module.cicili), beside a directive's place so
+a module's text read into each fresh store registers its directive once. A new
+thread of library(thread) calls `coco_m_run_thread_isolated`, which snapshots
+the goals, sets them up in the thread's own store before its own goal, takes
+the first answer of each as swipl's '$thread_init' does (`( call(Goal) -> fail
+; fail )' commits to it), passes over a failing goal and ends the thread with
+a raising goal's error. A directive
+seen again in a thread's module load is not run twice (the snapshot runs it).
+
+PROVED: test/thread.pl's new `thread_inits` section (new thread sees the
+goal's assertion before its own goal, registration order, a failing goal
+skipped, a goal's first answer alone in a new thread, and a module directive
+once); `cocolog -s
+test/run.pl -- thread` GREEN in 5 s on the default (embedded) build. Full
+suite not run (ask first).

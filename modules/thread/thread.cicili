@@ -825,8 +825,9 @@
         (let ((th_job * j . #'(cast (th_job *) arg)))
           ;; THE WHOLE PROOF IS ONE CALL, and the engine it runs on belongs
           ;; to the interpreter rather than to this module -- see
-          ;; coco_m_run_isolated in lib/module.cicili for why.
-          (set (-> j status) (coco_m_run_isolated (-> j goal) (-> j err) 256))
+          ;; coco_m_run_isolated in lib/module.cicili for why. As swipl's
+          ;; new thread, it runs thread_initialization/1's goals first.
+          (set (-> j status) (coco_m_run_thread_isolated (-> j goal) (-> j err) 256))
           (free (-> j goal))
           (set (-> j goal) nil)
           (pthread_mutex_lock (aof th_table_lock))

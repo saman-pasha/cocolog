@@ -164,6 +164,9 @@
     ("$at_halt_add"            3 coco_b_at_halt_add)
     ("$at_halt_list"           1 coco_b_at_halt_list)
     ("$at_halt_erase"          1 coco_b_at_halt_erase)
+    ;; thread_initialization/1's registration (3.82.2, swipl's
+    ;; '$at_thread_initialization'/1); the Prolog half is the clause below
+    ("$thread_init"            2 coco_b_thread_init)
     ;; findnsols/4,5's bags (3.72.0); findnsols/4,5 are clauses over them
     ;; (the Prolog half)
     ("$bag_new"                1 coco_b_bag_new)
@@ -430,9 +433,10 @@
            "'$decl_one'((dynamic), P) :- dynamic(P)."
            "'$decl_one'((discontiguous), P) :- discontiguous(P)."
            "'$decl_one'((multifile), P) :- multifile(P)."
-           ;; thread_initialization/1 (3.2.0, swipl's) runs its goal now; a
-           ;; thread made after it does not run it, as swipl's would (stated)
-           "thread_initialization(G) :- call(G)."
+           ;; thread_initialization/1 (3.2.0, swipl's): runs its goal now and
+           ;; in every thread made after it (3.82.2, swipl's boot/toplevel.pl
+           ;; assert then call, its cut committing to the first answer)
+           "thread_initialization(G) :- '$thread_init'(G, Skip), ( Skip == yes -> true ; call(G), ! )."
            ;; and swipl's four more (3.2.0), each a kind of the one C half
            "public(S) :- '$declare'(3, S)."
            "volatile(S) :- '$declare'(4, S)."

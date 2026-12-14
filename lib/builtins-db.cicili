@@ -3385,6 +3385,18 @@
                 (set (nth (cof n) (cof v)) (coco_make m "op" 3 args)))
               (set (cof n) (+ (cof n) 1))))))
 
+  ;;; '$thread_init'(Goal): thread_initialization/1's registration (3.82.2,
+  ;;; swipl's assert of '$at_thread_initialization'/1), the goal's canonical
+  ;;; text kept in a process-wide table (`coco_m_thread_init_add') for the
+  ;;; threads made after it. Its source, when a load's directive is calling
+  ;;; it, is the machine's sloc, so a module read into each new store
+  ;;; registers its directive once.
+  (func coco_b_thread_init ((coco_engine * e) (size_t g)) (out int)
+        (let ((int skip . 0) (int r . 0))
+          (set r (coco_m_thread_init_add e (coco_m_arg e g 0) (aof skip)))
+          (if (!= r 1) (return r))
+          (return (coco_m_unify_atom e (coco_m_arg e g 1) (? skip "yes" "no")))))
+
   ;;; ---- halting ----------------------------------------------------------
 
   ;;; the code an integer, as swipl's: an unbound one instantiation_error,

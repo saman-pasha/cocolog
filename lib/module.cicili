@@ -552,6 +552,21 @@
   (decl) (func coco_m_run_isolated ((const char * src) (char * err)
                                   (size_t errlen)) (out int))
 
+  ;;; THE SAME, WITH thread_initialization/1's REGISTERED GOALS RUN FIRST in
+  ;;; the new thread's own store (3.82.2, swipl's '$thread_init'/0): each in
+  ;;; turn, its FIRST answer taken, as swipl's `( call(Goal) -> fail ; fail
+  ;;; )' takes it, a failure passed over and a raise ending the thread with
+  ;;; that error before its own goal runs. THE GOALS ARE THE PROCESS'S, kept as
+  ;;; canonical text (`coco_m_thread_init_add'), never a machine's cells: a
+  ;;; thread has a machine of its own. A DIRECTIVE'S registration is kept
+  ;;; once (its goal and its place), since a module's text is read into
+  ;;; every store a thread makes.
+  (decl) (func coco_m_run_thread_isolated ((const char * src) (char * err)
+                                          (size_t errlen)) (out int))
+
+  ;;; '$thread_init'(Goal): remember GOAL for every thread made after this.
+  (decl) (func coco_m_thread_init_add ((coco_engine * e) (size_t t) (int * skip)) (out int))
+
   ;;; ---- and the knowledge base it runs against -------------------------
   ;;;
   ;;; THE HOOK THAT GIVES A THREAD A DATABASE. `coco_m_run_isolated' makes
@@ -1504,9 +1519,61 @@
   (func coco_m_threads_running ((int by))
         (coco_threads_count by))
 
+  ;;; ONE GOAL'S TEXT on M/ST, with the engine E it is handed (initialised
+  ;;; by the caller and reset between goals): its first answer, and what it
+  ;;; left cut, as a thread's own goal is (3.44.0: the goal swipl's C calls,
+  ;;; `coco_c_root', rootn 4) and as swipl's `$thread_init' takes each
+  ;;; initialization goal's (`( call(Goal) -> fail ; fail )').
+  (static)
+  (func coco_m_run_text ((coco_engine * e) (coco_machine * m) (const char * src)
+                         (char * err) (size_t errlen)) (out int)
+        (let ((size_t g . 0) (int rc . 0) (int out . 0))
+          (if (not (coco_read_term_from m src (aof g)))
+              (block
+               ;; a goal too deep for the C stack to read (3.60.0) is the
+               ;; run's raise of resource_error(c_stack), as the goal's own
+               ;; read of such a text would be
+               (if (!= err nil)
+                   (snprintf err errlen "%s"
+                             (? (coco_read_short m)
+                                "uncaught exception: error(resource_error(c_stack),_)"
+                                "the goal would not read")))
+               (set out -1))
+            (block
+             ;; THE GOAL SWIPL'S C CALLS (3.44.0): a thread's goal is
+             ;; callProlog()'s, a control construct its system predicate
+             ;; (`coco_c_root'), whose raise before it runs -- a goal that is
+             ;; no goal in its structure -- is the run's ball; and the root
+             ;; is a search C started (`rootn' 4), an unknown procedure
+             ;; there swipl's `'$c_call_prolog'/0''s
+             (let ((size_t r . #'(coco_c_root m g)) (size_t fm . 0)
+                   (const char * op . nil) (u32 opn . 0))
+               (if (== (coco_c_root_fault m g r (aof fm) (aof op) (aof opn)) 2)
+                   (set g (coco_make1 m "throw"
+                                      (coco_make2 m "error" fm
+                                                  (coco_ectx_pi m "system"
+                                                                (coco_new_atom m op) opn
+                                                                (coco_new_var m)))))
+                   (set g r)))
+             (coco_engine_ask e g)
+             (set (-> e rootn) 4)
+             (set rc (coco_engine_next e))
+             ;; THE FIRST SOLUTION AND NO MORE. A thread is not a query: it
+             ;; runs a goal for its effect, and backtracking into it after
+             ;; it has succeeded is not a thing anyone can ask for from
+             ;; outside. And what it left is cut, a cleanup run with `!'
+             ;; (3.1.0).
+             (if (== rc 1) (coco_engine_cut e))
+             (if (== rc 1) (set out 1))
+             (if (== rc 0) (set out 0))
+             (if (== rc -1)
+                 (block (if (!= err nil) (snprintf err errlen "%s" (-> e err)))
+                        (set out -1)))))
+          (return out)))
+
   (func coco_m_run_isolated ((const char * src) (char * err) (size_t errlen)) (out int)
         (let ((coco_machine m) (coco_store st) (coco_engine e)
-              (size_t g . 0) (int rc . 0) (int out . 0) (void * kb . nil))
+              (int out . 0) (void * kb . nil))
           (if (!= err nil) (set (nth 0 err) (cast char 0)))
           (if (== src nil) (return -1))
           (coco_machine_init (aof m))
@@ -1524,46 +1591,7 @@
           ;; and the attach would come too late to matter.
           (if (!= coco_m_kb_open nil)
               (coco_m_kb_open (aof m) (aof st) (aof kb)))
-          (if (not (coco_read_term_from (aof m) src (aof g)))
-              (block
-               ;; a goal too deep for the C stack to read (3.60.0) is the
-               ;; run's raise of resource_error(c_stack), as the goal's own
-               ;; read of such a text would be
-               (if (!= err nil)
-                   (snprintf err errlen "%s"
-                             (? (coco_read_short (aof m))
-                                "uncaught exception: error(resource_error(c_stack),_)"
-                                "the goal would not read")))
-               (set out -1))
-            (block
-             ;; THE GOAL SWIPL'S C CALLS (3.44.0): a thread's goal is
-             ;; callProlog()'s, a control construct its system predicate
-             ;; (`coco_c_root'), whose raise before it runs -- a goal that is
-             ;; no goal in its structure -- is the run's ball; and the root
-             ;; is a search C started (`rootn' 4), an unknown procedure
-             ;; there swipl's `'$c_call_prolog'/0''s
-             (let ((size_t r . #'(coco_c_root (aof m) g)) (size_t fm . 0)
-                   (const char * op . nil) (u32 opn . 0))
-               (if (== (coco_c_root_fault (aof m) g r (aof fm) (aof op) (aof opn)) 2)
-                   (set g (coco_make1 (aof m) "throw"
-                                      (coco_make2 (aof m) "error" fm
-                                                  (coco_ectx_pi (aof m) "system"
-                                                                (coco_new_atom (aof m) op) opn
-                                                                (coco_new_var (aof m))))))
-                   (set g r)))
-             (coco_engine_ask (aof e) g)
-             (set ($ e rootn) 4)
-             ;; THE FIRST SOLUTION AND NO MORE. A thread is not a query: it
-             ;; runs a goal for its effect, and backtracking into it after it
-             ;; has succeeded is not a thing anyone can ask for from outside.
-             (set rc (coco_engine_next (aof e)))
-             (if (== rc 1) (set out 1))
-             ;; and what it left is cut, a cleanup run with `!' (3.1.0)
-             (if (== rc 1) (coco_engine_cut (aof e)))
-             (if (== rc 0) (set out 0))
-             (if (== rc -1)
-                 (block (if (!= err nil) (snprintf err errlen "%s" ($ e err)))
-                        (set out -1)))))
+          (set out (coco_m_run_text (aof e) (aof m) src err errlen))
           ;; COMMIT OR ROLL BACK BEFORE THE STORE GOES, and tell it which:
           ;; `out' is 1 only when the goal actually proved. A commit the
           ;; knowledge base refused is the run's error (3.62.6), in the
@@ -1577,6 +1605,166 @@
                           (snprintf err errlen "the knowledge base refused the commit: %s" why))
                       (set out -1)))))
           (coco_engine_free (aof e))
+          (coco_store_free (aof st))
+          (coco_machine_free (aof m))
+          (return out)))
+
+  ;;; ---- thread_initialization/1's goals (3.82.2) -------------------------
+  ;;;
+  ;;; swipl's `$at_thread_initialization'/1 is a dynamic predicate of the
+  ;;; process's; cocolog's store is a thread's own, so the goals are kept as
+  ;;; canonical text (quoted, operators ignored) beside their sources, and
+  ;;; a new thread reads them into its own machine before its goal. A
+  ;;; DIRECTIVE'S goal is the same goal at the same file and line every time
+  ;;; a module's text is read into a fresh store, so it is registered once,
+  ;;; as at_halt/1's directive hooks are; a goal's thread_initialization/1
+  ;;; adds each call. A goal that fails is passed over, a goal that raises
+  ;;; ends the thread as swipl's `$thread_init` does. Each goal's first
+  ;;; answer is taken and the rest cut: swipl's `( call(Goal) -> fail ;
+  ;;; fail )' commits to it before it fails back to the next goal.
+  (struct coco_tigoal
+    (member char * goal)
+    (member char * src))
+
+  (static) (var coco_tigoal * ti_tab)
+  (static) (var size_t ti_n)
+  (static) (var size_t ti_cap)
+  (static) (var pthread_mutex_t ti_mx . PTHREAD_MUTEX_INITIALIZER)
+  (thread-local) (var int ti_in_thread)
+
+  (func coco_m_thread_init_add ((coco_engine * e) (size_t t) (int * skip)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (coco_strbuf b)
+              (char * gt . nil) (char * st . nil)
+              (size_t r0 . #'(coco_refusals))
+              (coco_machine * was . #'(coco_refuse_take)))
+          (coco_sb_init (aof b))
+          (coco_write_term m (aof b) t 1 1)
+          (if (and (!= ($ b s) nil)
+                   (and (not (-> m wshort)) (== (coco_refusals) r0)))
+              (set gt (strdup ($ b s))))
+          (coco_sb_free (aof b))
+          (coco_refuse_give was)
+          (if (== gt nil)
+              (if (-> m wshort) (return (coco_cstack_error e))
+                  (return (coco_m_resource_error e "memory"))))
+          ;; a directive's place, when a load's directive is calling us
+          (if (!= (-> m sloc_file) nil)
+              (let ((size_t need . #'(+ (strlen (-> m sloc_file)) 32))
+                    (char * s . #'(cast (char *) (malloc need))))
+                (if (!= s nil)
+                    (block (snprintf s need "%s:%d" (-> m sloc_file)
+                                     (cast int (-> m sloc_line)))
+                           (set st s)))))
+          (let ((int dup . 0) (int room . 1))
+            (pthread_mutex_lock (aof ti_mx))
+            (if (!= st nil)
+                (for ((size_t i . 0)) (and (not dup) (< i ti_n)) ((++ i))
+                  (if (and (== 0 (strcmp ($ (nth i ti_tab) goal) gt))
+                           (and (!= ($ (nth i ti_tab) src) nil)
+                                (== 0 (strcmp ($ (nth i ti_tab) src) st))))
+                      (set dup 1))))
+            (if (and (not dup) (== ti_n ti_cap))
+                (let ((size_t cap . #'(? (== ti_cap 0) 8 (* ti_cap 2)))
+                      (coco_tigoal * grown . #'(cast (coco_tigoal *)
+                                                     (realloc ti_tab (* cap (sizeof coco_tigoal))))))
+                  (if (== grown nil)
+                      (set room 0)
+                    (block (set ti_tab grown) (set ti_cap cap)))))
+            (if (and (not dup) room)
+                (let ((coco_tigoal * h . #'(aof (nth ti_n ti_tab))))
+                  (set (-> h goal) gt)
+                  (set (-> h src) st)
+                  (set ti_n (+ ti_n 1))
+                  (set gt nil)
+                  (set st nil)))
+            (if (!= skip nil)
+                (set (cof skip) (? (and dup ti_in_thread) 1 0)))
+            (pthread_mutex_unlock (aof ti_mx))
+            (if (!= gt nil) (free gt))
+            (if (!= st nil) (free st))
+            (if (not room) (return (coco_m_resource_error e "memory"))))
+          (return 1)))
+
+  ;;; A COPY OF THE GOALS TO RUN IN A NEW THREAD, its own strings, taken
+  ;;; with the lock held and run with it given back.
+  (static)
+  (func coco_m_ti_snapshot ((char *** gp) (size_t * np)) (out int)
+        (let ((size_t n . 0) (char ** g . nil) (int ok . 1) (char * c . nil))
+          (pthread_mutex_lock (aof ti_mx))
+          (set n ti_n)
+          (if (> n 0)
+              (block
+                (set g (cast (char **) (calloc n (sizeof (char *)))))
+                (if (== g nil)
+                    (set ok 0)
+                  (for ((size_t i . 0)) (and ok (< i n)) ((++ i))
+                    (set c (strdup ($ (nth i ti_tab) goal)))
+                    (if (== c nil)
+                        (set ok 0)
+                      (set (nth i g) c))))))
+          (pthread_mutex_unlock (aof ti_mx))
+          (if (not ok)
+              (block
+                (if (!= g nil)
+                    (for ((size_t i . 0)) (< i n) ((++ i))
+                      (if (!= (nth i g) nil) (free (nth i g)))))
+                (free g)
+                (set g nil)
+                (set n 0)))
+          (set (cof gp) g)
+          (set (cof np) n)
+          (return ok)))
+
+  (func coco_m_run_thread_isolated ((const char * src) (char * err) (size_t errlen))
+        (out int)
+        (let ((coco_machine m) (coco_store st) (coco_engine e)
+              (int out . 0) (int stop . 0) (int rc . 0) (void * kb . nil)
+              (char ** goals . nil) (size_t ng . 0))
+          (if (!= err nil) (set (nth 0 err) (cast char 0)))
+          (if (== src nil) (return -1))
+          (coco_machine_init (aof m))
+          (coco_store_init (aof st))
+          (set ($ st isolated) 1)
+          (coco_engine_init (aof e) (aof m) (aof st))
+          (set ($ e gc) 1)
+          (if (!= coco_m_kb_open nil)
+              (coco_m_kb_open (aof m) (aof st) (aof kb)))
+          (if (not (coco_m_ti_snapshot (aof goals) (aof ng)))
+              (block
+               (if (!= err nil)
+                   (snprintf err errlen "%s"
+                             "uncaught exception: error(resource_error(memory),_)"))
+               (set out -1)
+               (set stop 1)))
+          ;; EVERY REGISTERED GOAL, IN ORDER, before the thread's own; its
+          ;; first answer taken, its failure ignored and a raise ending the
+          ;; thread here.
+          (let ((int was . ti_in_thread))
+            (set ti_in_thread 1)
+            (for ((size_t i . 0)) (and (not stop) (< i ng)) ((++ i))
+              (block
+                (let ((size_t tm . #'($ m trail_len)))
+                  (set rc (coco_m_run_text (aof e) (aof m) (nth i goals) err errlen))
+                  (coco_undo_to (aof m) tm))
+                (if (== rc -1)
+                    (block (set out -1) (set stop 1))
+                  (block (coco_engine_free (aof e))
+                         (coco_engine_init (aof e) (aof m) (aof st))
+                         (set ($ e gc) 1)))))
+            (set ti_in_thread was))
+          (if (and (not stop) (== out 0))
+              (set out (coco_m_run_text (aof e) (aof m) src err errlen)))
+          (if (!= coco_m_kb_close nil)
+              (let ((char why [256]))
+                (set (nth 0 why) (cast char 0))
+                (if (and (not (coco_m_kb_close kb (? (== out 1) 1 0) why 256)) (== out 1))
+                    (block
+                      (if (!= err nil)
+                          (snprintf err errlen "the knowledge base refused the commit: %s" why))
+                      (set out -1)))))
+          (coco_engine_free (aof e))
+          (for ((size_t i . 0)) (< i ng) ((++ i)) (free (nth i goals)))
+          (free goals)
           (coco_store_free (aof st))
           (coco_machine_free (aof m))
           (return out)))

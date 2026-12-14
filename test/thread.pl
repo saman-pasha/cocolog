@@ -101,6 +101,7 @@ main :-
     limits_per_thread(D),
     depths_per_thread(D),
     sources_per_thread(D),
+    thread_inits(D),
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -630,3 +631,40 @@ sources_per_thread(D) :-
     check('a thread''s file is the process''s, its predicates its store''s',
           Got1-Rc1,
           '[\'sf_thread.pl\',\'sf_loaded.pl\']-[\'sf_loaded.pl\']\n[\'sf_thread.pl\',\'sf_loaded.pl\']-[]\ntrue'-0).
+
+%% THREAD_INITIALIZATION/1 RUNS ITS GOAL NOW AND IN EVERY LATER THREAD
+%% (3.82.2, swipl's boot/toplevel.pl's '$at_thread_initialization'/1): a
+%% thread made before it sees none of it, one made after it sees its
+%% assertion from the start, goals run in registration order, a failing
+%% goal is passed over, and a new thread takes a goal's first answer, as
+%% swipl's '$thread_init' does: `( call(Goal) -> fail ; fail )'.
+thread_inits(D) :-
+    section('thread_initialization/1: now, and at the start of each later thread'),
+    atom_concat(D, '/ti_mod.pl', Fm),
+    fixture(Fm, [':- thread_initialization(assertz(ti_mod_ran)).']),
+    format(atom(Lm), ':- use_module(~q).', [Fm]),
+    atom_concat(D, '/ti.pl', F1),
+    fixture(F1, [Lm,
+                 'main :-',
+                 '    thread_create(( (catch(ti(before), _, fail) -> R = present ; R = absent),',
+                 '                    print(before(R)), nl ), T0),',
+                 '    thread_join(T0, true),',
+                 '    thread_initialization(assertz(ti(now))),',
+                 '    ( ti(now) -> M = yes ; M = no ), print(now(M)), nl,',
+                 '    thread_initialization(assertz(ti(order(a)))),',
+                 '    thread_initialization(assertz(ti(order(b)))),',
+                 '    ignore(thread_initialization(fail)),',
+                 '    thread_initialization((member(Y, [1,2]), assertz(ti(many(Y))))),',
+                 '    thread_create(( (ti(now) -> N1 = yes ; N1 = no),',
+                 '                    findall(X, ti(order(X)), L2),',
+                 '                    findall(X, ti(many(X)), L3),',
+                 '                    findall(x, ti_mod_ran, L5),',
+                 '                    print(N1-L2-L3-L5), nl ), T1),',
+                 '    thread_join(T1, S1), print(S1), nl,',
+                 '    thread_create(( findall(X, ti(order(X)), L4), print(L4), nl ), T2),',
+                 '    thread_join(T2, S2), print(S2), nl.']),
+    sh_join(['-s ', F1, ' 2>&1'], A1),
+    cocolog_run(A1, Got1, Rc1),
+    check('runs now, then in each later thread before its goal, a module directive once',
+          Got1-Rc1,
+          'before(absent)\nnow(yes)\nyes-[a,b]-[1]-[x]\ntrue\n[a,b]\ntrue'-0).
