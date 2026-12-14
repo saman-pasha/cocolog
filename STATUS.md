@@ -26739,3 +26739,52 @@ skipped, a goal's first answer alone in a new thread, and a module directive
 once); `cocolog -s
 test/run.pl -- thread` GREEN in 5 s on the default (embedded) build. Full
 suite not run (ask first).
+
+## thread_create/3 and its options (3.82.3)
+
+The next item from NOTDONE.md: library(thread) had only thread_create/2, so a
+call of thread_create/3 was an unknown procedure. An OpenCode agent that the
+reasoning endpoint served did the item from NOTDONE.md's list; a review of its
+change against swipl 9.0.4's pl-thread.c and pl-option.c found the
+differences listed below, which this commit corrects before it goes in.
+
+modules/thread/thread.cicili has a C row for thread_create/3, and
+thread_create/2 is the same function with no options, as swipl's /2 is a
+clause over /3. The checks are pl_thread_create()'s, in its order: the goal
+callable (type_error(callable, G)); the options; at_exit's goal callable; the
+thread inherit_from names (a live slot, a live alias or `main`, else
+existence_error(thread, T), and type_error(thread, T) for a term that is no
+atom or integer); the Id unbound or the alias given, else
+uninstantiation_error(Id) with swipl's context `thread_create/3` bare and
+`'2-nd argument'` (the SDK's new `coco_m_uninstantiation_error`); the alias
+not taken, `main` too, else permission_error(create, thread, Alias) with
+`'Alias name already taken'`. The options are read as PL_scan_options()
+reads them (`th_options`): `Name(V)`, `Name = V`, a boolean's bare name; an
+unbound element instantiation_error; two arguments or more, a number, a bare
+name that is no boolean option, or `N = V` with N no atom type_error(option,
+E); an option of one argument swipl does not name passed by (swipl raises
+domain_error(thread_option, E) only under its iso flag); a list that does not
+end in [] type_error(list, Tail); a boolean true, on, 1, false, off or 0, else
+type_error(bool, V); a size an integer of 0 or more. alias, detached
+(PTHREAD_CREATE_DETACHED) and at_exit (run in the thread's store after its
+goal, `coco_m_run_thread_isolated_at` in lib/module.cicili) act; c_stack is in
+BYTES, whole pages, and 8 MB at least (cocolog's floor for a thread, 3.60.1);
+debug, stack_limit, queue_max_size and affinity are read and passed over
+(COMPAT.md has the row). Each error names system:thread_create/3, by two rows
+of `*error-contexts*`.
+
+The agent's version differed in this: no goal was checked callable; an unknown option of one argument
+raised domain_error(thread_option, _); c_stack was multiplied by 1024; the Id
+was checked only with an alias, and raised instantiation_error; `Name = V`, a
+bare `detached` and on, off, 0 and 1 were refused; the boolean's type was
+`boolean`; two arguments raised domain_error; a `stack` option was taken;
+a taken alias raised cocolog_error; the list was read whole first, so its
+errors came in another order; inherit_from was not checked; and the Id was
+unified with the job's copy of the alias, which a detached thread that had
+ended had freed. Its test held the first difference as the answer.
+
+PROVED: test/thread.pl's `thread_create_opts` (a fixture of 35 lines of
+output: each option, each error and the order of two errors in one list);
+`cocolog -s test/run.pl -- thread` GREEN in 5 s and `-- library` GREEN in
+3 s, default embedded release build; `tool.sh card --check` clean; cocolint
+clean over test/thread.pl. The full suite not run (ask first).

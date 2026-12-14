@@ -215,6 +215,13 @@
 (decl) (func coco_m_run_thread_isolated ((const char * src) (char * err) (size_t errlen))
             (out int))
 
+;;; THE SAME WITH AN at_exit/1 GOAL run after the thread's own goal
+;;; (3.82.3, thread_create/3's at_exit option). A module built with this
+;;; needs an interpreter that exports it.
+(decl) (func coco_m_run_thread_isolated_at ((const char * src) (const char * at_exit)
+                                            (char * err) (size_t errlen))
+            (out int))
+
 ;;; A THREAD THAT RUNS AN ENGINE IS COUNTED (3.66.0): +1 before the module
 ;;; starts it and -1 as it ends, or where it would not start. While any is
 ;;; counted, a first call of a name a module of cocolog's holds loads no
@@ -265,6 +272,12 @@
                                (const char * b) (size_t culprit) (const char * msg)) (out int))
 (decl) (func coco_m_error ((coco_engine * e) (const char * what)
                            (const char * detail)) (out int))
+;;; uninstantiation_error(Culprit) (3.82.3): PRED null names the context
+;;; as the raisers above do; else context(PRED/ARITY, MSG), bare, as
+;;; swipl's PL_error(Pred, Arity, ...) makes it (MSG null: unbound)
+(decl) (func coco_m_uninstantiation_error ((coco_engine * e) (size_t culprit)
+                                         (const char * pred) (u32 arity)
+                                         (const char * msg)) (out int))
 
 ))
 

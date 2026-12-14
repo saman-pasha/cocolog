@@ -148,6 +148,7 @@
 
 (DEFPARAMETER *thread-predicates*
   '(("thread_create"  2 th_create)
+    ("thread_create"  3 th_create3)
     ("$thread_join"   2 th_join)
     ("thread_detach"  1 th_detach)
     ("thread_count"   1 th_count)
@@ -275,6 +276,9 @@
     (member pthread_t   tid)
     (member char *      goal)
     (member char        err [256])
+    (member char *      alias)     ; strdup of thread_create/3 alias(Name), or nil
+    (member char *      at_exit)   ; text of at_exit(Goal), or nil
+    (member size_t      stack_bytes)
     (member int         status)
     (member int         live)      ; a slot in use
     (member int         done)      ; the thread has finished
@@ -820,57 +824,317 @@
 
   ;;; ---- threads ----------------------------------------------------------
 
+  ;;; thread_create/3's options (3.82.3), read as swipl 9.0.4's
+  ;;; PL_scan_options() reads make_thread_options (pl-option.c): a list,
+  ;;; each element `Name(Value)', `Name = Value', or a boolean's bare
+  ;;; `Name' (true). An unbound element is instantiation_error; a term of
+  ;;; two arguments or more that is no `=', a number, a bare name that is no
+  ;;; boolean option, and `N = V' whose N is no atom are type_error(option,
+  ;;; E); an option of one argument that swipl does not name is passed by,
+  ;;; as swipl's (domain_error(thread_option, E) only under its iso flag);
+  ;;; a list that ends in no [] is type_error(list, Tail), an unbound end
+  ;;; instantiation_error, and a cyclic one type_error(list, Options) at
+  ;;; its 1001st element. Each value is read as get_optval() reads its kind
+  ;;; (alias an atom, debug and detached booleans, stack_limit, c_stack and
+  ;;; queue_max_size sizes, at_exit, inherit_from and affinity any term),
+  ;;; and the last of an option given twice stands. alias, detached,
+  ;;; at_exit and c_stack act here; inherit_from names a thread or raises;
+  ;;; debug, stack_limit, affinity and queue_max_size are read and passed
+  ;;; over (COMPAT.md).
+  (struct th_opts
+    (member const char * alias)       ; the atom's name, in this machine's table
+    (member size_t       alias_t)     ; the atom, for the error that names it
+    (member int          detached)
+    (member size_t       c_stack)     ; bytes, 0 for the default
+    (member int          has_exit)
+    (member size_t       at_exit)
+    (member int          has_inherit)
+    (member size_t       inherit))
+
+  ;;; a boolean as PL_get_bool_ex() reads it: true, on or 1, false, off or
+  ;;; 0, else type_error(bool, V) (an unbound V instantiation_error)
+  (static)
+  (func th_opt_bool ((coco_engine * e) (size_t v) (int * out)) (out int)
+        (let ((i64 n . 0) (const char * a . #'(coco_m_atom e v)))
+          (if (!= a nil)
+              (block
+                (if (or (== 0 (strcmp a "true")) (== 0 (strcmp a "on")))
+                    (block (set (cof out) 1) (return 1)))
+                (if (or (== 0 (strcmp a "false")) (== 0 (strcmp a "off")))
+                    (block (set (cof out) 0) (return 1)))))
+          (if (and (coco_m_int e v (aof n)) (or (== n 0) (== n 1)))
+              (block (set (cof out) (cast int n)) (return 1)))
+          (return (coco_m_type_error e "bool" v))))
+
+  ;;; a size as PL_get_size_ex() reads it: an integer of 0 or more, a
+  ;;; negative one domain_error(not_less_than_zero, V), anything else
+  ;;; type_error(integer, V)
+  (static)
+  (func th_opt_size ((coco_engine * e) (size_t v) (size_t * out)) (out int)
+        (let ((i64 n . 0))
+          (if (not (coco_m_int e v (aof n)))
+              (return (coco_m_type_error e "integer" v)))
+          (if (< n 0)
+              (return (coco_m_domain_error e "not_less_than_zero" v)))
+          (set (cof out) (cast size_t n))
+          (return 1)))
+
+  ;;; a list cell: cocolog's list is '.'/2
+  (static)
+  (func th_is_cons ((coco_engine * e) (size_t t)) (out int)
+        (let ((u32 ar . 0) (const char * nm . #'(coco_m_functor e t (aof ar))))
+          (return (and (!= nm nil) (== ar 2) (== 0 (strcmp nm "."))))))
+
+  ;;; the list's end, as PL_get_nil(): [] and not the atom '[]'
+  (static)
+  (func th_is_nil ((coco_engine * e) (size_t t)) (out int)
+        (let ((size_t n . 1))
+          (return (and (coco_m_list_length e t (aof n)) (== n 0)))))
+
+  ;;; a list whose cells come round again (Floyd's two walkers)
+  (static)
+  (func th_list_cyclic ((coco_engine * e) (size_t t)) (out int)
+        (let ((size_t slow . t) (size_t fast . t))
+          (while 1
+            (if (not (th_is_cons e fast)) (return 0))
+            (set fast (coco_m_arg e fast 1))
+            (if (not (th_is_cons e fast)) (return 0))
+            (set fast (coco_m_arg e fast 1))
+            (set slow (coco_m_arg e slow 1))
+            (if (== slow fast) (return 1)))
+          (return 0)))
+
+  (static)
+  (func th_options ((coco_engine * e) (size_t t) (th_opts * o)) (out int)
+        (let ((size_t l . t) (size_t h . 0) (size_t v . 0) (size_t cnt . 0)
+              (const char * nm . nil) (u32 ar . 0) (int imp . 0) (int rc . 1)
+              (int b . 0) (size_t sz . 0))
+          (while (th_is_cons e l)
+            (set h (coco_m_arg e l 0))
+            (set l (coco_m_arg e l 1))
+            (set cnt (+ cnt 1))
+            (if (and (== cnt 1001) (th_list_cyclic e l))
+                (return (coco_m_type_error e "list" t)))
+            (set imp 0)
+            (set v 0)
+            (set nm (coco_m_functor e h (aof ar)))
+            (if (== nm nil)
+                (if (coco_m_is_var e h)
+                    (return (coco_m_instantiation_error e))
+                  (return (coco_m_type_error e "option" h))))
+            (cond
+              ((and (== ar 2) (== 0 (strcmp nm "=")))
+               (block
+                 (set nm (coco_m_atom e (coco_m_arg e h 0)))
+                 (if (== nm nil) (return (coco_m_type_error e "option" h)))
+                 (set v (coco_m_arg e h 1))))
+              ((== ar 1) (set v (coco_m_arg e h 0)))
+              ((== ar 0) (set imp 1))
+              (#t (return (coco_m_type_error e "option" h))))
+            (cond
+              ((== 0 (strcmp nm "alias"))
+               (block
+                 (if imp (return (coco_m_type_error e "option" h)))
+                 (if (not (coco_m_is_atom e v))
+                     (return (coco_m_type_error e "atom" v)))
+                 (set (-> o alias) (coco_m_atom e v))
+                 (set (-> o alias_t) v)))
+              ((or (== 0 (strcmp nm "debug")) (== 0 (strcmp nm "detached")))
+               (block
+                 (set b 1)
+                 (if (not imp)
+                     (block
+                       (set rc (th_opt_bool e v (aof b)))
+                       (if (!= rc 1) (return rc))))
+                 (if (== 0 (strcmp nm "detached")) (set (-> o detached) b))))
+              ((or (== 0 (strcmp nm "stack_limit")) (== 0 (strcmp nm "c_stack"))
+                   (== 0 (strcmp nm "queue_max_size")))
+               (block
+                 (if imp (return (coco_m_type_error e "option" h)))
+                 (set rc (th_opt_size e v (aof sz)))
+                 (if (!= rc 1) (return rc))
+                 (if (== 0 (strcmp nm "c_stack")) (set (-> o c_stack) sz))))
+              ((== 0 (strcmp nm "at_exit"))
+               (block
+                 (if imp (return (coco_m_type_error e "option" h)))
+                 (set (-> o has_exit) 1)
+                 (set (-> o at_exit) v)))
+              ((== 0 (strcmp nm "inherit_from"))
+               (block
+                 (if imp (return (coco_m_type_error e "option" h)))
+                 (set (-> o has_inherit) 1)
+                 (set (-> o inherit) v)))
+              (#t (if imp (return (coco_m_type_error e "option" h))))))
+          (if (th_is_nil e l) (return 1))
+          (return (coco_m_type_error e "list" l))))
+
+  (static)
+  (func th_job_alias_clear ((th_job * j))
+        (if (!= (-> j alias) nil)
+            (block (free (-> j alias)) (set (-> j alias) nil))))
+
   (static)
   (func th_body ((void * arg)) (out void *)
         (let ((th_job * j . #'(cast (th_job *) arg)))
           ;; THE WHOLE PROOF IS ONE CALL, and the engine it runs on belongs
           ;; to the interpreter rather than to this module -- see
           ;; coco_m_run_isolated in lib/module.cicili for why. As swipl's
-          ;; new thread, it runs thread_initialization/1's goals first.
-          (set (-> j status) (coco_m_run_thread_isolated (-> j goal) (-> j err) 256))
+          ;; new thread, it runs thread_initialization/1's goals first, and
+          ;; at_exit/1's goal after its own.
+          (set (-> j status) (coco_m_run_thread_isolated_at (-> j goal) (-> j at_exit)
+                                                             (-> j err) 256))
           (free (-> j goal))
           (set (-> j goal) nil)
+          (if (!= (-> j at_exit) nil)
+              (block (free (-> j at_exit)) (set (-> j at_exit) nil)))
           (pthread_mutex_lock (aof th_table_lock))
           (set (-> j done) 1)
           ;; A DETACHED THREAD FREES ITS OWN SLOT, because nobody is coming
           ;; to join it. A joinable one leaves the slot for thread_join.
-          (if (-> j detached) (set (-> j live) 0))
+          (if (-> j detached)
+              (block (set (-> j live) 0) (th_job_alias_clear j)))
           (pthread_mutex_unlock (aof th_table_lock))
           ;; and it runs no engine from here on (3.66.0, counted at its start)
           (coco_m_threads_running -1)
           (return nil)))
 
-  (func th_create ((coco_engine * e) (size_t g)) (out int)
-        (let ((char * text . #'(coco_m_term_text e (coco_m_arg e g 0)))
-              (i64 id . -1)
+  ;;; WHICH THREAD a term names, as swipl's get_thread() with its warning:
+  ;;; a live slot's number, a live thread's alias, or `main' (the process's
+  ;;; first thread, which swipl's alias names); any other atom or integer
+  ;;; existence_error(thread, T), anything else type_error(thread, T)
+  (static)
+  (func th_known ((coco_engine * e) (size_t t)) (out int)
+        (let ((i64 id . 0) (const char * nm . #'(coco_m_atom e t)) (int found . 0))
+          (if (!= nm nil)
+              (block
+                (if (== 0 (strcmp nm "main")) (return 1))
+                (pthread_mutex_lock (aof th_table_lock))
+                (for ((size_t k . 0)) (< k 256) ((++ k))
+                  (let ((th_job * j . #'(aof (nth k th_jobs))))
+                    (if (and (-> j live) (!= (-> j alias) nil)
+                             (== 0 (strcmp (-> j alias) nm)))
+                        (set found 1))))
+                (pthread_mutex_unlock (aof th_table_lock))
+                (if found (return 1))
+                (return (coco_m_existence_error e "thread" t))))
+          (if (coco_m_int e t (aof id))
+              (block
+                (pthread_mutex_lock (aof th_table_lock))
+                (if (and (>= id 0) (< id 256))
+                    (if ($ (nth (cast size_t id) th_jobs) live) (set found 1)))
+                (pthread_mutex_unlock (aof th_table_lock))
+                (if found (return 1))
+                (return (coco_m_existence_error e "thread" t))))
+          (return (coco_m_type_error e "thread" t))))
+
+  ;;; thread_create/2 is thread_create/3 with no options, as swipl's clause
+  ;;; over it: both check in pl_thread_create()'s order -- the goal callable,
+  ;;; the options, at_exit's goal callable, the thread inherit_from names,
+  ;;; the Id unbound or the alias given (uninstantiation_error(Id), named
+  ;;; `thread_create/3' bare with its argument's place, swipl's
+  ;;; PL_error("thread_create", 3, ...)), and the alias not taken
+  ;;; (permission_error(create, thread, Alias)). Each other error names
+  ;;; system:thread_create/3 (`*error-contexts*').
+  (static)
+  (func th_create_common ((coco_engine * e) (size_t g) (int with_opts)) (out int)
+        (let ((size_t goal . #'(coco_m_arg e g 0)) (size_t idt . #'(coco_m_arg e g 1))
+              (th_opts o) (char * text . nil) (char * alias . nil)
+              (char * at_exit . nil) (const char * idn . nil)
+              (int rc . 0) (i64 id . -1) (int dup . 0) (size_t stack . 8388608)
               (pthread_attr_t attr))
+          (memset (aof o) 0 (sizeof th_opts))
+          (if (== (coco_m_functor e goal nil) nil)
+              (return (coco_m_type_error e "callable" goal)))
+          (if with_opts
+              (block
+                (set rc (th_options e (coco_m_arg e g 2) (aof o)))
+                (if (!= rc 1) (return rc))))
+          (if (and ($ o has_exit) (== (coco_m_functor e ($ o at_exit) nil) nil))
+              (return (coco_m_type_error e "callable" ($ o at_exit))))
+          (if ($ o has_inherit)
+              (block
+                (set rc (th_known e ($ o inherit)))
+                (if (!= rc 1) (return rc))))
+          (if (not (coco_m_is_var e idt))
+              (block
+                (set idn (coco_m_atom e idt))
+                (if (or (== idn nil) (== ($ o alias) nil)
+                        (!= 0 (strcmp idn ($ o alias))))
+                    (return (coco_m_uninstantiation_error e idt "thread_create" 3
+                                                          "2-nd argument")))))
+          (set text (coco_m_term_text e goal))
           (if (== text nil)
               (return (coco_m_error e "thread_create" "the goal would not write")))
+          (if ($ o has_exit)
+              (block
+                (set at_exit (coco_m_term_text e ($ o at_exit)))
+                (if (== at_exit nil)
+                    (block
+                      (free text)
+                      (return (coco_m_error e "thread_create" "the goal would not write"))))))
+          (if (!= ($ o alias) nil)
+              (block
+                (set alias (strdup ($ o alias)))
+                (if (== alias nil)
+                    (block
+                      (free text)
+                      (if (!= at_exit nil) (free at_exit))
+                      (return (coco_m_resource_error e "memory"))))))
           (pthread_mutex_lock (aof th_table_lock))
-          (for ((size_t i . 0)) (< i 256) ((++ i))
-               (if (not ($ (nth i th_jobs) live))
-                   (block (set id (cast i64 i)) break)))
+          ;; AN ALIAS IS ONE THREAD'S while its slot lives, `main' the first
+          ;; thread's, as swipl's aliasThread() refuses a name it holds
+          (if (!= alias nil)
+              (block
+                (if (== 0 (strcmp alias "main")) (set dup 1))
+                (for ((size_t k . 0)) (< k 256) ((++ k))
+                  (let ((th_job * j . #'(aof (nth k th_jobs))))
+                    (if (and (-> j live) (!= (-> j alias) nil)
+                             (== 0 (strcmp (-> j alias) alias)))
+                        (set dup 1))))))
+          (if dup
+              (block
+                (pthread_mutex_unlock (aof th_table_lock))
+                (free text)
+                (free alias)
+                (if (!= at_exit nil) (free at_exit))
+                (return (coco_m_error_msg e "permission_error" "create" "thread"
+                                          ($ o alias_t) "Alias name already taken"))))
+          (for ((size_t k . 0)) (< k 256) ((++ k))
+            (if (not ($ (nth k th_jobs) live))
+                (block (set id (cast i64 k)) break)))
           (if (>= id 0)
               (let ((th_job * j . #'(aof (nth (cast size_t id) th_jobs))))
                 (set (-> j goal) text)
                 (set (nth 0 (-> j err)) (cast char 0))
+                (set (-> j alias) alias)
+                (set (-> j at_exit) at_exit)
                 (set (-> j status) 0)
                 (set (-> j live) 1)
                 (set (-> j done) 0)
                 (set (-> j joined) 0)
-                (set (-> j detached) 0)))
+                (set (-> j detached) ($ o detached))))
           (pthread_mutex_unlock (aof th_table_lock))
           (if (< id 0)
-              (block (free text)
-                     (return (coco_m_error e "thread_create" "no thread slots left"))))
+              (block
+                (free text)
+                (if (!= alias nil) (free alias))
+                (if (!= at_exit nil) (free at_exit))
+                (return (coco_m_error e "thread_create" "no thread slots left"))))
           ;; STARTED LAST, after the slot is filled in: the thread reads its
           ;; own job the moment it runs, and a half-written one is a race
           ;; that would show up once in a thousand runs and never in a test.
           ;; AND WITH A STACK OF ITS OWN: macOS gives a pthread 512 KB, which
           ;; an engine, a store and a goal worth proving do not fit in; Linux
-          ;; gives 8 MB, and this asks for that everywhere.
+          ;; gives 8 MB, and this asks for that everywhere. c_stack(Bytes)
+          ;; asks for more, in whole pages, as swipl's; less than 8 MB is
+          ;; 8 MB, cocolog's floor for a thread (3.60.1, COMPAT.md).
+          (if (> ($ o c_stack) stack)
+              (set stack (* (/ (+ ($ o c_stack) 4095) 4096) 4096)))
+          (set ($ (nth (cast size_t id) th_jobs) stack_bytes) stack)
           (pthread_attr_init (aof attr))
-          (pthread_attr_setstacksize (aof attr) 8388608)
+          (pthread_attr_setstacksize (aof attr) stack)
+          (if ($ o detached)
+              (pthread_attr_setdetachstate (aof attr) PTHREAD_CREATE_DETACHED))
           ;; COUNTED BEFORE IT STARTS (3.66.0): a thread runs an engine beside
           ;; this one from its first instruction, and a first call here loads
           ;; no module while one does (`coco_m_threads_running')
@@ -884,21 +1148,51 @@
                 (block
                  (coco_m_threads_running -1)
                  (pthread_mutex_lock (aof th_table_lock))
-                 (set ($ (nth (cast size_t id) th_jobs) live) 0)
+                 (let ((th_job * j . #'(aof (nth (cast size_t id) th_jobs))))
+                   (set (-> j live) 0)
+                   (th_job_alias_clear j)
+                   (if (!= (-> j at_exit) nil)
+                       (block (free (-> j at_exit)) (set (-> j at_exit) nil)))
+                   (if (!= (-> j goal) nil)
+                       (block (free (-> j goal)) (set (-> j goal) nil))))
                  (pthread_mutex_unlock (aof th_table_lock))
-                 (free text)
                  (return (coco_m_error e "thread_create" "the thread would not start")))))
-          (return (coco_m_unify_int e (coco_m_arg e g 1) id))))
+          ;; the alias's name from this machine's table, never the job's
+          ;; copy: a detached thread that has ended has freed it already
+          (if (!= ($ o alias) nil)
+              (return (coco_m_unify_atom e idt ($ o alias))))
+          (return (coco_m_unify_int e idt id))))
+
+  (func th_create ((coco_engine * e) (size_t g)) (out int)
+        (return (th_create_common e g 0)))
+
+  (func th_create3 ((coco_engine * e) (size_t g)) (out int)
+        (return (th_create_common e g 1)))
 
   (static)
   (func th_job_at ((coco_engine * e) (size_t t) (int * rc)) (out th_job *)
-        (let ((i64 id . 0))
+        (let ((i64 id . 0) (const char * nm . nil))
           (set (cof rc) 0)
-          (if (not (coco_m_int e t (aof id)))
-              (block (set (cof rc) (coco_m_type_error e "integer" t)) (return nil)))
-          (if (or (< id 0) (>= id 256)) (return nil))
-          (if (not ($ (nth (cast size_t id) th_jobs) live)) (return nil))
-          (return (aof (nth (cast size_t id) th_jobs)))))
+          (if (coco_m_int e t (aof id))
+              (block
+                (if (or (< id 0) (>= id 256)) (return nil))
+                (if (not ($ (nth (cast size_t id) th_jobs) live)) (return nil))
+                (return (aof (nth (cast size_t id) th_jobs))))
+            (if (coco_m_is_atom e t)
+                (block
+                  (set nm (coco_m_atom e t))
+                  (pthread_mutex_lock (aof th_table_lock))
+                  (for ((size_t k . 0)) (< k 256) ((++ k))
+                    (let ((th_job * j . #'(aof (nth k th_jobs))))
+                      (if (and (-> j live) (!= (-> j alias) nil)
+                               (== 0 (strcmp (-> j alias) nm)))
+                          (block (pthread_mutex_unlock (aof th_table_lock))
+                                 (return j)))))
+                  (pthread_mutex_unlock (aof th_table_lock))
+                  (return nil))
+              (block
+                (set (cof rc) (coco_m_type_error e "integer" t))
+                (return nil))))))
 
   (func th_join ((coco_engine * e) (size_t g)) (out int)
         (let ((int rc . 0) (th_job * j . #'(th_job_at e (coco_m_arg e g 0) (aof rc)))
@@ -921,6 +1215,7 @@
           (pthread_mutex_lock (aof th_table_lock))
           (set (-> j joined) 1)
           (set (-> j live) 0)
+          (th_job_alias_clear j)
           (pthread_mutex_unlock (aof th_table_lock))
           ;; THE GOAL'S OUTCOME, AS A TERM, and not as this predicate's own
           ;; success: a thread whose goal FAILED is a thread that ran, and
@@ -943,7 +1238,8 @@
           (if (== j nil) (return rc))
           (pthread_mutex_lock (aof th_table_lock))
           (set (-> j detached) 1)
-          (if (-> j done) (set (-> j live) 0))
+          (if (-> j done)
+              (block (set (-> j live) 0) (th_job_alias_clear j)))
           (pthread_mutex_unlock (aof th_table_lock))
           (pthread_detach (-> j tid))
           (return 1)))

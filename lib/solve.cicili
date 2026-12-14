@@ -670,6 +670,8 @@
     ;; would name the module (`coco_m_module_ctx', lib/module.cicili)
     ("mutex_lock" 1) ("mutex_unlock" 1) ("mutex_trylock" 1) ("mutex_destroy" 1)
     ("thread_detach" 1) ("mutex_create" 1 :BARE)
+    ;; thread_create/3 (3.82.3), and thread_create/2, swipl's clause over it
+    ("thread_create" 3) ("thread_create" 2 :MAP "system" "thread_create" 3)
     ;; swipl's own, named bare whatever raises
     ("length" 2 :BARE)
     ;; swipl's, written over another predicate there
