@@ -682,6 +682,9 @@ thread_create_opts(D) :-
     section('thread_create/3: options'),
     atom_concat(D, '/tco.pl', F1),
     fixture(F1, [
+        'raised(error(M)) :-',
+        '    atom_concat(\'uncaught exception: \', B, M),',
+        '    term_to_atom(error(F, _), B), print(F), nl.',
         'err(G) :-',
         '    catch((G, write(no_error)), error(F, context(P, M)),',
         '          ( print(F-P), ( var(M) -> true ; print(-M) ) )), nl.',
@@ -706,6 +709,9 @@ thread_create_opts(D) :-
         '    thread_create((statistics(c_stack, L), channel_send(Ch4, L)), I5,',
         '                  [c_stack(16777216)]),',
         '    channel_recv(Ch4, L5), thread_join(I5, _), print(L5), nl,',
+        '    thread_create(_, I6), thread_join(I6, S6), raised(S6),',
+        '    thread_create(1, I7), thread_join(I7, S7), raised(S7),',
+        '    thread_create(user:_, I8, []), thread_join(I8, S8), raised(S8),',
         '    channel_new(Hold), channel_new(Ready),',
         '    thread_create((channel_send(Ready, up), channel_recv(Hold, _)), held, [alias(held)]),',
         '    channel_recv(Ready, _),',
@@ -741,6 +747,7 @@ thread_create_opts(D) :-
     cocolog_run(A1, Got1, Rc1),
     atomic_list_concat([
         true, done, true, exited, true, true, bare, 16777216,
+        instantiation_error, 'type_error(callable,1)', instantiation_error,
         'permission_error(create,thread,held)-(system:thread_create/3)-\'Alias name already taken\'',
         'permission_error(create,thread,main)-(system:thread_create/3)-\'Alias name already taken\'',
         no_error,
@@ -765,7 +772,7 @@ thread_create_opts(D) :-
         'uninstantiation_error(foo)-thread_create/3-\'2-nd argument\'',
         'type_error(callable,1)-(system:thread_create/3)',
         'uninstantiation_error(foo)-thread_create/3-\'2-nd argument\'',
-        'type_error(callable,1)-(system:thread_create/3)',
+        no_error,
         'type_error(option,bad(1,2))-(system:thread_create/3)',
         'type_error(bool,maybe)-(system:thread_create/3)'], '\n', Want1),
     check('options, errors and their order, as swipl 9.0.4 answers', Got1-Rc1, Want1-0).

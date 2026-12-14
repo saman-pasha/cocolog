@@ -17,6 +17,9 @@ that entry has the detail.
   paused work", below, has what it found and the plan.
 - **Dicts** (3.2.0). `_{a:1}` is a syntax error (`operator_expected`).
   swipl reads it as a dict, and has the `.` operator that dicts use.
+- **What thread_join/2 gives for a thread that raised** (3.82.4).
+  `error('uncaught exception: ...')`, the ball as text. swipl gives
+  `exception(Ball)`, the ball as a term.
 - **Including a library cocolog compiles in** (3.5.0, 3.13.1; COMPAT.md has
   the row). `:- include(library(lists))` raises
   `existence_error(source_sink, library(lists))`. swipl reads the

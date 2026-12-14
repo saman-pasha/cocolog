@@ -26788,3 +26788,34 @@ output: each option, each error and the order of two errors in one list);
 `cocolog -s test/run.pl -- thread` GREEN in 5 s and `-- library` GREEN in
 3 s, default embedded release build; `tool.sh card --check` clean; cocolint
 clean over test/thread.pl. The full suite not run (ask first).
+
+## thread_create/2 starts a thread for any goal, as swipl's (3.82.4)
+
+3.82.3 checked thread_create/2's goal as thread_create/3 checks it, and
+raised `instantiation_error` or `type_error(callable, G)` in the caller.
+swipl's thread_create/2 is a clause over /3 under `meta_predicate
+thread_create(0, -)`, so the goal /3 is handed is always `user:G`, a
+compound: the thread starts, and the error is the thread's, its status
+`exception(error(instantiation_error, _))`. 3.82.1 did the same as swipl,
+so 3.82.3 was a regression. The reasoning repository's measured
+specification of NOTDONE.md's `thread_create/3` item found it: the probe
+of `thread_create/2` the item's own text names was the same on 3.82.1
+and differed on 3.82.3 (its STATUS.md, 2.29.0). `th_create_common` checks
+the goal for /3 alone now; /3 still checks it as given, so `user:_`
+passes and a bare `_` raises, as swipl's. test/thread.pl's
+`thread_create_opts` had pinned the caller's `type_error(callable, 1)` for
+`thread_create(1, _)`; every other `err(...)` line of it was checked
+against swipl 9.0.4 again and holds.
+
+What a thread that raised gives thread_join/2 is not swipl's yet:
+`error('uncaught exception: ...')`, the ball as text, where swipl's is
+`exception(Ball)` (NOTDONE.md). The test reads the ball out of the text.
+
+PROVED: test/thread.pl's `thread_create_opts`, 38 lines, three new: an
+unbound goal, `1` and `user:_` each start a thread whose ball is swipl's.
+`cocolog -s test/run.pl -- thread` GREEN in 5 s and `-- library` GREEN,
+default embedded release build; red with the old check put back;
+`tool.sh card --check` clean; cocolint clean over test/thread.pl. The
+reasoning's measure of the two thread items: no goal differs from swipl
+at 3.82.4 (24 of `thread_create/3`, 4 of `thread_initialization/1`). The
+full suite not run (ask first).

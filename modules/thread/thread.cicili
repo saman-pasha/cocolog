@@ -1028,8 +1028,13 @@
           (return (coco_m_type_error e "thread" t))))
 
   ;;; thread_create/2 is thread_create/3 with no options, as swipl's clause
-  ;;; over it: both check in pl_thread_create()'s order -- the goal callable,
-  ;;; the options, at_exit's goal callable, the thread inherit_from names,
+  ;;; over it, but for the goal: swipl's /2 is `meta_predicate
+  ;;; thread_create(0, -)', so the goal /3 is handed is always `user:G', a
+  ;;; compound, and an unbound or non-callable G is the thread's error
+  ;;; (its status exception(error(instantiation_error, _))), never the
+  ;;; caller's (3.82.4; db360be raised it in the caller). /3 checks in
+  ;;; pl_thread_create()'s order -- the goal callable as given (`user:_'
+  ;;; passes), the options, at_exit's goal callable, the thread inherit_from names,
   ;;; the Id unbound or the alias given (uninstantiation_error(Id), named
   ;;; `thread_create/3' bare with its argument's place, swipl's
   ;;; PL_error("thread_create", 3, ...)), and the alias not taken
@@ -1043,7 +1048,7 @@
               (int rc . 0) (i64 id . -1) (int dup . 0) (size_t stack . 8388608)
               (pthread_attr_t attr))
           (memset (aof o) 0 (sizeof th_opts))
-          (if (== (coco_m_functor e goal nil) nil)
+          (if (and with_opts (== (coco_m_functor e goal nil) nil))
               (return (coco_m_type_error e "callable" goal)))
           (if with_opts
               (block
