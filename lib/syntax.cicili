@@ -172,20 +172,23 @@
 
 ;;; The five types, as the numbers the C side uses. `coco_op_type' in the emitted
 ;;; code is one of these; the parser turns it into the two argument priorities.
-(DEFPARAMETER *op-types* '((xfx . 0) (xfy . 1) (yfx . 2) (fy . 3) (fx . 4)))
+(DEFPARAMETER *op-types* '((xfx . 0) (xfy . 1) (yfx . 2) (fy . 3) (fx . 4) (xf . 5) (yf . 6)))
 
 (DEFUN op-type-code (sym) (CDR (ASSOC sym *op-types* :TEST #'STRING=)))
 
 (DEFUN ops-of-class (class)
-  "Every (name prec typecode) whose type is in CLASS -- :infix or :prefix."
+  "Every (name prec typecode) whose type is in CLASS -- :infix, :prefix or :postfix."
   (LET ((out NIL))
     (DOLIST (row *operators* (NREVERSE out))
       (LET* ((prec (FIRST row))
              (type (SECOND row))
              (code (op-type-code type))
-             (infixp (MEMBER type '(xfx xfy yfx) :TEST #'STRING=)))
+             (infixp (MEMBER type '(xfx xfy yfx) :TEST #'STRING=))
+             (prefixp (MEMBER type '(fy fx) :TEST #'STRING=))
+             (postfixp (MEMBER type '(xf yf) :TEST #'STRING=)))
         (WHEN (OR (AND (EQ class :infix) infixp)
-                  (AND (EQ class :prefix) (NOT infixp)))
+                  (AND (EQ class :prefix) prefixp)
+                  (AND (EQ class :postfix) postfixp))
           (DOLIST (name (CDDR row))
             (PUSH (LIST (c-escape name) prec code) out)))))))
 
@@ -724,14 +727,14 @@
   `(let ((size_t left . 0) (int leftprec . 0)
          (int kind . 0) (u64 ofid . 0) (int oprec . 1201)
          (size_t pa . 0) (size_t pb . 0) (size_t pc . 0) (size_t pd . 0)
-         (size_t base . #'(-> r rfn)))
+         (size_t base . #'(-> r rfn)) (int again . 0))
      (if (and (< (cast size_t (aof left)) (-> r sfloor))
               (not (coco_read_deep r (cast size_t (aof left)))))
          (return 0))
      (while 1
        ;; AN OPERAND for the frame in hand; a prefix operator's operand is
        ;; the next frame's
-       (let ((int rc . #'(,PRIMARY r maxprec (aof left))))
+       (let ((int rc . #'(? (== again 0) (,PRIMARY r maxprec (aof left)) 1)))
          (if (== rc 0) (return (coco_parse_unwind r base kind ofid oprec maxprec 0)))
          (if (!= rc 1)
              ;; 2 A PREFIX OPERATOR, pushed. 3 A PREFIX OPERATOR'S ATOM
@@ -764,9 +767,50 @@
                        (if ,P (coco_pos_leaf r opf opt))
                        (if (not (coco_next_token r))
                            (return (coco_parse_unwind r base kind ofid oprec maxprec 0)))))))))
-       (set leftprec 0)
+       (if (== again 0) (set leftprec 0))
+       (set again 0)
        ;; THE TOKEN AFTER IT: an infix operator, pushed, its operand read
        ;; next, or the term ends
+       (let ((const char * name . "") (int prec . 0) (int type . 0) (int have . 0))
+         (coco-term-op-token name have)
+         (if (and have
+                  (not (coco_op_infix name (aof prec) (aof type)))
+                  (coco_op_postfix name (aof prec) (aof type)))
+             (while 1
+               (let ((size_t opf . #'(-> r tstart)) (size_t opt . #'(-> r pos))
+                     (int lmax . #'(? (== type COCO_XF) (- prec 1) prec))
+                     (u64 nfid . #'(coco_parse_fid r name 0 1)))
+                 (while (and (<= oprec lmax) (<= leftprec maxprec))
+                   (coco-rframe-pop ,P))
+                 (if (and (<= prec maxprec) (> leftprec lmax) (== oprec 1201))
+                     (block
+                       (coco_fail r "operator priority clash")
+                       (set (-> r esyn) "operator_clash")
+                       (set (-> r clash_at) opf)
+                       (set (-> r eopen) 0)
+                       (return (coco_parse_unwind r base kind ofid oprec maxprec 0))))
+                 (if (and (<= prec maxprec) (<= leftprec lmax))
+                     (let ((int pushed . 0))
+                       (coco-rframe-push ,P opf opt)
+                       (if (not pushed)
+                           (return (coco_parse_unwind r base kind ofid oprec maxprec 1)))
+                       (set kind 2) (set maxprec lmax) (set oprec prec)
+                       (set ofid nfid) (set pa opf) (set pb opt)
+                       (coco-rframe-pop ,P))
+                     (let ((int pushed . 0))
+                       (coco-rframe-push ,P opf opt)
+                       (if (not pushed)
+                           (return (coco_parse_unwind r base kind ofid oprec maxprec 1)))
+                       (set kind 2) (set maxprec lmax) (set oprec prec)
+                       (set ofid nfid) (set pa opf) (set pb opt))))
+               (if (not (coco_next_token r))
+                   (return (coco_parse_unwind r base kind ofid oprec maxprec 0)))
+               (coco-term-op-token name have)
+               (if (and have
+                        (not (coco_op_infix name (aof prec) (aof type)))
+                        (coco_op_postfix name (aof prec) (aof type)))
+                   (continue))
+               (break))))
        (let ((const char * name . "") (int prec . 0) (int type . 0) (int have . 0))
          (coco-term-op-token name have)
          (if (and have (coco_op_infix name (aof prec) (aof type)))
@@ -778,6 +822,13 @@
                ;; side admits, and whose own operand fits it ...
                (while (and (<= oprec lmax) (<= leftprec maxprec))
                  (coco-rframe-pop ,P))
+               (if (> leftprec lmax)
+                   (block
+                     (coco_fail r "operator priority clash")
+                     (set (-> r esyn) "operator_clash")
+                     (set (-> r clash_at) opf)
+                     (set (-> r eopen) 0)
+                     (return (coco_parse_unwind r base kind ofid oprec maxprec 0))))
                ;; ...and the operator is pushed, its right operand the next
                ;; frame's. For positions: where the operator stands, and the
                ;; left operand's position and start, which the term built on
@@ -785,15 +836,49 @@
                ;; functor, from the token's text before the next token takes
                ;; it
                (let ((size_t lp . #'(-> r lpos)) (size_t lf . #'(-> r lfrom))
-                     (u64 nfid . #'(coco_parse_fid r name 0 2)))
+                     (u64 nfid . #'(coco_parse_fid r name 0 2))
+                     (int pprec . 0) (int ptype . 0)
+                     (int ispost . #'(coco_op_postfix name (aof pprec) (aof ptype)))
+                     (u64 pfid . #'(? ispost (coco_parse_fid r name 0 1) 0))
+                     (int mod . 0))
                  (if (not (coco_next_token r))
                      (return (coco_parse_unwind r base kind ofid oprec maxprec 0)))
-                 (coco-rframe-push ,P opf opt)
-                 (if (not pushed) (return (coco_parse_unwind r base kind ofid oprec maxprec 1)))
-                 (set kind 1) (set maxprec rmax)
-                 (set ofid nfid) (set oprec prec)
-                 (set pa lp) (set pb lf) (set pc opf) (set pd opt)
-                 continue))))
+                 (if ispost
+                     (if (coco_term_ends r) (set mod 1)))
+                 (if (and ispost (== mod 0))
+                     (let ((const char * nname . "") (int nprec . 0)
+                           (int ntype . 0) (int nhave . 0)
+                           (int xprec . 0) (int xtype . 0))
+                       (coco-term-op-token nname nhave)
+                       (if (and nhave
+                                (not (coco_op_prefix nname (aof xprec) (aof xtype)))
+                                (not (and (== (nth 0 nname) (cast char 124))
+                                          (== (nth 1 nname) (cast char 0)))))
+                           (block
+                             (if (coco_op_infix nname (aof nprec) (aof ntype))
+                                 (set mod (? (> (? (== ntype COCO_YFX) nprec (- nprec 1)) rmax) 1 0)))
+                             (if (and (== mod 0)
+                                      (coco_op_postfix nname (aof nprec) (aof ntype)))
+                                 (set mod (? (> (? (== ntype COCO_XF) (- nprec 1) nprec) rmax) 1 0)))))))
+                 (if mod
+                     (block
+                       (coco-rframe-push ,P opf opt)
+                       (if (not pushed) (return (coco_parse_unwind r base kind ofid oprec maxprec 1)))
+                       (set kind 2)
+                       (set maxprec (? (== ptype COCO_XF) (- pprec 1) pprec))
+                       (set oprec pprec)
+                       (set ofid pfid)
+                       (set pa opf) (set pb opt)
+                       (coco-rframe-pop ,P)
+                       (set again 1)
+                       continue)
+                     (block
+                       (coco-rframe-push ,P opf opt)
+                       (if (not pushed) (return (coco_parse_unwind r base kind ofid oprec maxprec 1)))
+                       (set kind 1) (set maxprec rmax)
+                       (set ofid nfid) (set oprec prec)
+                       (set pa lp) (set pb lf) (set pc opf) (set pd opt)
+                       continue))))))
        ;; THE TERM ENDS HERE: each frame is read, down to this call's -- an
        ;; operand past its operator's priority is that operator's clash,
        ;; where the token in hand ends the term (`coco_term_misfit')
@@ -828,7 +913,8 @@
 
   ;;; Operator types, matching *op-types* above.
   (enum coco_optype
-    (COCO_XFX . 0) (COCO_XFY . 1) (COCO_YFX . 2) (COCO_FY . 3) (COCO_FX . 4))
+    (COCO_XFX . 0) (COCO_XFY . 1) (COCO_YFX . 2) (COCO_FY . 3) (COCO_FX . 4)
+    (COCO_XF . 5) (COCO_YF . 6))
 
   (decl) (func coco_op_infix  ((const char * s) (int * prec) (int * type)) (out int))
   (decl) (func coco_op_prefix ((const char * s) (int * prec) (int * type)) (out int))
@@ -1369,6 +1455,9 @@
         (set (cof kind) 1)
         (if (== 0 (strcmp name "fy"))  (block (set (cof type) COCO_FY) (return 1)))
         (if (== 0 (strcmp name "fx"))  (block (set (cof type) COCO_FX) (return 1)))
+        (set (cof kind) 2)
+        (if (== 0 (strcmp name "xf"))  (block (set (cof type) 5) (return 1)))
+        (if (== 0 (strcmp name "yf"))  (block (set (cof type) 6) (return 1)))
         (return 0))
 
   ;;; Whether op/3 takes H as one of its names: an atom, never `,', and `|'
@@ -1468,6 +1557,22 @@
         (let ((int d . #'(coco_op_dyn_lookup s 0 prec type)))
           (if (>= d 0) (return d)))
         (return (coco_op_infix_static s prec type)))
+
+  (func coco_op_postfix ((const char * s) (int * prec) (int * type)) (out int)
+        (let ((int d . #'(coco_op_dyn_lookup s 2 prec type)))
+          (if (>= d 0) (return d)))
+        (return 0))
+
+  ;;; An atom that is a postfix operator, as an operand of another operator:
+  ;;; swipl brackets it too (`(ff)ff', `(ff)+a', `- (ff)'), as it does an
+  ;;; atom that is a prefix or infix operator.
+  (static) (func coco_wr_postfix_atom_p ((coco_machine * m) (size_t t)) (out int)
+        (if (not (coco_is_callable m t)) (return 0))
+        (if (!= (coco_arity m t) 0) (return 0))
+        (let ((int dp . 0) (int dt . 0)
+              (const char * nm . #'(coco_atom_name m (coco_name_of m t))))
+          (if (coco_op_postfix nm (aof dp) (aof dt)) (return 1)))
+        (return 0))
 
   (func coco_op_prefix ((const char * s) (int * prec) (int * type)) (out int)
         (let ((int d . #'(coco_op_dyn_lookup s 1 prec type)))
@@ -3052,6 +3157,9 @@
                  (if (and (coco_op_infix ($ (-> r text) s) (aof p) (aof t))
                           (not (coco_op_prefix ($ (-> r text) s) (aof p) (aof t))))
                      (return 0))
+                 (if (and (coco_op_postfix ($ (-> r text) s) (aof p) (aof t))
+                          (not (coco_op_prefix ($ (-> r text) s) (aof p) (aof t))))
+                     (return 0))
                  (return 1)))
               ((== (-> r tok) COCO_TK_PUNCT)
                (return (? (coco-ch-in (cast int (nth 0 ($ (-> r text) s))) "([{") 1 0)))
@@ -3122,8 +3230,12 @@
                      (set (-> r eopen) 1) (set (-> r eops) 0) (set (-> r eopc) 0)
                      (return 3)))
           (coco-term-op-token name have)
-          (if (not (and have (coco_op_infix name (aof prec) (aof type)))) (return 0))
-          (if (< (-> r pxmax) (? (== type COCO_YFX) prec (- prec 1))) (return 0))
+          (if (not have) (return 0))
+          (if (coco_op_infix name (aof prec) (aof type))
+              (if (< (-> r pxmax) (? (== type COCO_YFX) prec (- prec 1))) (return 0))
+              (block
+                (if (not (coco_op_postfix name (aof prec) (aof type))) (return 0))
+                (if (< (-> r pxmax) (? (== type COCO_XF) (- prec 1) prec)) (return 0))))
           (if (!= (-> r tok) COCO_TK_NAME) (return 2))
           (set (cof oname) name)
           (return 1)))
@@ -4369,7 +4481,38 @@
   ;;; stops at up to the buffer the operand is put on (`coco_write_cut_up').
   ;;; Each such site is `(if ,P ...)', which the compiler drops from the
   ;;; plain copy, so a write that asks nothing runs as it ran.
-  (DEFMACRO coco-write-fun-body (P)
+  (static) (func coco_wr_atom_postfix_only ((coco_machine * m) (size_t t)) (out int)
+        (if (== (coco_arity m t) 0)
+            (let ((u64 id . #'(coco_name_of m t)))
+              (if (!= id 0)
+                  (let ((const char * name . #'(coco_atom_name m id))
+                        (int prec)
+                        (int type))
+                    (if (coco_op_postfix name (aof prec) (aof type))
+                        (if (not (coco_op_prefix name (aof prec) (aof type)))
+                            (if (not (coco_op_infix name (aof prec) (aof type)))
+                                (return 1))))))))
+        (return 0))
+
+  (static) (func coco_wr_oparg ((coco_machine * m) (coco_strbuf * b) (size_t t)
+                               (int mode) (int maxprec) (size_t depth))
+        (if (coco_wr_atom_postfix_only m t)
+            (block (coco_sb_putc b (cast char (coco-ch "(")))
+                   (coco_write_rec m b t mode maxprec depth)
+                   (coco_sb_putc b (cast char (coco-ch ")"))))
+          (coco_write_rec m b t mode maxprec depth)))
+
+  (static) (func coco_write_postfix_atom ((coco_machine * m) (size_t t)) (out int)
+  (let ((u64 id . 0) (int prec . 0) (int type . 0) (const char * s . nil))
+    (if (!= (coco_arity m t) 0) (return 0))
+    (set id (coco_name_of m t))
+    (if (== id 0) (return 0))
+    (set s (coco_atom_name m id))
+    (if (== 0 (coco_op_postfix s (aof prec) (aof type))) (return 0))
+    (if (coco_op_prefix s (aof prec) (aof type)) (return 0))
+    (return (== 0 (coco_op_infix s (aof prec) (aof type))))))
+
+(DEFMACRO coco-write-fun-body (P)
         `(let ((const char * name . #'(coco_atom_name m (coco_name_of m t)))
               (u32 n . #'(coco_arity m t))
               ;; what an atom of it reads: quoted 1, escapes 16 and their
@@ -4419,7 +4562,12 @@
                            (int rmax . #'(? (== type COCO_XFY) prec (- prec 1)))
                            (int paren . #'(? (> prec maxprec) 1 0)))
                        (if paren (coco_sb_putc b (cast char (coco-ch "("))))
-                       (coco_write_rec m b (coco_arg m t 0) (bitor kids 4) lmax (+ depth 1))
+                       (if (or (coco_write_postfix_atom m (coco_deref m (coco_arg m t 0)))
+                               (coco_wr_postfix_atom_p m (coco_deref m (coco_arg m t 0))))
+                           (block (coco_sb_putc b (cast char (coco-ch "(")))
+                                  (coco_wr_oparg m b (coco_arg m t 0) (bitor kids 4) lmax (+ depth 1))
+                                  (coco_sb_putc b (cast char (coco-ch ")"))))
+                         (coco_wr_oparg m b (coco_arg m t 0) (bitor kids 4) lmax (+ depth 1)))
                        ;; NO SPACES UNLESS THE TOKENS WOULD MERGE. `a-b',
                        ;; but `a mod b' and `1- -2'. The operator and the
                        ;; right operand are rendered into buffers of their
@@ -4481,8 +4629,14 @@
                          (if (== 0 (bitand mode 1))
                              (block (set wr0 (-> m wraw)) (set (-> m wraw) nil)))
                          (if ,P (set (-> m wpfirst) nil))
-                         (coco_write_rec m (aof rb) (coco_arg m t 1)
-                                       (bitor kids 4) rmax (+ depth 1))
+                         (if (or (coco_write_postfix_atom m (coco_deref m (coco_arg m t 1)))
+                                 (coco_wr_postfix_atom_p m (coco_deref m (coco_arg m t 1))))
+                             (block (coco_sb_putc (aof rb) (cast char (coco-ch "(")))
+                                    (coco_wr_oparg m (aof rb) (coco_arg m t 1)
+                                                  (bitor kids 4) rmax (+ depth 1))
+                                    (coco_sb_putc (aof rb) (cast char (coco-ch ")"))))
+                           (coco_wr_oparg m (aof rb) (coco_arg m t 1)
+                                         (bitor kids 4) rmax (+ depth 1)))
                          (if (== 0 (bitand mode 1))
                              (block (set raw (== (-> m wraw) (cast (void *) (aof rb))))
                                     (set (-> m wraw) wr0)))
@@ -4548,8 +4702,14 @@
                          (if (== 0 (bitand mode 1))
                              (block (set wr0 (-> m wraw)) (set (-> m wraw) nil)))
                          (if ,P (set (-> m wpfirst) nil))
-                         (coco_write_rec m (aof ab) (coco_arg m t 0)
-                                       (bitor kids 4) amax (+ depth 1))
+                         (if (or (coco_write_postfix_atom m (coco_deref m (coco_arg m t 0)))
+                                 (coco_wr_postfix_atom_p m (coco_deref m (coco_arg m t 0))))
+                             (block (coco_sb_putc (aof ab) (cast char (coco-ch "(")))
+                                    (coco_wr_oparg m (aof ab) (coco_arg m t 0)
+                                                  (bitor kids 4) amax (+ depth 1))
+                                    (coco_sb_putc (aof ab) (cast char (coco-ch ")"))))
+                           (coco_wr_oparg m (aof ab) (coco_arg m t 0)
+                                         (bitor kids 4) amax (+ depth 1)))
                          (if (== 0 (bitand mode 1))
                              (block (set raw (== (-> m wraw) (cast (void *) (aof ab))))
                                     (set (-> m wraw) wr0)))
@@ -4577,6 +4737,26 @@
                            (if (!= ($ ab s) nil) (coco_sb_put b ($ ab s)))
                            (if ,P (coco_write_cut_up m b (aof ab) off)))
                          (coco_sb_free (aof ab)))
+                       (if paren (coco_sb_putc b (cast char (coco-ch ")"))))
+                       (return 1)))
+                 ;; POSTFIX
+                 (if (and (== n 1) (coco_op_postfix name (aof prec) (aof type)))
+                     (let ((int amax . #'(? (== type COCO_YF) prec (- prec 1)))
+                           (int paren . #'(? (> prec maxprec) 1 0)))
+                       (if paren (coco_sb_putc b (cast char (coco-ch "("))))
+                       (if (or (coco_write_postfix_atom m (coco_deref m (coco_arg m t 0)))
+                               (coco_wr_postfix_atom_p m (coco_deref m (coco_arg m t 0))))
+                           (block (coco_sb_putc b (cast char (coco-ch "(")))
+                                  (coco_wr_oparg m b (coco_arg m t 0) (bitor kids 4) amax (+ depth 1))
+                                  (coco_sb_putc b (cast char (coco-ch ")"))))
+                         (coco_wr_oparg m b (coco_arg m t 0) (bitor kids 4) amax (+ depth 1)))
+                       (let ((coco_strbuf ob))
+                         (coco_sb_init (aof ob))
+                         (coco_write_atom (aof ob) name quoted)
+                         (if (coco_needs_gap (coco_sb_before m b) (coco_sb_first (aof ob)))
+                             (coco_sb_putc b (cast char 32)))
+                         (if (!= ($ ob s) nil) (coco_sb_put b ($ ob s)))
+                         (coco_sb_free (aof ob)))
                        (if paren (coco_sb_putc b (cast char (coco-ch ")"))))
                        (return 1))))))
 

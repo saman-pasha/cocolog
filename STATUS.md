@@ -26819,3 +26819,11 @@ default embedded release build; red with the old check put back;
 reasoning's measure of the two thread items: no goal differs from swipl
 at 3.82.4 (24 of `thread_create/3`, 4 of `thread_initialization/1`). The
 full suite not run (ask first).
+
+## Postfix operators, as swipl's (3.83.0)
+
+NOTDONE.md's item "Postfix operators", done by the reasoning's loop (its coding/repo/loop.pl). The model wrote the edits of the code: attempts 30, calls 30, prompt tokens 202038, completion tokens 941365. The specification is the reasoning's (its coding/repo/notdone.pl): 51 goal(s) that swipl 9.0.4 answered otherwise before, and 38 that it answered the same. Now every goal is answered as swipl answers it, none of the second set moved, and test/files/postfix.pl holds them all, run by both systems. The change's kind: engine.
+
+The cost of a start and of a consult, in instructions (callgrind): 36648025 and 42435908 before, 37396125 and 43264071 after. The binary measured carries the version before this entry's.
+
+PROVED: `cocolog -s test/files.pl -- op_reduce`, `cocolog -s test/files.pl -- prefix_write`, `cocolog -s test/files.pl -- write_spacing`, `cocolog -s test/files.pl -- syntax_text`, `cocolog -s test/files.pl -- postfix` green.

@@ -3337,7 +3337,8 @@
                (coco_b_ops_push e (aof v) (aof n) (aof cap) 1 1 nf pf tf)
                (coco_b_ops_push e (aof v) (aof n) (aof cap) 1 0 nf pf tf)
                (coco_b_ops_push e (aof v) (aof n) (aof cap) 0 1 nf pf tf)
-               (coco_b_ops_push e (aof v) (aof n) (aof cap) 0 0 nf pf tf))
+               (coco_b_ops_push e (aof v) (aof n) (aof cap) 0 0 nf pf tf)
+               (coco_b_ops_push e (aof v) (aof n) (aof cap) 1 2 nf pf tf))
               (block
                (coco_b_ops_push e (aof v) (aof n) (aof cap) 1 -1 nf pf tf)
                (coco_b_ops_push e (aof v) (aof n) (aof cap) 0 -1 nf pf tf)))
@@ -3346,7 +3347,7 @@
           (return (coco_m_unify e (coco_m_arg e g 3) out))))
 
   ;;; DECLARED when `dyn', built-in otherwise, of the kind KF (1 prefix, 0
-  ;;; infix, -1 either), named NF, of the priority PF and the type TF where
+  ;;; infix, 2 postfix, -1 any), named NF, of the priority PF and the type TF where
   ;;; those are given (nil, or -1, for none). Pulled out because the loops are
   ;;; the same but for which table they read and whether they skip.
   (static)
