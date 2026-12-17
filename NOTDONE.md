@@ -19,8 +19,6 @@ that entry has the detail.
   that module's. library(flow/chart) and cocolint read nothing for it
   either.
 - **The suggestions after an unknown procedure** (3.3.0):
-  - The REPL never corrects a goal. swipl's toplevel asks
-    `Correct to: "foo(x)"?` when exactly one name is near.
   - A library predicate is suggested only where swipl's system module has
     it. swipl also suggests one after its autoload has loaded it.
   - Predicates of a loadable module (a `.so`) are never suggested, nor
@@ -287,6 +285,8 @@ named, and most have a row in COMPAT.md.
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
 
+- The REPL corrects a goal whose name is near a defined predicate of its
+  arity, asking `Correct to: "foo(x)"?` as swipl's toplevel does (3.85.0).
 - What thread_join/2 gives for a thread that raised (3.84.1): swipl's
   `exception(Ball)`, the ball as a term.
 - `print_message/2` and `sumlist/2` (2.16.0).

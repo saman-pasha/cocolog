@@ -26862,3 +26862,28 @@ GREEN in 7 s, `-- library` GREEN in 4 s; `./cocolog run
 tutorials/library/18-thread.pl main` done; cocolint clean over the three
 edited `.pl` files; `tool.sh card --check` clean; default embedded release
 build. The full suite not run (ask first).
+
+## The REPL corrects a goal, as swipl's toplevel does (3.85.0)
+
+NOTDONE.md's item "The REPL never corrects a goal": swipl's toplevel asks
+`Correct to: "foo(x)"?` before running a goal no predicate defines, when a
+defined predicate of the same arity has a near name, and runs the corrected
+goal if the answer is yes. cocolog's REPL now does the same.
+
+`coco_repl_defined`, `coco_repl_dwim` and `coco_repl_meta_spec` in
+lib/builtins-db.cicili reuse the dwim match and candidate order of 3.3.0:
+`coco_repl_dwim` takes the first candidate of the goal's arity in the order
+the unknown-procedure message lists them. `repl_correct_term` in
+cocolog.cicili asks about an undefined literal (`repl_dwim_literal`, reading
+`y`, `Y` or an empty line as yes, as swipl's `$confirm` does) and walks a
+defined goal's arguments a `meta_predicate` spec marks `0` (never `call/1`'s),
+rebuilding the goal with them. `repl_write_named` writes the correction in
+the query's own variable names. The check is `test/repl.pl`'s new section:
+an unknown literal with one near name, a variable in the correction, a
+rejected answer leaving the goal as typed, a meta argument, a conjunction,
+and no prompt for a goal that is defined.
+
+PROVED: `./cocolog -s test/run.pl -- repl` GREEN in 2 s, default embedded
+release build; `sh tools/cocolint/lint.sh test/repl.pl` 0 HARD, 0 WARN;
+`sh tools/cocolint/tool.sh card --check` 23 rows, 33 cites all anchored;
+the full suite not run (ask first).

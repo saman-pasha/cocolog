@@ -1901,6 +1901,110 @@
         (return (coco_make2 m "/" (coco_new_atom m (-> h name))
                             (coco_new_int m (cast i64 (-> h arity))))))
 
+  ;;; ---- THE TOPLEVEL'S CORRECTION (3.85.0) --------------------------------
+  ;;;
+  ;;; SWI'S TOPLEVEL CORRECTS A GOAL BEFORE RUNNING IT: `$dwim_correct_goal'/3
+  ;;; (boot/dwim.pl) asks `Correct to: "foo(x)"?' when the goal names no
+  ;;; predicate and a predicate of its arity has a name near its own, and
+  ;;; runs the corrected goal if the answer is yes. Its `include_arity'/3
+  ;;; takes the FIRST candidate of the goal's arity in `dwim_predicate_list''s
+  ;;; order -- the order the message below names them in -- so the candidate
+  ;;; is the first same-arity one `coco_dwim_collect' found.
+
+  ;;; the goal T is one a predicate defines (a construct, a C row of a
+  ;;; compiled-in module, or a store predicate with a clause or declaration)
+  (func coco_repl_defined ((coco_engine * e) (size_t t)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e))
+              (coco_store * st . #'(-> e st))
+              (size_t h . #'(coco_deref m t))
+              (coco_dwim_acc a . '{ nil nil nil nil 0 0 0 }))
+          (if (not (coco_is_callable m h)) (return 0))
+          (set ($ a m) m)
+          (set ($ a st) st)
+          (set ($ a q) (coco_atom_name m (coco_name_of m h)))
+          (set ($ a zar) (coco_arity m h))
+          (return (coco_dwim_has (aof a) ($ a q) ($ a zar)))))
+
+  ;;; T's corrected literal and 1 where T names no predicate and a defined
+  ;;; predicate of the same arity has a near name, else 0 (the first such
+  ;;; candidate in `coco_dwim_collect''s order, its functor's name replacing
+  ;;; T's and the arguments T had). T is left alone where `coco_is_callable'
+  ;;; says it is no atom or compound.
+  (func coco_repl_dwim ((coco_engine * e) (size_t t) (size_t * outnew)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e))
+              (coco_store * st . #'(-> e st))
+              (size_t h . #'(coco_deref m t))
+              (u64 nid . 0) (u32 ar . 0)
+              (coco_dwim_acc a . '{ nil nil nil nil 0 0 0 })
+              (coco_dwim_hit * pick . nil) (size_t h2 . 0))
+          (if (not (coco_is_callable m h)) (return 0))
+          (set nid (coco_name_of m h))
+          (set ar (coco_arity m h))
+          (set ($ a m) m)
+          (set ($ a st) st)
+          (set ($ a q) (coco_atom_name m nid))
+          (set ($ a zar) ar)
+          (if (coco_dwim_has (aof a) ($ a q) ar) (return 0))
+          (coco_dwim_collect (aof a))
+          (for ((size_t i . 0)) (< i ($ a n)) ((++ i))
+            (let ((coco_dwim_hit * hh . #'(aof (nth i ($ a v)))))
+              (if (== (-> hh arity) ar)
+                  (block (set pick hh) (break)))))
+          (if (== pick nil)
+              (block (free ($ a v)) (return 0)))
+          (if (== ar 0)
+              (set h2 (coco_new_atom m (-> pick name)))
+            (block
+              (set h2 (coco_open_struct m (-> pick name) ar))
+              (for ((u32 i . 0)) (< i ar) ((++ i))
+                (coco_push m (coco-cell REF (coco_deref m (coco_arg m h i)))))))
+          (set (cof outnew) h2)
+          (free ($ a v))
+          (return 1)))
+
+  ;;; THE META_PREDICATE SPEC OF THE DEFINED GOAL T, the characters a
+  ;;; meta_predicate/1 declaration keeps (lib/kb-pred.cicili's `pmeta') or
+  ;;; swipl's table's for a system predicate, nil where none defines one:
+  ;;; `correct_meta_arguments'/4 walks the arguments these mark `0'.
+  (func coco_repl_meta_spec ((coco_engine * e) (size_t t)) (out const char *)
+        (let ((coco_machine * m . #'(coco_m_machine e))
+              (coco_store * st . #'(-> e st))
+              (size_t h . #'(coco_deref m t))
+              (const char * imp . "") (const char * impl . "") (const char * spec . "")
+              (int sys . 0) (int sw . 0)
+              (size_t pi . 0) (coco_pred * p . nil))
+          (if (not (coco_is_callable m h)) (return nil))
+          (let ((u64 nid . #'(coco_name_of m h))
+                (u32 ar . #'(coco_arity m h))
+                (const char * name . #'(coco_atom_name m (coco_name_of m h)))
+                (int con . #'(coco_b_construct_claims name (coco_arity m h)))
+                (int c . #'(or (>= (coco_builtin_index m nid ar) 0)
+                               (coco_b_tier1_claims name ar))))
+            (if (and (!= st nil) (coco_pred_taken st nid ar))
+                (block (set c 0) (set con 0)))
+            (if (or c con)
+                (set sys 1)
+              (if (!= st nil)
+                  (block
+                    (set pi (coco_pred_find st nid ar))
+                    (if (and (< pi (-> st npreds))
+                             (coco_dwim_defined (aof (coco-pred-at (-> st predp) pi)) 1))
+                        (block
+                          (set p (aof (coco-pred-at (-> st predp) pi)))
+                          (if (and (-> p library) (not (-> p own)))
+                              (set sys 1)))))))
+            (if sys
+                (block
+                  (set sw (coco_swipl_props name ar (aof imp) (aof impl) (aof spec)))
+                  (if (and sw (!= (nth 0 spec) (cast char 0))) (return spec))
+                  (if (!= p nil)
+                      (if (!= (-> p pmeta) nil) (return (-> p pmeta))))
+                  (return nil))
+              (block
+                (if (!= p nil)
+                    (if (!= (-> p pmeta) nil) (return (-> p pmeta))))
+                (return nil))))))
+
   ;;; THE LINES AN UNKNOWN PROCEDURE'S MESSAGE ENDS ON, as the engine writes
   ;;; it (installed as `coco_dwim_hook', for lib/solve-control.cicili's
   ;;; `coco_error_text'): none where nothing is near the name NID, of the

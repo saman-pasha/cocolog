@@ -88,6 +88,29 @@ local(D) :-
     sh_join(['printf ''mystery(9).\\n'' | ', C, ' 2>&1 >/dev/null'], Cmd13),
     shell(Cmd13, G13, _),
     has('and names the unknown procedure on stderr', 'Unknown procedure: mystery/1', G13),
+    %% SWI'S TOPLEVEL CORRECTION (3.85.0): a goal no predicate defines, whose
+    %% name is near a predicate of its arity, asks `Correct to: "..."?' and
+    %% runs the corrected goal on yes, as swipl's `$dwim_correct_goal'/3 does;
+    %% a variable in it wears the query's own name, a meta argument is walked,
+    %% a no leaves the goal as typed, and a defined goal asks nothing.
+    piped('assertz(foo(1)).\\nfooo(1).\\ny\\nX = ok.\\n', G23),
+    check('the toplevel asks to correct a near name and runs it on yes', G23,
+          'true.\nCorrect to: "foo(1)"? true.\nX = ok.'),
+    piped('assertz(foo(1)).\\nfooo(X).\\ny\\n', G24),
+    check('the correction wears the query''s variable names', G24,
+          'true.\nCorrect to: "foo(X)"? X = 1.'),
+    piped('assertz(foo(1)).\\nonce(fooo(1)).\\ny\\nX = ok.\\n', G25),
+    check('a meta argument is corrected as swipl''s toplevel does', G25,
+          'true.\nCorrect to: "foo(1)"? true.\nX = ok.'),
+    piped('assertz(foo(1)).\\nfooo(1), true.\\ny\\n', G26),
+    check('a conjunction is corrected literal by literal', G26,
+          'true.\nCorrect to: "foo(1)"? true.'),
+    sh_join(['printf ''assertz(foo(1)).\\nfooo(1).\\nn\\nX = ok.\\n'' | ', C, ' 2>&1'], Cmd27),
+    shell(Cmd27, G27, _),
+    has('a rejected correction runs the goal as typed', 'Unknown procedure: fooo/1', G27),
+    has('...and the session goes on', 'X = ok.', G27),
+    piped('assertz(foo(1)).\\nfoo(1).\\n', G28),
+    check('a defined goal is not corrected', G28, 'true.\ntrue.'),
     %% fact/1's second answer is determinate -- the store knows its last
     %% clause -- so it closes with `.', as member/2's last answer has since
     %% 3.22.0 (through 3.21 its alternatives lived in a recursive clause
