@@ -26827,3 +26827,11 @@ NOTDONE.md's item "Postfix operators", done by the reasoning's loop (its coding/
 The cost of a start and of a consult, in instructions (callgrind): 36648025 and 42435908 before, 37396125 and 43264071 after. The binary measured carries the version before this entry's.
 
 PROVED: `cocolog -s test/files.pl -- op_reduce`, `cocolog -s test/files.pl -- prefix_write`, `cocolog -s test/files.pl -- write_spacing`, `cocolog -s test/files.pl -- syntax_text`, `cocolog -s test/files.pl -- postfix` green.
+
+## library(random), as swipl's (3.84.0)
+
+The item of COMPAT.md's list of what is worth adding (item 1, swipl's libraries written in Prolog) that names library(random), done by the reasoning's loop (its coding/repo/loop.pl). The model wrote no code: it was asked 1 call(s) of facts (prompt tokens 0, completion tokens 0), and every line of the change is the reasoning's, in 1 attempt(s): swipl's library(random) with its README row, its generators' lists and their tables (the repository's own rules), random/1's clauses taken out of lib/builtins.cicili (the library defines it), the N1 findings of the tree's lint the carry made, acknowledged where 5 file(s) prove them harmless, the clauses the facts give, the lesson and its row in the tutorials' README, the specification, the test file, this entry and the version. The specification is the reasoning's (its coding/repo/notdone.pl): 37 goal(s) that swipl 9.0.4 answered otherwise before, and 1 that it answered the same. Now every goal is answered as swipl answers it, none of the second set moved, and test/files/library_random.pl holds them all, run by both systems. The change's kind: swipl's library(random) carried, as lib/swipl carries swipl's others, with the lesson the repository's rule asks of a new library.
+
+The cost of a start and of a consult, in instructions (callgrind): not measured before, not measured after. The binary measured carries the version before this entry's.
+
+PROVED: `cocolog -s test/run.pl -- library`, `cocolog -s test/run.pl -- lint`, `cocolog -s test/files.pl -- library_random`, `cocolog run tutorials/library/61-random.pl main`, `cocolog -s test/files.pl -- message_hooks`, `cocolog -s test/files.pl -- print_message`, `cocolog -s test/run.pl -- flowchart`, `cocolog run tutorials/library/56-print_message.pl main` green.

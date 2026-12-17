@@ -42,7 +42,7 @@ ok_total(L, T) :-
 
 %% maybe(+L, -T): Y is bound on one path only -- nothing: the chart says
 %% only what holds on every path
-maybe(L, T) :-
+maybe(L, T) :-   % cocolint: N1 -- library(random) is read by a first call of one of its exports, and this file calls none it does not define
     (   L == [] -> Y = 0 ; true ),
     T is Y + 1.
 

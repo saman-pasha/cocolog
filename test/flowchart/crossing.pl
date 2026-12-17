@@ -113,7 +113,7 @@ one(Ch, C) :- channel_recv(Ch, C).
 %% maybe, spin, pooled, choose: no send has its place -- one clause of two
 %% sends, a recursion sends, a pool of two receives, a send comes after a
 %% goal that can be redone
-maybe :-
+maybe :-   % cocolint: N1 -- library(random) is read by a first call of one of its exports, and this file calls none it does not define
     channel_new(Ch),
     thread_create(one(Ch, _), T),
     either(Ch, a),

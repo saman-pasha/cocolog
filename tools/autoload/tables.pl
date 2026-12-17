@@ -28,7 +28,7 @@
 %% table to what this writes.
 
 at_modules([signal, stream, thread]).
-at_libraries([sort]).
+at_libraries([sort, random]).
 
 at_main :-
     at_modules(Mods),

@@ -66,6 +66,7 @@ meaningful. Everything these files needed was built in cocolog instead:
 | `collation_key/2`, and `'$skip_list'/3`, `plus/3`, `must_be/2` | sort.pl's: `collation_key/2` in `lib/builtins-db.cicili` (3.76.0), the text itself as a string, which is swipl's key under LC_COLLATE C and C.UTF-8 -- cocolog has no locales (COMPAT.md); the other three were here already. sort.pl's own `must_be(L, list)`, its arguments the other way round, answers a list that is no proper list with swipl's existence_error(type, L) |
 | `:- module`, `:- use_module`, `:- autoload`, `:- meta_predicate`, `:- multifile` | accepted and ignored by `coco_directive` in `lib/kb-pred.cicili` |
 | `:- set_prolog_flag(generate_debug_info, false)` | accepted and ignored: cocolog never generates what it asks to switch off |
+| `random.pl` | `library/random.pl` | BSD-2-Clause |
 
 **sort.pl is not read at start-up** (3.76.0), where the eight above are: it is
 read when a program asks, by a `use_module(library(sort))`, which finds it on

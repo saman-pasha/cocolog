@@ -37,9 +37,10 @@
 :- use_module(library(dcg/basics)).
 :- use_module(library(dcg/high_order)).
 :- use_module(library(error)).
+:- use_module(library(random)).
 
 modules([system, lists, apply, assoc, pairs, ordsets, yall, aggregate, ugraphs,
-         dcg_basics, dcg_high_order, error, sort]).
+         dcg_basics, dcg_high_order, error, sort, random]).
 
 main :-
     findall(N-A, transparent_pred(N, A), T0),

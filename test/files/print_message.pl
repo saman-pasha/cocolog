@@ -29,7 +29,7 @@
 :- initialization(print_message(error, format('in initialization/1', []))).
 
 :- multifile prolog:message//1.
-prolog:message(pm_hello(X)) --> [ 'Hello ~w'-[X], nl, 'second line' ].
+prolog:message(pm_hello(X)) --> [ 'Hello ~w'-[X], nl, 'second line' ].   % cocolint: N1 -- a clause of the multifile hook prolog:message, which library(random) adds to as well: no message/3 of user's
 prolog:message(pm_quoted(X)) --> [ 'Quoted: ~q'-[X] ].
 %% "..." is a string in swipl and a code list in cocolog: text in both
 prolog:message(pm_codes(X)) --> [ "codes ~w"-[X], nl, "and text" ].
