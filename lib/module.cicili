@@ -567,6 +567,13 @@
   ;;; goal, whatever its outcome (3.82.3, thread_create/3's at_exit option).
   (decl) (func coco_m_run_thread_isolated_at ((const char * src) (const char * at_exit)
                                               (char * err) (size_t errlen)) (out int))
+  ;;; THE SAME, AND THE BALL ITSELF (3.84.1): when the run raised and BALL is
+  ;;; not null, *BALL is the canonical text of the ball, malloc'd for the
+  ;;; caller to free, or nil when the run raised no ball this machine holds
+  ;;; (a read that failed, or a commit the knowledge base refused).
+  (decl) (func coco_m_run_thread_isolated_at_ball
+                ((const char * src) (const char * at_exit)
+                 (char * err) (size_t errlen) (char ** ball)) (out int))
 
   ;;; '$thread_init'(Goal): remember GOAL for every thread made after this.
   (decl) (func coco_m_thread_init_add ((coco_engine * e) (size_t t) (int * skip)) (out int))
@@ -1536,10 +1543,30 @@
   ;;; left cut, as a thread's own goal is (3.44.0: the goal swipl's C calls,
   ;;; `coco_c_root', rootn 4) and as swipl's `$thread_init' takes each
   ;;; initialization goal's (`( call(Goal) -> fail ; fail )').
+  ;;; THE BALL AN ENGINE HOLDS AS CANONICAL TEXT, for another machine to read
+  ;;; back: quoted, operators ignored, its variables named. Null when the
+  ;;; engine holds none or the text could not be written.
+  (static)
+  (func coco_m_engine_ball_text ((coco_engine * e)) (out char *)
+        (if (not (-> e has_ball)) (return nil))
+        (let ((coco_machine * m . #'(-> e m))
+              (coco_store * bs . #'(? (== (-> e ball_st) nil)
+                                      (-> e st)
+                                      (cast (coco_store *) (-> e ball_st))))
+              (coco_strbuf b)
+              (size_t r0 . #'(coco_refusals))
+              (size_t t . #'(coco_store_read m bs (-> e ball_cell))))
+          (coco_sb_init (aof b))
+          (if (or (not (coco_write_term m (aof b) t 1 1))
+                  (!= (coco_refusals) r0))
+              (block (coco_sb_free (aof b)) (return nil)))
+          (return ($ b s))))
+
   (static)
   (func coco_m_run_text ((coco_engine * e) (coco_machine * m) (const char * src)
-                         (char * err) (size_t errlen)) (out int)
+                         (char * err) (size_t errlen) (char ** ball)) (out int)
         (let ((size_t g . 0) (int rc . 0) (int out . 0))
+          (if (!= ball nil) (set (cof ball) nil))
           (if (not (coco_read_term_from m src (aof g)))
               (block
                ;; a goal too deep for the C stack to read (3.60.0) is the
@@ -1579,8 +1606,11 @@
              (if (== rc 1) (set out 1))
              (if (== rc 0) (set out 0))
              (if (== rc -1)
-                 (block (if (!= err nil) (snprintf err errlen "%s" (-> e err)))
-                        (set out -1)))))
+                 (block
+                  (if (!= ball nil)
+                      (set (cof ball) (coco_m_engine_ball_text e)))
+                  (if (!= err nil) (snprintf err errlen "%s" (-> e err)))
+                  (set out -1)))))
           (return out)))
 
   (func coco_m_run_isolated ((const char * src) (char * err) (size_t errlen)) (out int)
@@ -1603,7 +1633,7 @@
           ;; and the attach would come too late to matter.
           (if (!= coco_m_kb_open nil)
               (coco_m_kb_open (aof m) (aof st) (aof kb)))
-          (set out (coco_m_run_text (aof e) (aof m) src err errlen))
+          (set out (coco_m_run_text (aof e) (aof m) src err errlen nil))
           ;; COMMIT OR ROLL BACK BEFORE THE STORE GOES, and tell it which:
           ;; `out' is 1 only when the goal actually proved. A commit the
           ;; knowledge base refused is the run's error (3.62.6), in the
@@ -1734,10 +1764,17 @@
   (func coco_m_run_thread_isolated_at ((const char * src) (const char * at_exit)
                                        (char * err) (size_t errlen))
         (out int)
+        (return (coco_m_run_thread_isolated_at_ball src at_exit err errlen nil)))
+
+  (func coco_m_run_thread_isolated_at_ball
+        ((const char * src) (const char * at_exit)
+         (char * err) (size_t errlen) (char ** ball))
+        (out int)
         (let ((coco_machine m) (coco_store st) (coco_engine e)
               (int out . 0) (int stop . 0) (int rc . 0) (void * kb . nil)
               (char ** goals . nil) (size_t ng . 0) (char xerr [256]))
           (if (!= err nil) (set (nth 0 err) (cast char 0)))
+          (if (!= ball nil) (set (cof ball) nil))
           (if (== src nil) (return -1))
           (coco_machine_init (aof m))
           (coco_store_init (aof st))
@@ -1761,7 +1798,7 @@
             (for ((size_t i . 0)) (and (not stop) (< i ng)) ((++ i))
               (block
                 (let ((size_t tm . #'($ m trail_len)))
-                  (set rc (coco_m_run_text (aof e) (aof m) (nth i goals) err errlen))
+                  (set rc (coco_m_run_text (aof e) (aof m) (nth i goals) err errlen ball))
                   (coco_undo_to (aof m) tm))
                 (if (== rc -1)
                     (block (set out -1) (set stop 1))
@@ -1770,7 +1807,7 @@
                          (set ($ e gc) 1)))))
             (set ti_in_thread was))
           (if (and (not stop) (== out 0))
-              (set out (coco_m_run_text (aof e) (aof m) src err errlen)))
+              (set out (coco_m_run_text (aof e) (aof m) src err errlen ball)))
           ;; at_exit/1's goal: after the thread's own goal, in the same store,
           ;; whatever that goal's outcome; its own failure or raise changes
           ;; neither the thread's status nor its error.
@@ -1781,7 +1818,7 @@
                 (set ($ e gc) 1)
                 (let ((size_t tm . #'($ m trail_len)))
                   (set rc (coco_m_run_text (aof e) (aof m) at_exit
-                                           xerr (sizeof xerr)))
+                                           xerr (sizeof xerr) nil))
                   (coco_undo_to (aof m) tm))))
           (if (!= coco_m_kb_close nil)
               (let ((char why [256]))

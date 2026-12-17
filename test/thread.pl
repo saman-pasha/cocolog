@@ -115,17 +115,25 @@ a_thread :-
     written(( thread_create(fail, I2), thread_join(I2, S2) ), S2, G2),
     check('a goal that fails reports false, and join succeeds', G2, false),
     written(( thread_create((X3 is 1/0, write(X3)), I3), thread_join(I3, S3),
-              ( S3 = error(_) -> W3 = tagged ; W3 = S3 ) ), W3, G3),
-    check('a goal that raises reports error(Message)', G3, tagged),
-    written(( thread_create((X4 is 1/0, write(X4)), I4), thread_join(I4, error(M4)),
-              ( sub_atom(M4, _, _, _, zero_divisor) -> W4 = named ; W4 = vague ) ), W4, G4),
-    check('and the message names the fault', G4, named),
+              ( S3 = exception(_) -> W3 = tagged ; W3 = S3 ) ), W3, G3),
+    check('a goal that raises reports exception(Ball)', G3, tagged),
+    written(( thread_create((X4 is 1/0, write(X4)), I4), thread_join(I4, S4),
+              ( S4 = exception(error(evaluation_error(zero_divisor),
+                                     context((/)/2, _))) -> W4 = named ; W4 = S4 ) ),
+            W4, G4),
+    check('and the ball is the term it raised, not its text', G4, named),
+    written(( thread_create(throw(ball(B9a, B9a)), I9),
+              thread_join(I9, exception(ball(V9a, V9b))),
+              ( V9a == V9b -> W9 = shared ; W9 = not_shared ) ), W9, G9),
+    check('a thrown ball comes back as the term, its variables shared', G9, shared),
     %% A THREAD'S GOAL IS STARTED FROM C, as swipl's thread_create/3 starts
     %% it: a structure's call/N is a frame of its own, `call/2', where a
     %% findall/3's would be compiled in place in its `'<meta-call>'/1'
     %% (3.43.0, test/files/meta_call_root.pl)
-    written(( thread_create((true, call(no_such_pred, a)), I5), thread_join(I5, error(M5)),
-              ( sub_atom(M5, _, _, _, 'context(system:call/2,') -> W5 = call2 ; W5 = M5 ) ), W5, G5),
+    written(( thread_create((true, call(no_such_pred, a)), I5),
+              thread_join(I5, exception(error(E5, C5))),
+              ( E5 = existence_error(procedure, no_such_pred/1),
+                C5 = context(system:call/2, _) -> W5 = call2 ; W5 = E5-C5 ) ), W5, G5),
     check('a call/N in a thread goal''s structure names call/N', G5, call2),
     %% ...AND THE REST OF IT IS callProlog()'S (3.44.0, as with_output_to/2's,
     %% test/files/c_call_goals.pl): a plain goal is `'$c_call_prolog'/0''s,
@@ -133,17 +141,23 @@ a_thread :-
     %% defines, `(A, B)' compiled as ','/2 compiles it, each part user's.
     %% The goal is read into a machine of its own, where its module atom is
     %% heap cell 0: a qualifier was found by its cell, and lost there
-    written(( thread_create(no_such_pred, I6), thread_join(I6, error(M6)),
-              ( sub_atom(M6, _, _, _, 'context(system:\'$c_call_prolog\'/0,') -> W6 = c ; W6 = M6 ) ),
+    written(( thread_create(no_such_pred, I6),
+              thread_join(I6, exception(error(E6, C6))),
+              ( E6 = existence_error(procedure, no_such_pred/0),
+                C6 = context(system:'$c_call_prolog'/0, _) -> W6 = c ; W6 = E6-C6 ) ),
             W6, G6),
     check('a plain goal is named by the C frame that calls it', G6, c),
-    written(( thread_create(lists:(\+ no_such_pred), I7), thread_join(I7, error(M7)),
-              ( sub_atom(M7, _, _, _, 'lists:no_such_pred/0),context(system:(\\+)/1,')
-              -> W7 = not ; W7 = M7 ) ), W7, G7),
+    written(( thread_create(lists:(\+ no_such_pred), I7),
+              thread_join(I7, exception(error(E7, C7))),
+              ( E7 = existence_error(procedure, lists:no_such_pred/0),
+                C7 = context(system:P7, _), P7 =.. [F7, N7, A7],
+                F7 == '/', N7 == (\+), A7 == 1 -> W7 = not ; W7 = E7-C7 ) ), W7, G7),
     check('\\+ is the system''s (\\+)/1, and its goal its qualifier''s', G7, not),
-    written(( thread_create((true, 1), I8), thread_join(I8, error(M8)),
-              ( sub_atom(M8, _, _, _, 'type_error(callable,(user:true,user:1)),context(system:(\',\')/2,')
-              -> W8 = and ; W8 = M8 ) ), W8, G8),
+    written(( thread_create((true, 1), I8),
+              thread_join(I8, exception(error(E8, C8))),
+              ( E8 = type_error(callable, (user:true, user:1)),
+                C8 = context(system:P8, _), P8 =.. [F8, N8, A8],
+                F8 == '/', N8 == ',', A8 == 2 -> W8 = and ; W8 = E8-C8 ) ), W8, G8),
     check('a conjunction is ,/2''s, its parts user''s', G8, and).
 
 what_it_sees :-
@@ -156,7 +170,7 @@ what_it_sees :-
     %% empty and clauses are shared through the database in this project, not
     %% memory. Documented rather than fixed: it is the share-nothing rule holding.
     written(( assertz(only_here(1)), thread_create(only_here(_), I2), thread_join(I2, S2),
-              ( S2 = error(_) -> A2 = unseen ; A2 = S2 ) ), A2, G2),
+              ( S2 = exception(_) -> A2 = unseen ; A2 = S2 ) ), A2, G2),
     check('a clause the PARENT asserted is not', G2, unseen).
 
 a_channel :-
@@ -682,9 +696,8 @@ thread_create_opts(D) :-
     section('thread_create/3: options'),
     atom_concat(D, '/tco.pl', F1),
     fixture(F1, [
-        'raised(error(M)) :-',
-        '    atom_concat(\'uncaught exception: \', B, M),',
-        '    term_to_atom(error(F, _), B), print(F), nl.',
+        'raised(exception(Ball)) :-',
+        '    Ball = error(F, _), print(F), nl.',
         'err(G) :-',
         '    catch((G, write(no_error)), error(F, context(P, M)),',
         '          ( print(F-P), ( var(M) -> true ; print(-M) ) )), nl.',

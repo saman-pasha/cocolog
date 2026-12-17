@@ -26835,3 +26835,30 @@ The item of COMPAT.md's list of what is worth adding (item 1, swipl's libraries 
 The cost of a start and of a consult, in instructions (callgrind): not measured before, not measured after. The binary measured carries the version before this entry's.
 
 PROVED: `cocolog -s test/run.pl -- library`, `cocolog -s test/run.pl -- lint`, `cocolog -s test/files.pl -- library_random`, `cocolog run tutorials/library/61-random.pl main`, `cocolog -s test/files.pl -- message_hooks`, `cocolog -s test/files.pl -- print_message`, `cocolog -s test/run.pl -- flowchart`, `cocolog run tutorials/library/56-print_message.pl main` green.
+
+## thread_join/2's exception(Ball), as swipl's (3.84.1)
+
+NOTDONE.md's item "What thread_join/2 gives for a thread that raised": a
+thread that raised gave `error('uncaught exception: ...')`, the ball as
+text, where swipl's status is `exception(Ball)`, the ball as a term.
+`coco_m_run_thread_isolated_at_ball` in lib/module.cicili now also writes
+the ball as canonical text from the thread's own machine, before that
+machine is freed (`coco_m_engine_ball_text`, quoted, operators ignored);
+library(thread) keeps that text in its job and `th_join` reads it back into
+the caller's machine, so the answer is the term the thread threw, its
+variables' sharing kept, and `thread_join/2` wraps it as
+`exception(Ball)`. A run that raised no ball that machine holds -- a goal
+that would not read, or a commit the knowledge base refused -- still gives
+its text as `error(Message)`, as before. The old SDK entry points remain.
+
+test/thread.pl's a_thread checks the new status and the exact fault terms,
+and adds a thrown ball with a shared variable; its thread_create_opts
+fixture reads `exception(Ball)`; test/cyclic.pl's two c_stack status checks
+match `exception(error(resource_error(c_stack), _))`; tutorials/library/
+18-thread.pl teaches `exception(_)`.
+
+PROVED: `./cocolog -s test/run.pl -- thread` GREEN in 5 s, `-- cyclic`
+GREEN in 7 s, `-- library` GREEN in 4 s; `./cocolog run
+tutorials/library/18-thread.pl main` done; cocolint clean over the three
+edited `.pl` files; `tool.sh card --check` clean; default embedded release
+build. The full suite not run (ask first).

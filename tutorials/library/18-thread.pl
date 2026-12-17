@@ -44,9 +44,9 @@ main :-
     thread_create(fail, Id2), thread_join(Id2, S2),
     must('a goal that FAILED', S2, false),
     thread_create((Y is 1/0, write(Y)), Id3), thread_join(Id3, S3),
-    ( S3 = error(_) -> E = tagged ; E = S3 ),
+    ( S3 = exception(_) -> E = tagged ; E = S3 ),
     must('a goal that RAISED', E, tagged),
-    format("   `false' and `error(_)' are different answers. Failing the~n"),
+    format("   `false' and `exception(_)' are different answers. Failing the~n"),
     format("   join instead would make `it did not prove it' and `it~n"),
     format("   never started' the same thing.~n"),
 

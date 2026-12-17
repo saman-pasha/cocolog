@@ -12,9 +12,6 @@ that entry has the detail.
 
 - **Dicts** (3.2.0). `_{a:1}` is a syntax error (`operator_expected`).
   swipl reads it as a dict, and has the `.` operator that dicts use.
-- **What thread_join/2 gives for a thread that raised** (3.82.4).
-  `error('uncaught exception: ...')`, the ball as text. swipl gives
-  `exception(Ball)`, the ball as a term.
 - **Including a library cocolog compiles in** (3.5.0, 3.13.1; COMPAT.md has
   the row). `:- include(library(lists))` raises
   `existence_error(source_sink, library(lists))`. swipl reads the
@@ -290,6 +287,8 @@ named, and most have a row in COMPAT.md.
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
 
+- What thread_join/2 gives for a thread that raised (3.84.1): swipl's
+  `exception(Ball)`, the ball as a term.
 - `print_message/2` and `sumlist/2` (2.16.0).
 - `thread_initialization/1` runs its goal now and again at the start of every
   later thread (3.82.2).

@@ -222,6 +222,15 @@
                                             (char * err) (size_t errlen))
             (out int))
 
+;;; THE SAME, AND THE BALL AS CANONICAL TEXT (3.84.1): when the run raised
+;;; and BALL is not null, *BALL is malloc'd for the caller to free, and nil
+;;; when the run raised no ball this machine holds. A module built with this
+;;; needs an interpreter that exports it.
+(decl) (func coco_m_run_thread_isolated_at_ball
+            ((const char * src) (const char * at_exit)
+             (char * err) (size_t errlen) (char ** ball))
+            (out int))
+
 ;;; A THREAD THAT RUNS AN ENGINE IS COUNTED (3.66.0): +1 before the module
 ;;; starts it and -1 as it ends, or where it would not start. While any is
 ;;; counted, a first call of a name a module of cocolog's holds loads no

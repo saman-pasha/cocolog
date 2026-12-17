@@ -46,7 +46,7 @@
 ;;;; THE SURFACE
 ;;;;
 ;;;;   thread_create(Goal, Id)       prove Goal on a thread of its own
-;;;;   thread_join(Id, Status)       wait for it; true, false or error(E)
+;;;;   thread_join(Id, Status)       wait for it; true, false or exception(Ball)
 ;;;;   thread_detach(Id)             never joined, cleaned up on its own
 ;;;;   thread_count(N)               how many are running
 ;;;;
@@ -180,10 +180,10 @@
 (DEFPARAMETER *thread-prolog*
   (FORMAT NIL "~{~A ~}"
           (LIST
-           ;; `true', `false', or `error(Message)' -- see th_join, which
-           ;; answers the message as a bare atom because the SDK builds no
-           ;; compounds and this costs one clause.
-           "thread_join(Id, S) :- '$thread_join'(Id, R), ( R == true -> S = true ; R == false -> S = false ; S = error(R) )."
+           ;; `true', `false', or `exception(Ball)' -- see th_join, which
+           ;; answers the ball as a cons pair `['$exception'|Ball]' because
+           ;; the SDK builds no compounds and this costs one clause.
+           "thread_join(Id, S) :- '$thread_join'(Id, R), ( R == true -> S = true ; R == false -> S = false ; nonvar(R), R = ['$exception'|B] -> S = exception(B) ; S = error(R) )."
 
            ;; The consumer, and what `recv fails when closed and empty' is
            ;; FOR: it reads until the channel is done and needs no sentinel.
@@ -276,6 +276,7 @@
     (member pthread_t   tid)
     (member char *      goal)
     (member char        err [256])
+    (member char *      ball)      ; canonical text of the ball, or nil
     (member char *      alias)     ; strdup of thread_create/3 alias(Name), or nil
     (member char *      at_exit)   ; text of at_exit(Goal), or nil
     (member size_t      stack_bytes)
@@ -981,8 +982,9 @@
           ;; coco_m_run_isolated in lib/module.cicili for why. As swipl's
           ;; new thread, it runs thread_initialization/1's goals first, and
           ;; at_exit/1's goal after its own.
-          (set (-> j status) (coco_m_run_thread_isolated_at (-> j goal) (-> j at_exit)
-                                                             (-> j err) 256))
+          (set (-> j status) (coco_m_run_thread_isolated_at_ball
+                              (-> j goal) (-> j at_exit)
+                              (-> j err) 256 (aof (-> j ball))))
           (free (-> j goal))
           (set (-> j goal) nil)
           (if (!= (-> j at_exit) nil)
@@ -992,7 +994,11 @@
           ;; A DETACHED THREAD FREES ITS OWN SLOT, because nobody is coming
           ;; to join it. A joinable one leaves the slot for thread_join.
           (if (-> j detached)
-              (block (set (-> j live) 0) (th_job_alias_clear j)))
+              (block
+                (set (-> j live) 0)
+                (th_job_alias_clear j)
+                (if (!= (-> j ball) nil)
+                    (block (free (-> j ball)) (set (-> j ball) nil)))))
           (pthread_mutex_unlock (aof th_table_lock))
           ;; and it runs no engine from here on (3.66.0, counted at its start)
           (coco_m_threads_running -1)
@@ -1111,6 +1117,7 @@
               (let ((th_job * j . #'(aof (nth (cast size_t id) th_jobs))))
                 (set (-> j goal) text)
                 (set (nth 0 (-> j err)) (cast char 0))
+                (set (-> j ball) nil)
                 (set (-> j alias) alias)
                 (set (-> j at_exit) at_exit)
                 (set (-> j status) 0)
@@ -1159,7 +1166,9 @@
                    (if (!= (-> j at_exit) nil)
                        (block (free (-> j at_exit)) (set (-> j at_exit) nil)))
                    (if (!= (-> j goal) nil)
-                       (block (free (-> j goal)) (set (-> j goal) nil))))
+                       (block (free (-> j goal)) (set (-> j goal) nil)))
+                   (if (!= (-> j ball) nil)
+                       (block (free (-> j ball)) (set (-> j ball) nil))))
                  (pthread_mutex_unlock (aof th_table_lock))
                  (return (coco_m_error e "thread_create" "the thread would not start")))))
           ;; the alias's name from this machine's table, never the job's
@@ -1201,7 +1210,7 @@
 
   (func th_join ((coco_engine * e) (size_t g)) (out int)
         (let ((int rc . 0) (th_job * j . #'(th_job_at e (coco_m_arg e g 0) (aof rc)))
-              (int status . 0) (char msg [256]))
+              (int status . 0) (char msg [256]) (char * ball . nil))
           (if (== j nil) (return rc))
           (if (-> j detached)
               (return (coco_m_error e "thread_join" "that thread was detached")))
@@ -1220,6 +1229,8 @@
           (pthread_mutex_lock (aof th_table_lock))
           (set (-> j joined) 1)
           (set (-> j live) 0)
+          (set ball (-> j ball))
+          (set (-> j ball) nil)
           (th_job_alias_clear j)
           (pthread_mutex_unlock (aof th_table_lock))
           ;; THE GOAL'S OUTCOME, AS A TERM, and not as this predicate's own
@@ -1227,15 +1238,25 @@
           ;; failing the join would make "it did not prove it" and "it never
           ;; started" the same answer.
           ;;
-          ;; THREE BARE ATOMS, and the Coco half turns the third into
-          ;; `error(Message)'. The SDK has no compound constructor -- by
-          ;; design, since a module that needs one usually wants a list and
-          ;; has coco_m_list -- and building a one-argument term by writing
-          ;; text and reading it back would mean quoting a message that came
-          ;; from an error, which is the wrong place to be careful. One
-          ;; clause upstairs does it for nothing.
+          ;; `true' AND `false' AS BARE ATOMS, AND A BALL AS A PAIR
+          ;; `['$exception'|Ball]' the Coco half turns into `exception(Ball)'
+          ;; (3.84.1, swipl's status): the SDK has no compound constructor --
+          ;; by design, since a module that needs one usually wants a list
+          ;; and has coco_m_list -- and building the term by writing text
+          ;; and reading it back would mean quoting a message that came from
+          ;; an error, which is the wrong place to be careful. The ball's
+          ;; own canonical text is read on THIS machine, so the answer is
+          ;; the term the thread threw, not its message. A run that raised
+          ;; no ball this machine holds (a goal that would not read, or a
+          ;; commit the knowledge base refused) still gives its text.
           (if (== status 1) (return (coco_m_unify_atom e (coco_m_arg e g 1) "true")))
           (if (== status 0) (return (coco_m_unify_atom e (coco_m_arg e g 1) "false")))
+          (if (!= ball nil)
+              (let ((size_t bt . #'(coco_m_read_term e ball)))
+                (free ball)
+                (if (!= bt 0)
+                    (return (coco_m_unify e (coco_m_arg e g 1)
+                                          (coco_m_cons e (coco_m_new_atom e "$exception") bt))))))
           (return (coco_m_unify_atom e (coco_m_arg e g 1) msg))))
 
   (func th_detach ((coco_engine * e) (size_t g)) (out int)
