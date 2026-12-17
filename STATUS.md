@@ -26887,3 +26887,11 @@ PROVED: `./cocolog -s test/run.pl -- repl` GREEN in 2 s, default embedded
 release build; `sh tools/cocolint/lint.sh test/repl.pl` 0 HARD, 0 WARN;
 `sh tools/cocolint/tool.sh card --check` 23 rows, 33 cites all anchored;
 the full suite not run (ask first).
+
+## normalize_space/2, as swipl's (3.86.0)
+
+NOTDONE.md's item of the reasoning's repository, "Found for Cocolog on the way": no normalize_space/2 on the branch, done by the reasoning's loop (its coding/repo/loop.pl). The model wrote no code: it was asked 0 call(s) of facts (prompt tokens 0, completion tokens 0), and every line of the change is the reasoning's, in 1 attempt(s): the program of normalize_space/2 from swipl's C written as clauses of the builtins' Prolog half, the specification, the test file, this entry and the version. The specification is the reasoning's (its coding/repo/notdone.pl): 15 goal(s) that swipl 9.0.4 answered otherwise before, and 0 that it answered the same. Now every goal is answered as swipl answers it, none of the second set moved, and test/files/normalize_space_2.pl holds them all, run by both systems. The change's kind: engine.
+
+The cost of a start and of a consult, in instructions (callgrind): not measured before, not measured after. The binary measured carries the version before this entry's.
+
+PROVED: `cocolog -s test/run.pl -- lint`, `cocolog -s test/files.pl -- normalize_space_2` green.
