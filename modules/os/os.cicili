@@ -258,4 +258,4 @@
   (decl-os)
   (impl-os)
 
-  (coco-deflibrary "os" coco_os_dispatch *os-prolog*))
+  (coco-deflibrary "os" coco_os_dispatch *os-prolog* nil *os-predicates*))

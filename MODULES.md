@@ -134,7 +134,14 @@ The `.so` contract, whole: export `int coco_library_entry(void)` (the
 `coco_module_register` — resolved from the cocolog binary itself, which
 is linked `-rdynamic` exactly for this — and return the ABI version
 built against. **This is ABI version 1**; the loader refuses any other
-by name.
+by name. An object may also export `const char *coco_library_names(void)`
+(since 3.89.0): its predicates as `Name/Arity` words with a space
+between, which an unknown procedure's near names offer once the program
+imported the module. `coco-deflibrary` writes it when it is handed the
+dispatcher's table as its fifth argument (`(coco-deflibrary "tcp"
+coco_t_dispatch *tcp-prolog* nil *tcp-predicates*)`): the table's C rows
+and the heads of the Coco half. It is optional -- the loader asks for it
+and an object without it says no names -- so the ABI version is unchanged.
 
 ## Errors are thrown, and they are SWI's
 

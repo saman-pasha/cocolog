@@ -1118,5 +1118,5 @@
 
   (static) (coco-emit-module-dispatch clay_dispatch *clay-predicates*)
 
-  (coco-deflibrary "clay" clay_dispatch *clay-prolog*)
+  (coco-deflibrary "clay" clay_dispatch *clay-prolog* nil *clay-predicates*)
   ) ; source

@@ -326,18 +326,136 @@
                  bindings)
      ,@body))
 
+;;; THE HEADS A MODULE'S COCO HALF DEFINES (3.89.0), as (NAME ARITY): the
+;;; first name of each clause, its arguments counted at the top level of
+;;; its brackets, a grammar rule's two more; a directive defines none. A
+;;; scan, not a read: a clause it cannot take apart gives no head, and a
+;;; name it gets wrong is a name nothing defines, which nobody is offered.
+(DEFUN coco-sdk-code (s i) (CHAR-CODE (CHAR s i)))
+
+;; the codes, not the characters: this file is read by Cicili's reader,
+;; whose strings are raw and which has no character literal
+(DEFUN coco-sdk-symbol-char-p (k)
+  (MEMBER k '(35 36 38 42 43 45 46 47 58 60 61 62 63 64 94 126 92)))
+
+(DEFUN coco-sdk-space-p (k) (MEMBER k '(32 9 10 13)))
+
+(DEFUN coco-sdk-open-p (k) (MEMBER k '(40 91 123)))
+
+(DEFUN coco-sdk-close-p (k) (MEMBER k '(41 93 125)))
+
+(DEFUN coco-sdk-word-p (k)
+  (OR (<= 97 k 122) (<= 65 k 90) (<= 48 k 57) (= k 95)))
+
+;; past the quoted item that opens at I, its quote doubled inside it
+(DEFUN coco-sdk-skip-quoted (s i)
+  (LET ((q (coco-sdk-code s i)) (n (LENGTH s)))
+    (INCF i)
+    (LOOP
+      (WHEN (>= i n) (RETURN n))
+      (LET ((k (coco-sdk-code s i)))
+        (COND ((= k 92) (INCF i 2))
+              ((= k q)
+               (IF (AND (< (1+ i) n) (= (coco-sdk-code s (1+ i)) q))
+                   (INCF i 2)
+                   (RETURN (1+ i))))
+              (T (INCF i)))))))
+
+;; past one character of a clause at I: a quoted item, or `0'c', whole
+(DEFUN coco-sdk-step (s i)
+  (LET ((k (coco-sdk-code s i)) (n (LENGTH s)))
+    (COND ((MEMBER k '(39 34 96))
+           (IF (AND (= k 39) (> i 0) (= (coco-sdk-code s (1- i)) 48)
+                    (OR (= i 1) (NOT (coco-sdk-word-p (coco-sdk-code s (- i 2))))))
+               (MIN n (+ i (IF (AND (< (1+ i) n) (= (coco-sdk-code s (1+ i)) 92)) 3 2)))
+               (coco-sdk-skip-quoted s i)))
+          (T (1+ i)))))
+
+;; past the full stop that ends the clause I is in
+(DEFUN coco-sdk-clause-end (s i)
+  (LET ((n (LENGTH s)) (depth 0))
+    (LOOP
+      (WHEN (>= i n) (RETURN n))
+      (LET ((k (coco-sdk-code s i)))
+        (COND ((coco-sdk-open-p k) (INCF depth) (INCF i))
+              ((coco-sdk-close-p k) (DECF depth) (INCF i))
+              ((AND (= k 46) (<= depth 0)
+                    (OR (= i 0) (NOT (coco-sdk-symbol-char-p (coco-sdk-code s (1- i)))))
+                    (OR (= (1+ i) n) (coco-sdk-space-p (coco-sdk-code s (1+ i)))))
+               (RETURN (1+ i)))
+              (T (SETF i (coco-sdk-step s i))))))))
+
+(DEFUN coco-sdk-heads (s)
+  (LET ((n (LENGTH s)) (i 0) (heads '()))
+    (LOOP
+      (LOOP WHILE (AND (< i n) (coco-sdk-space-p (coco-sdk-code s i))) DO (INCF i))
+      (WHEN (>= i n) (RETURN (NREVERSE heads)))
+      (LET ((name NIL) (arity 0) (k (coco-sdk-code s i)))
+        (COND ((<= 97 k 122)
+               (LET ((j i))
+                 (LOOP WHILE (AND (< j n) (coco-sdk-word-p (coco-sdk-code s j))) DO (INCF j))
+                 (SETF name (SUBSEQ s i j) i j)))
+              ((= k 39)
+               (LET ((j (coco-sdk-skip-quoted s i)))
+                 (SETF name (SUBSEQ s (1+ i) (MAX (1+ i) (1- j))) i j))))
+        (WHEN (AND name (< i n) (= (coco-sdk-code s i) 40))
+          (LET ((depth 0) (commas 0))
+            (LOOP
+              (WHEN (>= i n) (RETURN))
+              (LET ((d (coco-sdk-code s i)))
+                (COND ((coco-sdk-open-p d) (INCF depth) (INCF i))
+                      ((coco-sdk-close-p d) (DECF depth) (INCF i) (WHEN (= depth 0) (RETURN)))
+                      ((AND (= d 44) (= depth 1)) (INCF commas) (INCF i))
+                      (T (SETF i (coco-sdk-step s i))))))
+            (SETF arity (1+ commas))))
+        (WHEN name
+          (LET ((j i))
+            (LOOP WHILE (AND (< j n) (coco-sdk-space-p (coco-sdk-code s j))) DO (INCF j))
+            (WHEN (AND (<= (+ j 3) n) (STRING= "-->" s :START2 j :END2 (+ j 3)))
+              (INCF arity 2)))
+          (PUSH (LIST name arity) heads))
+        (SETF i (coco-sdk-clause-end s i))))))
+
+;;; THE NAMES A LOADED MODULE DEFINES, as one text the loader keeps
+;;; (3.89.0, `coco_library_names'): `Name/Arity' each, a space between --
+;;; its C rows' and its Coco half's heads, none of a `$' name and none
+;;; whose name a C string or the list's spaces could not carry. What an
+;;; unknown procedure's near names offer of a module the program imported.
+(DEFUN coco-sdk-names (rows prolog)
+  (LET ((seen '()))
+    (DOLIST (r (APPEND (MAPCAR (LAMBDA (row) (LIST (FIRST row) (SECOND row))) rows)
+                       (IF (STRINGP prolog) (coco-sdk-heads prolog) '())))
+      (LET ((nm (FIRST r)))
+        (WHEN (AND (STRINGP nm) (PLUSP (LENGTH nm))
+                   (/= (coco-sdk-code nm 0) 36)
+                   (EVERY (LAMBDA (ch) (AND (< 32 (CHAR-CODE ch) 127)
+                                            (NOT (MEMBER (CHAR-CODE ch) '(34 92)))))
+                          nm)
+                   (NOT (MEMBER r seen :TEST #'EQUAL)))
+          (PUSH r seen))))
+    (FORMAT NIL "~{~{~A/~D~}~^ ~}" (NREVERSE seen))))
+
 ;;; The whole of a loadable module's front door, from one form: the
 ;;; entry the loader dlsym's. It registers the module and answers the
 ;;; ABI version -- 0 when registration was refused, which the loader
-;;; reports by name.
-(DEFMACRO coco-deflibrary (name dispatch &OPTIONAL prolog init)
+;;; reports by name. ROWS, the dispatcher's table, adds a second symbol
+;;; beside it (3.89.0): `coco_library_names', the names the module
+;;; defines, which an interpreter from 3.89.0 on asks for and an older
+;;; one never looks up -- the ABI version is unchanged.
+(DEFMACRO coco-deflibrary (name dispatch &OPTIONAL prolog init rows)
   (FLET ((datum (x) (COND ((NULL x) 'nil)
                           ((AND (SYMBOLP x) (BOUNDP x)) (SYMBOL-VALUE x))
                           (T x))))
-    `(func coco_library_entry () (out int)
-       (if (not (coco_module_register ,name
-                                      ,(OR dispatch 'nil)
-                                      ,(datum prolog)
-                                      ,(OR init 'nil)))
-           (return 0))
-       (return 1))))
+    (LET ((entry `(func coco_library_entry () (out int)
+                    (if (not (coco_module_register ,name
+                                                   ,(OR dispatch 'nil)
+                                                   ,(datum prolog)
+                                                   ,(OR init 'nil)))
+                        (return 0))
+                    (return 1))))
+      (IF (NULL rows)
+          entry
+          `($$$
+             (func coco_library_names () (out const char *)
+               (return ,(coco-sdk-names (datum rows) (datum prolog))))
+             ,entry)))))

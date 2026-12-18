@@ -2894,8 +2894,11 @@ a session must keep:
   `tools/dwim/system.pl` under the REFERENCE swipl (run it again, never edit
   the table), each offered only where cocolog defines it; and since 3.88.0
   a library's export the program imported (`coco_dwim_library`, asking
-  current_predicate/1's import list), listed as user's. So
-  `coco_error_text` takes the store whose program it offers, and **the text
+  current_predicate/1's import list), listed as user's, and since 3.89.0 a
+  loaded object's names of a module the program imported
+  (`coco_dwim_foreign`, from the `coco_library_names` the loader keeps:
+  **a new `.so` hands `coco-deflibrary` its dispatcher's table**, or it
+  says no names). So `coco_error_text` takes the store whose program it offers, and **the text
   runs to several lines: a new printer of it puts its tag before each**
   (`coco_say_lines`, `coco_load_message`) **and gives it a buffer fifty
   names fit** -- 4096 where every report's went through 512 until 3.3.0

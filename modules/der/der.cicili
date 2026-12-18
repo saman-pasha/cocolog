@@ -632,4 +632,4 @@
 
   (extern-c
     (coco-emit-module-dispatch coco_der_dispatch *der-predicates*)
-    (coco-deflibrary "der" coco_der_dispatch *der-prolog*)))
+    (coco-deflibrary "der" coco_der_dispatch *der-prolog* nil *der-predicates*)))

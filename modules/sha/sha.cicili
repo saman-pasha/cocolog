@@ -347,4 +347,4 @@
     ;;; whose entry point kept C++ linkage would compile, link, and then
     ;;; not be found by dlsym, because the mangled name is not
     ;;; `coco_library_entry'.
-    (coco-deflibrary "sha" coco_sha_dispatch *sha-prolog*)))
+    (coco-deflibrary "sha" coco_sha_dispatch *sha-prolog* nil *sha-predicates*)))

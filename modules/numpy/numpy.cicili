@@ -1357,4 +1357,4 @@
           (return (coco_m_unify_int e (coco_m_arg e g 0) n))))
 
   (static) (coco-emit-module-dispatch np_dispatch *numpy-predicates*)
-  (coco-deflibrary "numpy" np_dispatch *numpy-prolog*))
+  (coco-deflibrary "numpy" np_dispatch *numpy-prolog* nil *numpy-predicates*))

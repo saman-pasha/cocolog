@@ -222,7 +222,13 @@
     ;; class (the machine's `lcls'), so that a `:- encoding(E)' in it
     ;; switches from the encoding the file was read in, as swipl's stream
     ;; does
-    (member int cls))
+    (member int cls)
+    ;; THE NAMES A LOADED OBJECT DEFINES (3.89.0): what its
+    ;; `coco_library_names' answered, `Name/Arity' each with a space
+    ;; between, kept as a copy whose spaces and each last `/' are NULs and
+    ;; which ends on two (`coco_module_set_names'); nil where the object
+    ;; says none. What an unknown procedure's near names offer of it.
+    (member char * names))
 
   ;;; Empties the registry and fills in solve.cicili's two hooks. A target that
   ;;; wants modules calls this once and then registers each one.
@@ -276,6 +282,11 @@
   ;;; object's (`foreign', 3.0.2): what the loader does once a `.so''s entry
   ;;; has run, FROM the registry's count before it (`lb_load_so').
   (decl) (func coco_module_set_foreign ((size_t from)))
+
+  ;;; Keeps NAMES, the `Name/Arity ...' text a loaded object's
+  ;;; `coco_library_names' answers, for every module registered at index
+  ;;; FROM and after (`names', 3.89.0); a copy refused keeps none
+  (decl) (func coco_module_set_names ((size_t from) (const char * names)))
 
   ;;; Marks the module NAME's last read as one that did not reach its end
   ;;; (`failed', 3.6.0), or as one that did
@@ -960,6 +971,8 @@
         (coco_extern_install_names coco_module_name_at))
 
   (func coco_module_free ()
+        (for ((size_t i . 0)) (< i coco_nmodules) ((++ i))
+          (free ($ (nth i coco_modules) names)))
         (free coco_modules)
         (set coco_modules nil)
         (set coco_nmodules 0)
@@ -1052,6 +1065,29 @@
   (func coco_module_set_foreign ((size_t from))
         (for ((size_t i . from)) (< i coco_nmodules) ((++ i))
           (set ($ (nth i coco_modules) foreign) 1)))
+
+  (func coco_module_set_names ((size_t from) (const char * names))
+        (if (== names nil) (return))
+        (for ((size_t i . from)) (< i coco_nmodules) ((++ i))
+          (let ((size_t len . #'(strlen names))
+                (char * c . #'(cast (char *) (malloc (+ len 2)))))
+            (if (== c nil) (return))
+            (memcpy c names len)
+            (set (nth len c) (cast char 0))
+            (set (nth (+ len 1) c) (cast char 0))
+            ;; each word NAME/ARITY becomes NAME, NUL, ARITY, NUL
+            (let ((size_t w . 0))
+              (for ((size_t k . 0)) (<= k len) ((++ k))
+                (if (or (== k len) (== (nth k c) (cast char 32)))
+                    (block
+                      (set (nth k c) (cast char 0))
+                      (let ((size_t j . k))
+                        (while (> j w)
+                          (set j (- j 1))
+                          (if (== (nth j c) (cast char 47))
+                              (block (set (nth j c) (cast char 0)) (break)))))
+                      (set w (+ k 1))))))
+            (set ($ (nth i coco_modules) names) c))))
 
   (func coco_module_set_failed ((const char * name) (int failed))
         (if (== name nil) (return))

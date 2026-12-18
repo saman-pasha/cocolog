@@ -199,4 +199,4 @@
 
   (impl-signal)
 
-  (coco-deflibrary "signal" coco_signal_dispatch *signal-prolog*))
+  (coco-deflibrary "signal" coco_signal_dispatch *signal-prolog* nil *signal-predicates*))

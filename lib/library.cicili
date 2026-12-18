@@ -769,6 +769,11 @@
             (let ((int abi . 0) (size_t n0 . #'(coco_module_count)))
               (set abi (code "((int (*)(void)) entry)()"))
               (coco_module_set_foreign n0)
+              ;; the names it defines, where it says them (3.89.0): an
+              ;; object built before says none
+              (let ((void * nf . #'(dlsym h "coco_library_names")))
+                (if (and (!= abi 0) (!= nf nil))
+                    (coco_module_set_names n0 (code "((const char * (*)(void)) nf)()"))))
               (if (== abi 0)
                   (block
                    (snprintf err errlen "%s would not register" path)

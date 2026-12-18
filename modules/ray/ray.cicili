@@ -1154,6 +1154,6 @@
           (return 1)))
 
   (static) (coco-emit-module-dispatch ray_dispatch *ray-predicates*)
-  (coco-deflibrary "ray" ray_dispatch *ray-prolog*)
+  (coco-deflibrary "ray" ray_dispatch *ray-prolog* nil *ray-predicates*)
 
   ) ; source

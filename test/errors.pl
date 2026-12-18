@@ -74,6 +74,7 @@ main :-
     mixed_rows,
     recursive_message,
     near_names,
+    near_foreign,
     text_read_here,
     text_read_own,
     no_rule_said,
@@ -273,6 +274,42 @@ near_names :-
     check('a compound is a goal, and its own predicate is asked first', G9, [written/3]),
     yes_no('$dwim_predicates'(3, _), Y5),
     check('a name that is neither has none', Y5, no),
+    shl(['rm -rf ', D]).
+
+%% ---- what a loaded object defines is near too (3.89.0) ----------------------
+%%
+%% A `.so' module says the names it defines (`coco_library_names': its C
+%% rows and its Coco half's heads), and once the program imported it they
+%% are near an unknown procedure's name, among the program's, as a
+%% library's export is (3.88.0); before the import none is. The toplevel
+%% takes such a name for one that is defined, and corrects nothing. A
+%% child, so that library(tcp) is no import of this process's.
+near_foreign :-
+    section('an unknown procedure names what a loaded object defines'),
+    scratch(D),
+    cocolog(C),
+    atom_concat(D, '/near_so.pl', F1),
+    fixture(F1, [ 'main :- t(tcp_lisen(a, b)), use_module(library(tcp)), t(tcp_lisen(a, b)),',
+                  '    t(tcp_red_all(a, b)), ''$dwim_predicates''(tcp_conect(a, b), P),',
+                  '    format(user_error, ''~w~n'', [P]).',
+                  't(G) :- catch(G, E, true), ( var(E) -> true ; print_message(error, E) ).' ]),
+    sh_join([C, ' --local --no-backtrace run ', F1, ' main 2>&1'], Cmd1),
+    shell(Cmd1, Out1, Rc1),
+    check('the program ends', Rc1, 0),
+    has('before the import nothing is near',
+        'ERROR: catch/3: Unknown procedure: tcp_lisen/2\nERROR: catch/3: Unknown procedure: tcp_lisen/2\n',
+        Out1),
+    has('after it a C row is',
+        'tcp_lisen/2\nERROR:   However, there are definitions for:\nERROR:         tcp_listen/2\n', Out1),
+    has('and a head of its Coco half',
+        'tcp_red_all/2\nERROR:   However, there are definitions for:\nERROR:         tcp_read_all/2\n', Out1),
+    has('each arity, in order', '[tcp_connect/2,tcp_connect/3]', Out1),
+    sh_join(['printf ''use_module(library(tcp)).\\ntcp_sockets(X).\\n'' | ', C,
+             ' --local --no-backtrace 2>&1'], Cmd2),
+    shell(Cmd2, Out2, _),
+    has('the toplevel runs a C row of it as it stands', 'X = [].', Out2),
+    (   sub_atom(Out2, _, _, _, 'Correct to') -> T2 = asked ; T2 = none ),
+    check('...asking no correction', T2, none),
     shl(['rm -rf ', D]).
 
 %% ---- a message printed while it is printed (2.16.0) -------------------------

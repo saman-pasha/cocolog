@@ -1892,11 +1892,31 @@
         (return (and (or lib (or (not (-> p library)) (-> p own)))
                      (or (> (coco_pred_live p) 0) (or (-> p dynamic) (-> p declared))))))
 
+  ;; whether a loaded object names NAME/ARITY among what it defines
+  ;; (`names', 3.89.0): its C rows are no predicate of the store's
+  (static)
+  (func coco_dwim_foreign_has ((const char * name) (u32 arity)) (out int)
+        (for ((size_t i . 0)) (< i (coco_module_count)) ((++ i))
+          (let ((const coco_module * md . #'(coco_module_at i))
+                (const char * p . nil))
+            (if (and (!= md nil) (and (-> md foreign) (!= (-> md names) nil)))
+                (block
+                  (set p (-> md names))
+                  (while (!= (nth 0 p) (cast char 0))
+                    (let ((const char * nm . p) (long ar . 0))
+                      (set p (+ p (+ (strlen p) 1)))
+                      (set ar (strtol p nil 10))
+                      (set p (+ p (+ (strlen p) 1)))
+                      (if (and (== ar (cast long arity)) (== 0 (strcmp nm name))) (return 1))))))))
+        (return 0))
+
   ;; whether cocolog defines NAME/ARITY: a construct, a row of a compiled-in
-  ;; module or of the engine, or a predicate of the store, a library's too
+  ;; module or of the engine, a loaded object's own, or a predicate of the
+  ;; store, a library's too
   (static)
   (func coco_dwim_has ((coco_dwim_acc * a) (const char * name) (u32 arity)) (out int)
         (if (or (coco_b_construct_claims name arity) (coco_b_tier1_claims name arity)) (return 1))
+        (if (coco_dwim_foreign_has name arity) (return 1))
         (let ((u64 id1 . #'(coco_dwim_atom (-> a m) name)) (size_t pi . 0))
           (if (== id1 0) (return 0))
           (if (>= (coco_builtin_index (-> a m) (- id1 1) arity) 0) (return 1))
@@ -1937,6 +1957,31 @@
 
   (static) (coco-emit-dwim-library coco_dwim_library)
 
+  ;; each name a loaded object defines (`names', 3.89.0) of a module the
+  ;; program imported, kept as a library's export is: a `.so' library is
+  ;; one swipl's props table has no row of, so its loader keeps its names
+  (static)
+  (func coco_dwim_foreign ((coco_dwim_acc * a))
+        (for ((size_t i . 0)) (< i (coco_module_count)) ((++ i))
+          (let ((const coco_module * md . #'(coco_module_at i))
+                (const char * p . nil))
+            (if (and (!= md nil) (and (-> md foreign) (!= (-> md names) nil)))
+                (block
+                  (set p (-> md names))
+                  (while (!= (nth 0 p) (cast char 0))
+                    (let ((const char * name . p) (long ar . 0))
+                      (set p (+ p (+ (strlen p) 1)))
+                      (set ar (strtol p nil 10))
+                      (set p (+ p (+ (strlen p) 1)))
+                      ;; a name swipl's table rows is offered where that row
+                      ;; says (`coco_dwim_system', `coco_dwim_library'), once
+                      (if (and (>= ar 0) (<= ar 2147483647))
+                          (let ((const char * imp . "") (const char * impl . "")
+                                (const char * spec . ""))
+                            (if (not (coco_swipl_props name (cast u32 ar) (aof imp) (aof impl)
+                                                       (aof spec)))
+                                (coco_dwim_offer_lib a name (cast u32 ar) (-> md name))))))))))))
+
   ;; the program's predicates whose names are near
   (static)
   (func coco_dwim_program ((coco_dwim_acc * a))
@@ -1971,6 +2016,7 @@
           (coco_dwim_system a)
           (coco_dwim_program a)
           (coco_dwim_library a)
+          (coco_dwim_foreign a)
           (if (and (!= (-> a qd) (-> a q)) (!= (-> a qd) qbuf))
               (free (cast (char *) (-> a qd))))
           (set (-> a qd) nil))

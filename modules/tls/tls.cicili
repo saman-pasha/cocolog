@@ -685,4 +685,4 @@
 
   (extern-c
     (coco-emit-module-dispatch coco_tls_dispatch *tls-predicates*)
-    (coco-deflibrary "tls" coco_tls_dispatch *tls-prolog*)))
+    (coco-deflibrary "tls" coco_tls_dispatch *tls-prolog* nil *tls-predicates*)))

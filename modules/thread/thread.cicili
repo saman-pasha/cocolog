@@ -1308,4 +1308,4 @@
 
   (static) (coco-emit-module-dispatch th_dispatch *thread-predicates*)
 
-  (coco-deflibrary "thread" th_dispatch *thread-prolog*))
+  (coco-deflibrary "thread" th_dispatch *thread-prolog* nil *thread-predicates*))

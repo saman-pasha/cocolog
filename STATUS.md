@@ -27121,3 +27121,72 @@ run (ask first).
 Checked again: `-- errors` GREEN too, and by hand against swipl for nine
 names (`nothere`, `ok`, `ok.pl`, `both` beside `both.pl`, a directory, `d d`,
 `no'q`, `a\b`, an absolute path): the same lines and exit codes.
+
+## A loaded object's names are near an unknown procedure's (3.89.0)
+
+NOTDONE.md's item under "The suggestions after an unknown procedure": a
+loadable module's predicates (a `.so`) were never offered. After
+`use_module(library(tcp))`, `tcp_lisen(a, b)` said its unknown procedure and
+nothing more; now it ends
+
+    ERROR:   However, there are definitions for:
+    ERROR:         tcp_listen/2
+
+as a library's export the program imported is offered since 3.88.0 -- swipl's
+dwim walks user, which holds what a use_module/1 imported into it, a foreign
+library's predicates among them.
+
+A module's dispatcher is a function that answers a goal; nothing could ask
+it what names it holds. So the SDK's `coco-deflibrary` takes the
+dispatcher's table as a fifth argument (lib/sdk.cicili; every in-tree module
+that uses the macro passes it, `nil` for no init) and writes a second
+symbol beside `coco_library_entry`: `coco_library_names`, one text of
+`Name/Arity` words -- the table's C rows and the heads of the module's Coco
+half, a scan of its clauses at transpile time (`coco-sdk-heads`), no `$`
+name. The loader asks for it after the entry (`lb_load_so`) and the registry
+keeps a copy, its separators NULs (`names`, `coco_module_set_names`, the
+field appended). An object built before 3.89.0 has no such symbol, and the
+ABI version stays 1: an older interpreter never looks for it, and a newer
+one offers none of an older object's names.
+
+lib/builtins-db.cicili: `coco_dwim_foreign` offers each name a loaded object
+holds whose name is near, of a module the program imported
+(`coco_imp_has_locked`, by the module's name, as `use_module(library(tcp))`
+notes `tcp`), listed among the program's; a name swipl's props table has a
+row of (library(stream)'s write/2) is left to the walk that row belongs to.
+`coco_dwim_has` -- "cocolog defines it" -- answers for a loaded object's
+names too (`coco_dwim_foreign_has`): without it the toplevel took a C row
+of an imported module for an unknown goal and asked `Correct to:
+"tcp_sockets(X)"?` of `tcp_sockets(X)` itself, as the list now held it. So
+once library(stream) is loaded swipl's system write/2 is offered for
+`wrte/2`, where cocolog defines it.
+
+Not done: a module whose entry is written by hand (torch, tensorflow,
+opencv, bigint: C++, whose entry is no `coco-deflibrary`) says no names; a
+helper of a Coco half that is no `$` name is offered as any of its heads is
+(`tcp_read_all_/3`), as one namespace makes it callable; and what a call
+autoloads (library(stream) at a first open/3) is still no import, the item
+3.88.0 left.
+
+test/errors.pl's `near_foreign` holds tcp's C row and its Coco half's head
+after the import and none before, `'$dwim_predicates'/2`'s two arities, and
+the toplevel running `tcp_sockets(X)` with no correction asked.
+
+The cost: none on any path but an unknown procedure's message and the
+REPL's correction, which walk the loaded objects' names; a loaded object
+keeps one copy of its text.
+
+PROVED: `cocolog -s test/run.pl -- errors`, `-- library`, `-- tcp` and
+`-- stream` GREEN on the rebuilt binary and modules (`make`, `make
+modules`: every `.so` built here exports `coco_library_names` but bigint's);
+test/files/dwim.pl, dwim_import.pl and dwim_wide.pl agree with swipl 9.0.4
+(182, 28 and 37 lines); `sh tools/cocolint/lint.sh test/errors.pl` 0 HARD,
+0 WARN; `sh tools/cocolint/tool.sh card --check` 23 rows, 33 cites all
+anchored, after moving N1's and D3's lib/library.cicili ranges by the five
+lines the loader gained. The full suite not run (ask first).
+
+Checked again on the rebuilt binary and modules: `-- lint`, `module`,
+`files`, `thread`, `process`, `os`, `stream`, `tcp`, `signal`, `text`,
+`regex`, `curl`, `library`, `errors`, `repl`, `script`, `argv`,
+`directives`, `websocket` and `httpd` GREEN; a tcp.so built by 3.82.1
+loads and runs in this binary and offers no names, as before.

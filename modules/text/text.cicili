@@ -343,4 +343,4 @@
   (decl-text)
   (impl-text)
 
-  (coco-deflibrary "text" coco_x_dispatch *text-prolog*))
+  (coco-deflibrary "text" coco_x_dispatch *text-prolog* nil *text-predicates*))

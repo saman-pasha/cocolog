@@ -870,4 +870,4 @@
   ;;; The one symbol the loader calls. `use_module(library(tcp))' finds
   ;;; tcp.so on the library path, dlopens it, and this registers the C half
   ;;; and the Coco half exactly as the linked-in registration did.
-  (coco-deflibrary "tcp" coco_t_dispatch *tcp-prolog*))
+  (coco-deflibrary "tcp" coco_t_dispatch *tcp-prolog* nil *tcp-predicates*))

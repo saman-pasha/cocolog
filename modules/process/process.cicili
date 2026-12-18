@@ -481,4 +481,4 @@
   (decl-process)
   (impl-process)
 
-  (coco-deflibrary "process" coco_p_dispatch *process-prolog*))
+  (coco-deflibrary "process" coco_p_dispatch *process-prolog* nil *process-predicates*))

@@ -1215,4 +1215,4 @@
   (decl-regex)
   (impl-regex)
 
-  (coco-deflibrary "regex" rx_dispatch *regex-prolog*))
+  (coco-deflibrary "regex" rx_dispatch *regex-prolog* nil *regex-predicates*))

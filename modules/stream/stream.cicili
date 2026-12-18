@@ -2361,6 +2361,6 @@
         (return 1))
 
   (static) (coco-emit-module-dispatch st_dispatch *stream-predicates*)
-  (coco-deflibrary "stream" st_dispatch *stream-prolog* st_init)
+  (coco-deflibrary "stream" st_dispatch *stream-prolog* st_init *stream-predicates*)
 
   ) ; source

@@ -23,8 +23,10 @@ that entry has the detail.
     first call of append/3 imports it into user, and then suggests it;
     cocolog's call imports nothing (COMPAT.md's current_predicate/1 row),
     so only a load that named the library makes its exports near.
-  - Predicates of a loadable module (a `.so`) are never suggested, nor
-    predicates a remote store holds that this process has not read.
+  - A loadable module whose entry is written by hand (torch, tensorflow,
+    opencv, bigint) says no names, so its predicates are never suggested
+    (3.89.0); nor are predicates a remote store holds that this process has
+    not read.
 - **An embedding library: `libcocolog` with `cocolog.h`** (the owner's ask,
   2026-11-29). There is no library a C program can link to call cocolog,
   and no header. swipl ships libswipl and `SWI-Prolog.h`, where
@@ -281,6 +283,11 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- A loadable module's predicates (a `.so` built with `coco-deflibrary`)
+  are among the suggestions after an unknown procedure once the program
+  imported the module: its C rows and its Coco half's heads, which the
+  object names in `coco_library_names` (3.89.0).
 
 - A `-s` script that is not there says swipl's `script_file `F' does not
   exist` under `Prolog initialisation failed:`, exit 1, and `-s F` reads

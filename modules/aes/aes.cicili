@@ -318,4 +318,4 @@
 
   (extern-c
     (coco-emit-module-dispatch coco_aes_dispatch *aes-predicates*)
-    (coco-deflibrary "aes" coco_aes_dispatch *aes-prolog*)))
+    (coco-deflibrary "aes" coco_aes_dispatch *aes-prolog* nil *aes-predicates*)))

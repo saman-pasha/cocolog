@@ -666,4 +666,4 @@
 
   (extern-c
     (coco-emit-module-dispatch coco_x509_dispatch *x509-predicates*)
-    (coco-deflibrary "x509" coco_x509_dispatch *x509-prolog*)))
+    (coco-deflibrary "x509" coco_x509_dispatch *x509-prolog* nil *x509-predicates*)))
