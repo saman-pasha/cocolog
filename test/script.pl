@@ -110,7 +110,21 @@ missing(D) :-
     cocolog_run(Args1, _, Rc1),
     check('a missing file exits 1', Rc1, 1),
     cocolog_run('-s >/dev/null 2>&1', _, Rc2),
-    check('-s with no file exits 1', Rc2, 1).
+    check('-s with no file exits 1', Rc2, 1),
+    %% swipl's script load says a name it finds nothing for as a
+    %% script_file (3.88.2; through 3.88.1 `cocolog: -s: no such file: F')
+    sh_join(['-s ', F, ' 2>&1'], Args3),
+    cocolog_run(Args3, T3, Rc3),
+    format(atom(W3), "ERROR: Prolog initialisation failed:\nERROR: script_file `'~w'' does not exist", [F]),
+    check('a missing file says swipl''s script_file line', T3, W3),
+    check('...and exits 1', Rc3, 1),
+    %% and looks for F.pl as swipl's does: `-s found' reads found.pl
+    atom_concat(D, '/found.pl', F4),
+    fixture(F4, ['main :- write(found), nl.']),
+    atom_concat(D, '/found', B4),
+    sh_join(['-s ', B4, ' 2>&1'], Args4),
+    cocolog_run(Args4, T4, Rc4),
+    check('-s F reads F.pl, as swipl''s script load', T4-Rc4, found-0).
 
 %% A SCRIPT'S OWN EXPANSION HOOKS ARE ASKED OF ITS CLAUSES (3.49.1), as
 %% `swipl script.pl' asks them: the clauses after a goal_expansion/2 clause

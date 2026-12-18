@@ -474,7 +474,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "3.88.1"))
+  (func coco_version_text () (out const char *) (return "3.88.2"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -1040,43 +1040,59 @@
           (coco_bt_say m 0)
           (return 1)))
 
+  ;;; S as a quoted atom's text into OUT, a quote and a backslash escaped
+  ;;; (39 and 92), so a script's name reads back as the name whatever it
+  ;;; holds; OUT holds twice S and three more. 0 where it does not fit.
+  (static)
+  (func script_quote ((const char * s) (char * out) (size_t cap)) (out int)
+        (let ((size_t j . 0))
+          (if (< cap 3) (return 0))
+          (set (nth j out) (cast char 39))
+          (++ j)
+          (for ((size_t i . 0)) (!= (nth i s) (cast char 0)) ((++ i))
+            (if (>= (+ j 4) cap)
+                (block (set (nth 0 out) (cast char 0)) (return 0)))
+            (if (or (== (nth i s) (cast char 39)) (== (nth i s) (cast char 92)))
+                (block (set (nth j out) (cast char 92)) (++ j)))
+            (set (nth j out) (nth i s))
+            (++ j))
+          (set (nth j out) (cast char 39))
+          (++ j)
+          (set (nth j out) (cast char 0))
+          (return 1)))
+
   (func cmd_script ((const char * file)) (out int)
         (let ((coco_machine m) (coco_store st) (coco_engine e) (coco_zg z) (coco_zt zt)
-              (char goal [4200]) (int rc . 1) (int batched . 0)
+              (char goal [8400]) (int rc . 1) (int batched . 0)
               (int halted . 0) (int halt_code . 0) (int ended . 0))
           (if (> (strlen file) 4096)
               (block (fprintf stderr "cocolog: -s: the path is too long\n") (return 1)))
-          ;; A FILE THAT IS NOT THERE IS NOT A PROLOG ERROR, and should not
-          ;; come out as one. The script's load and its `main' are one goal
-          ;; here -- `use_module(F), main' -- so a missing file would reach
-          ;; the toplevel as an uncaught exception and exit 2, the code that
-          ;; means "the program threw". It is a usage mistake: say so, and
-          ;; exit 1 as this command always has.
-          (let ((FILE * probe . #'(fopen file "rb")))
-            (if (== probe nil)
-                (block (fprintf stderr "cocolog: -s: no such file: %s\n" file) (return 1)))
-            (fclose probe))
+          (host-machine (aof m) 2)
           ;; THE LOAD, AND THEN `main' (3.1.0; through 3.0 one goal,
           ;; `use_module(F), main'): a ball a directive threw that is no
           ;; error(_, _) ends the load, as swipl's does, and says so as
           ;; swipl's script load does -- `Prolog initialisation failed', and
           ;; exit 1 -- and `main' then runs as swipl's `-g main' does, under
-          ;; catch/3 (`rootn' 5)
-          (snprintf goal (sizeof goal) "use_module('%s')" file)
-          (host-machine (aof m) 2)
-          ;; A SCRIPT THAT IS A DIRECTORY (3.88.1): swipl's script load asks
-          ;; absolute_file_name/3 for a file to read, and a directory of the
-          ;; name, with no FILE.pl or FILE.prolog beside it, is no file --
+          ;; catch/3 (`rootn' 5).
+          ;; A SCRIPT IS LOOKED FOR AS swipl's SCRIPT LOAD LOOKS (3.88.2):
+          ;; absolute_file_name/3 of a script_file, F.pl, F.prolog, then F,
+          ;; which is use_module/1's own search (`lb_resolve': no file is
+          ;; being read, so the working directory's) -- `-s f' reads f.pl.
+          ;; What it finds nothing readable for -- a name not there at all, a
+          ;; directory (3.88.1), a file it may not read -- is
           ;; existence_error(script_file, F), said `script_file `F' does not
-          ;; exist', never the `file ... (is a directory)' of use_module/1,
-          ;; which an include/1 of a directory still says. The load is the
-          ;; same search as use_module/1's (`lb_resolve', `lb_resolve_dir':
-          ;; no file is being read, so the working directory's)
-          (let ((char found [4096]))
-            (if (and (not (lb_resolve (aof m) file found (sizeof found)))
-                     (lb_resolve_dir (aof m) file found (sizeof found)))
-                (snprintf goal (sizeof goal)
-                          "throw(error(existence_error(script_file, '%s'), _))" file)))
+          ;; exist' under `Prolog initialisation failed:', exit 1, never the
+          ;; `file ... (is a directory)' of use_module/1, which an include/1
+          ;; of a directory still says. Through 3.88.1 a name not there as
+          ;; written was cocolog's own `cocolog: -s: no such file: F', f.pl
+          ;; beside it too. The name goes into the goal quoted, a quote and
+          ;; a backslash in it escaped (`script_quote')
+          (let ((char found [4096]) (char q [8200]))
+            (script_quote file q (sizeof q))
+            (if (lb_resolve (aof m) file found (sizeof found))
+                (snprintf goal (sizeof goal) "use_module(%s)" q)
+              (snprintf goal (sizeof goal)
+                        "throw(error(existence_error(script_file, %s), _))" q)))
           (coco_store_init (aof st))
           (coco_engine_init (aof e) (aof m) (aof st))
           (set ($ e max_steps) 0)

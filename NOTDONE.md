@@ -18,10 +18,6 @@ that entry has the detail.
   library's source, whose `module/2` makes the rest of the including file
   that module's. library(flow/chart) and cocolint read nothing for it
   either.
-- **The `-s` script's name** (3.88.1). A script that is not there says
-  cocolog's usage line, `cocolog: -s: no such file: F`, where swipl says
-  `script_file `F' does not exist` under `Prolog initialisation failed:`;
-  and `-s F` reads F as written, where swipl's script load finds F.pl too.
 - **The suggestions after an unknown procedure** (3.3.0):
   - A library predicate a CALL autoloaded is not suggested (3.88.0). swipl's
     first call of append/3 imports it into user, and then suggests it;
@@ -286,6 +282,11 @@ named, and most have a row in COMPAT.md.
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
 
+- A `-s` script that is not there says swipl's `script_file `F' does not
+  exist` under `Prolog initialisation failed:`, exit 1, and `-s F` reads
+  F.pl as swipl's script load does (3.88.2). A name with a quote in it is
+  written with the engine's doubled quote, `'no''q'`, where swipl's is
+  `'no\'q'`: the engine's own messages keep it.
 - A directory named as the `-s` script says swipl's `script_file `F' does
   not exist`, with no `(is a directory)` comment, which an include of it
   keeps (3.88.1).

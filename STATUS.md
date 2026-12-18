@@ -27079,3 +27079,45 @@ tools/cocolint/tool.sh card --check` 23 rows, 33 cites all anchored;
 checked again with `-- directives` GREEN, and by hand against swipl for
 `dd`, `d d` and an absolute path: the same lines and exit 1. The full
 suite not run (ask first).
+
+## A missing `-s` script says swipl's script_file line, and F.pl is found (3.88.2)
+
+NOTDONE.md's item "The `-s` script's name", which 3.88.1 left: a script not
+there as written said cocolog's own usage line,
+
+    cocolog: -s: no such file: nothere
+
+where swipl 9.0.4's script load says
+
+    ERROR: Prolog initialisation failed:
+    ERROR: script_file `nothere' does not exist
+
+and exits 1; and `cocolog -s ok`, with ok.pl beside it, said the same usage
+line where `swipl -s ok` reads ok.pl. `cmd_script` in cocolog.cicili drops
+its fopen(3) probe and asks use_module/1's own search (`lb_resolve`: F.pl,
+F.prolog, then F, the working directory's): found, the load is
+`use_module(F)` as before; not found -- not there, a directory (3.88.1's
+case, the same goal now), a file it may not read -- the load's goal raises
+existence_error(script_file, F), which `script_load_ended` says. Exit 1, as
+before and as swipl's. The name goes into the goal quoted with its quotes
+and backslashes escaped (`script_quote`); through 3.88.1 a name with a quote
+in it was no goal that read.
+
+Not swipl's: a name with a quote in it is said with the engine's doubled
+quote, `'no''q'`, where swipl writes `'no\'q'` (the engine's own messages
+keep the doubled quote; CLAUDE.md, the bullet on floats).
+
+test/script.pl's `missing` section holds the line, the exit and `-s found`
+reading found.pl; on 3.88.1 both said the usage line.
+
+PROVED: `cocolog -s test/run.pl -- lint`, `-- script`, `-- library`, `--
+argv` and `-- directives` GREEN on the rebuilt binary (default embedded
+release build); `sh tools/cocolint/lint.sh test/script.pl` 0 HARD, 0 WARN;
+`sh tools/cocolint/tool.sh card --check` 23 rows, 33 cites all anchored; by
+hand against swipl for `ok`, `nothere`, `no'q`, `a\b`, a directory and an
+absolute path: the same lines and exits but the quote. The full suite not
+run (ask first).
+
+Checked again: `-- errors` GREEN too, and by hand against swipl for nine
+names (`nothere`, `ok`, `ok.pl`, `both` beside `both.pl`, a directory, `d d`,
+`no'q`, `a\b`, an absolute path): the same lines and exit codes.
