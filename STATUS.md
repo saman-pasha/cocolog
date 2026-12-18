@@ -26947,3 +26947,52 @@ binaries GREEN on a rebuilt binary; the case RED on 3.82.1 (86 lines differ
 from swipl's); `sh tools/cocolint/lint.sh test/files/text_positions.pl`
 0 HARD, 0 WARN; `sh tools/cocolint/tool.sh card --check` 23 rows, 33 cites
 all anchored. The full suite not run (ask first).
+
+## An unknown procedure's near names past ASCII, as swipl's (3.87.1)
+
+NOTDONE.md's item under "The suggestions after an unknown procedure": a
+name past ASCII was compared byte by byte, its UTF-8. swipl's dwimMatch
+(pl-dwim.c, 9.0.4) compares the bytes stringAtom() hands it, which are not
+characters either: an atom whose characters are all at most U+00FF is its
+Latin-1, a byte a character, and any other is WIDE, its pl_wchar_t array
+read as a C string -- the first character's bytes, least first, up to the
+first zero byte. So in swipl `cafe` is one character off `café` (cocolog
+offered nothing), and `αβ`, `αβδ` and `αxyzq` are all the bytes B1 03, as
+`αβγ` and `αxyzw` are: each is offered for each (cocolog offered `αβγ` for
+`αβδ` alone, by its UTF-8). A byte's class is its row of swipl's
+_PL_char_types, where Latin-1's letters are small or capital and so begin a
+sub-word: `État_ab` is offered `abÉtat`.
+
+`coco_dwim_bytes` in lib/builtins-db.cicili makes those bytes (the name
+itself where it is ASCII, its Latin-1 in a buffer of the caller's -- malloc'd
+past 256 bytes, a refusal finishing the machine -- or at most three bytes of
+its first character); `coco_dwim_collect` makes the goal's once
+(`coco_dwim_acc`'s new last member, `qd`) and `coco_dwim_near` each
+candidate's, for the system's names and the program's alike, and the
+REPL's correction with them. `coco_dwim_small` and `coco_dwim_capital` are
+swipl's table's rows (`_` a capital, which no path asks), `coco_dwim_lower`
+makeLower, A-Z alone. The list's order and every name it shows are as they
+were.
+
+test/files/dwim_wide.pl holds 37 lines to swipl 9.0.4. The file is ASCII,
+each name made from its code points and each line printed ASCII (a code
+past it `<HEX>`), and so it agrees under any locale: swipl reads a UTF-8
+file in a locale that is not UTF-8 (LANG unset, or C) as Latin-1 bytes --
+`café` five characters, `caf` and the two of Ã©, `α` the two of Î± -- and those are other
+atoms with other near names, which is what a check against swipl's reading
+of UTF-8 source in the C locale finds; with the atoms made from code points
+swipl answers each line alike under C and C.UTF-8 (`'$dwim_predicate'/2`
+asked directly, too). On 3.87.0 the `cafe`, `αβ` and `αxyzq` lines differ.
+
+The cost: none on any path but an unknown procedure's message and the
+REPL's correction; an ASCII name is scanned once more there.
+
+PROVED: `cocolog -s test/files.pl` GREEN, `dwim` and `dwim_wide` agreeing
+with SWI, and `dwim_wide` under LANG unset and under LC_ALL=C.UTF-8 alike;
+`cocolog -s test/run.pl -- errors`, `-- repl`, `-- files` GREEN on the
+rebuilt binary (default embedded release build), and again with `-- lint`
+on a second rebuild; the case RED on 3.82.1 (11 lines differ from
+swipl's); `sh tools/cocolint/lint.sh
+test/files/dwim_wide.pl` 0 HARD, 0 WARN; `sh tools/cocolint/tool.sh card
+--check` 23 rows, 33 cites all anchored. The full suite not run (ask
+first).

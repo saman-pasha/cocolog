@@ -23,8 +23,6 @@ that entry has the detail.
     it. swipl also suggests one after its autoload has loaded it.
   - Predicates of a loadable module (a `.so`) are never suggested, nor
     predicates a remote store holds that this process has not read.
-  - A name past ASCII is compared byte by byte, where swipl compares
-    characters. This one has not been re-checked since 3.3.0.
 - **An embedding library: `libcocolog` with `cocolog.h`** (the owner's ask,
   2026-11-29). There is no library a C program can link to call cocolog,
   and no header. swipl ships libswipl and `SWI-Prolog.h`, where
@@ -285,6 +283,9 @@ named, and most have a row in COMPAT.md.
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
 
+- A name past ASCII in the suggestions after an unknown procedure is
+  compared by the bytes swipl's dwimMatch reads: Latin-1 for a name of
+  characters up to U+00FF, a wide name's first character's bytes (3.87.1).
 - `subterm_positions(P)` of a text's read: `read_term_from_atom/3` and
   `term_string/3` bind P to swipl's positions (3.87.0).
 - The REPL corrects a goal whose name is near a defined predicate of its

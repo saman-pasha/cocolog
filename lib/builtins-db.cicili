@@ -1673,17 +1673,25 @@
   ;;; long: one character differs, or two next to each other are swapped,
   ;;; or one is inserted. Or, over the whole names, the sub-words are
   ;;; separated differently (`aB', `a_b', `ab'), or two sub-words next to
-  ;;; each other are swapped (`exists_file', `file_exists'). A byte past
-  ;;; 127 is neither small nor capital; swipl's table knows Latin-1's, which
-  ;;; it keeps such a name in.
+  ;;; each other are swapped (`exists_file', `file_exists'). The match
+  ;;; reads the bytes swipl's stringAtom() hands it (`coco_dwim_bytes'), and
+  ;;; a byte's class is its row of swipl's _PL_char_types (pl-ctype.c):
+  ;;; small a-z and Latin-1's small letters, capital A-Z, `_' and Latin-1's
+  ;;; capitals; a small one is made of a capital only for A-Z (makeLower).
   (static) (inline)
-  (func coco_dwim_small ((int c)) (out int) (return (and (>= c 97) (<= c 122))))
+  (func coco_dwim_small ((int c)) (out int)
+        (return (or (and (>= c 97) (<= c 122))
+                    (or (or (== c 170) (or (== c 181) (== c 186)))
+                        (and (>= c 223) (!= c 247))))))
 
   (static) (inline)
-  (func coco_dwim_capital ((int c)) (out int) (return (and (>= c 65) (<= c 90))))
+  (func coco_dwim_capital ((int c)) (out int)
+        (return (or (and (>= c 65) (<= c 90))
+                    (or (== c 95) (and (and (>= c 192) (<= c 222)) (!= c 215))))))
 
   (static) (inline)
-  (func coco_dwim_lower ((int c)) (out int) (return (? (coco_dwim_capital c) (+ c 32) c)))
+  (func coco_dwim_lower ((int c)) (out int)
+        (return (? (and (>= c 65) (<= c 90)) (+ c 32) c)))
 
   (static) (inline)
   (func coco_dwim_at ((const char * s) (size_t i)) (out int)
@@ -1783,6 +1791,48 @@
           (if (coco_dwim_separated str1 str2) (return 1))
           (return (coco_dwim_words_swapped str1 str2))))
 
+  ;;; THE BYTES swipl's stringAtom() GIVES dwimMatch FOR NAME (3.87.1):
+  ;;; NAME itself where it is ASCII; where every character is at most
+  ;;; U+00FF, its Latin-1, a byte a character, as swipl keeps such an atom;
+  ;;; else the atom is wide, and swipl's C string is its pl_wchar_t array
+  ;;; read as bytes -- the first character's, least first, up to the first
+  ;;; zero, which a character past U+00FF always has by its fourth byte. So
+  ;;; `αβ' is the two bytes B1 03, as `αxyzw' is, and swipl takes the two
+  ;;; for one name. BUF holds CAP bytes, CAP at least 4; a Latin-1 form it
+  ;;; has no room for is malloc'd, which the caller frees, and nil where
+  ;;; that is refused, the machine finished.
+  (static)
+  (func coco_dwim_bytes ((coco_machine * m) (const char * name) (char * buf) (size_t cap))
+        (out const char *)
+        (let ((size_t n . #'(strlen name)) (size_t i . 0) (size_t k . 0)
+              (int ascii . 1) (int wide . 0) (i64 c . 0) (char * out . buf))
+          (for ((size_t j . 0)) (< j n) ((++ j))
+            (if (>= (coco_dwim_at name j) 128) (block (set ascii 0) (break))))
+          (if ascii (return name))
+          (while (< i n)
+            (if (> (coco_utf8_get name n (aof i)) 255) (block (set wide 1) (break))))
+          (set i 0)
+          (if wide
+              (block
+                (set c (coco_utf8_get name n (aof i)))
+                (while (and (< k 3) (!= (bitand c 255) 0))
+                  (set (nth k buf) (cast char (bitand c 255)))
+                  (set c (>> c 8))
+                  (set k (+ k 1)))
+                (set (nth k buf) (cast char 0))
+                (return buf)))
+          (if (>= n cap)
+              (block
+                (set out (cast (char *) (malloc (+ n 1))))
+                (if (== out nil) (block (coco_oom m) (return nil)))))
+          (while (< i n)
+            (set c (coco_utf8_get name n (aof i)))
+            (if (== c 0) (break))
+            (set (nth k out) (cast char c))
+            (set k (+ k 1)))
+          (set (nth k out) (cast char 0))
+          (return out)))
+
   ;;; ONE PREDICATE NEAR THE NAME, and the list being made of them
   (struct coco_dwim_hit
     (member const char * name)
@@ -1797,7 +1847,10 @@
     (member size_t n)
     (member size_t cap)
     ;; the arity of the goal Q names: its own predicate is asked first
-    (member u32 zar))
+    (member u32 zar)
+    ;; Q's bytes as swipl's dwimMatch reads them (`coco_dwim_bytes'), set
+    ;; by `coco_dwim_collect' for its walk; nil, nothing is near
+    (member const char * qd))
 
   ;; a growth refused leaves the list as it is: a shorter list, never a
   ;; wrong one
@@ -1854,9 +1907,20 @@
 
   ;; one of swipl's system predicates, kept when its name is near and
   ;; cocolog defines it
+  ;; whether NAME is near the goal's, by the bytes swipl compares
+  (static)
+  (func coco_dwim_near ((coco_dwim_acc * a) (const char * name)) (out int)
+        (let ((char buf [256]) (const char * nd . nil) (int r . 0))
+          (if (== (-> a qd) nil) (return 0))
+          (set nd (coco_dwim_bytes (-> a m) name buf (sizeof buf)))
+          (if (== nd nil) (return 0))
+          (set r (coco_dwim_match (-> a qd) nd))
+          (if (and (!= nd name) (!= nd buf)) (free (cast (char *) nd)))
+          (return r)))
+
   (static)
   (func coco_dwim_offer ((coco_dwim_acc * a) (const char * name) (u32 arity))
-        (if (and (coco_dwim_match (-> a q) name) (coco_dwim_has a name arity))
+        (if (and (coco_dwim_near a name) (coco_dwim_has a name arity))
             (coco_dwim_add a name arity 1)))
 
   (static) (coco-emit-dwim-system coco_dwim_system)
@@ -1872,7 +1936,7 @@
               (if (coco_dwim_defined p 0)
                   (block
                     (set name (coco_atom_name (-> a m) (-> p name)))
-                    (if (and (!= (nth 0 name) (coco-ch "$")) (coco_dwim_match (-> a q) name))
+                    (if (and (!= (nth 0 name) (coco-ch "$")) (coco_dwim_near a name))
                         (coco_dwim_add a name (-> p arity) 0))))))))
 
   ;; the system's before the program's, each by arity, then by name: the
@@ -1890,8 +1954,13 @@
   (func coco_dwim_collect ((coco_dwim_acc * a))
         (if (coco_dwim_has a (-> a q) (-> a zar))
             (block (coco_dwim_add a (-> a q) (-> a zar) 0) (return)))
-        (coco_dwim_system a)
-        (coco_dwim_program a)
+        (let ((char qbuf [256]))
+          (set (-> a qd) (coco_dwim_bytes (-> a m) (-> a q) qbuf (sizeof qbuf)))
+          (coco_dwim_system a)
+          (coco_dwim_program a)
+          (if (and (!= (-> a qd) (-> a q)) (!= (-> a qd) qbuf))
+              (free (cast (char *) (-> a qd))))
+          (set (-> a qd) nil))
         (if (> (-> a n) 1)
             (qsort (-> a v) (-> a n) (sizeof coco_dwim_hit) coco_dwim_cmp)))
 
