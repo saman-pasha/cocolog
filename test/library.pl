@@ -417,6 +417,18 @@ includes(D) :-
     sh_join(['-s ', Script6, ' 2>&1'], A6), cocolog_run(A6, T6, _),
     ( sub_atom(T6, _, _, _, Long6), sub_atom(T6, _, _, _, 'does not exist') -> R6 = whole ; R6 = T6 ),
     check('...and says it whole', R6, whole),
+    %% a script that is a directory is no script_file, as swipl's script
+    %% load says, where an include of it keeps `(is a directory)' (3.88.1)
+    atom_concat(D, '/sdir', SDir8), make_directory(SDir8),
+    sh_join(['-s ', SDir8, ' 2>&1'], A8), cocolog_run(A8, T8, X8),
+    format(atom(W8), "ERROR: Prolog initialisation failed:\nERROR: script_file `'~w'' does not exist", [SDir8]),
+    check('-s: a script that is a directory says swipl''s script_file line', T8, W8),
+    check('...and exits 1, as swipl''s', X8, 1),
+    atom_concat(D, '/incdir.pl', IncDir9), format(atom(I9), ":- include('~w').", [SDir8]),
+    fixture(IncDir9, [I9, 'main :- true.']),
+    sh_join(['-s ', IncDir9, ' 2>&1'], A9), cocolog_run(A9, T9, _),
+    ( sub_atom(T9, _, _, _, '(is a directory)') -> R9 = said ; R9 = T9 ),
+    check('...where an include of the directory says it is one', R9, said),
     %% library(Name) names a file on the library path, read where the
     %% directive stands as any other
     atom_concat(D, '/plib/incl_lib.pl', Lib7), fixture(Lib7, ['from_lib(yes).']),

@@ -27039,3 +27039,43 @@ test/files/dwim_import.pl` 0 HARD, 0 WARN; `sh tools/cocolint/tool.sh card
 --check` 23 rows, 33 cites all anchored; checked again with `-- lint` and
 `-- library` GREEN, the case RED on 3.82.1 (19 lines differ from swipl's).
 The full suite not run (ask first).
+
+## A script that is a directory says swipl's script_file line (3.88.1)
+
+NOTDONE.md's item under "Not re-checked": `cocolog -s DIR`, DIR a directory
+with no DIR.pl or DIR.prolog beside it, said use_module/1's
+
+    ERROR: Prolog initialisation failed:
+    ERROR: file `dd' does not exist (is a directory)
+
+where swipl 9.0.4's script load, which asks absolute_file_name/3 for a
+script_file, says
+
+    ERROR: Prolog initialisation failed:
+    ERROR: script_file `dd' does not exist
+
+the name written quoted where it needs quotes (`'/tmp/dd'`, `'d d'`), exit
+1 in both. `cmd_script` in cocolog.cicili asks the load's own search first
+(`lb_resolve`, then `lb_resolve_dir`, from the working directory, as no
+file is being read), and for a directory raises
+existence_error(script_file, F) as the load's goal, which
+`script_load_ended` says as any ball that ends a script's load. A DIR.pl
+beside the directory is still the script, as in swipl, and an include/1 of
+a directory keeps `(is a directory)`, as swipl's include says it.
+
+Left as it was: a name that is not there at all is still cocolog's own
+usage line, `cocolog: -s: no such file: F`, where swipl says the same
+script_file line; and `-s F` takes F as written, where swipl's script load
+finds F.pl too.
+
+test/library.pl's include section holds the line and the exit, and the
+include's comment beside it; red on 3.88.0, whose line was the `file ...
+(is a directory)` one.
+
+PROVED: `cocolog -s test/run.pl -- library`, `-- script`, `-- argv` and
+`-- lint` GREEN on the rebuilt binary (default embedded release build);
+`sh tools/cocolint/lint.sh test/library.pl` 0 HARD, 0 WARN; `sh
+tools/cocolint/tool.sh card --check` 23 rows, 33 cites all anchored;
+checked again with `-- directives` GREEN, and by hand against swipl for
+`dd`, `d d` and an absolute path: the same lines and exit 1. The full
+suite not run (ask first).

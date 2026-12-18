@@ -18,6 +18,10 @@ that entry has the detail.
   library's source, whose `module/2` makes the rest of the including file
   that module's. library(flow/chart) and cocolint read nothing for it
   either.
+- **The `-s` script's name** (3.88.1). A script that is not there says
+  cocolog's usage line, `cocolog: -s: no such file: F`, where swipl says
+  `script_file `F' does not exist` under `Prolog initialisation failed:`;
+  and `-s F` reads F as written, where swipl's script load finds F.pl too.
 - **The suggestions after an unknown procedure** (3.3.0):
   - A library predicate a CALL autoloaded is not suggested (3.88.0). swipl's
     first call of append/3 imports it into user, and then suggests it;
@@ -273,9 +277,6 @@ named, and most have a row in COMPAT.md.
 
 ## Not re-checked
 
-- When a directory is named as the `-s` script, the message keeps the
-  comment `(is a directory)`. swipl's include prints that comment and its
-  script load does not (3.5.0).
 - The guard in `lb_mod_unloaded` for a module compiled in or loaded from a
   `.so` has no case in the tree that reaches it, because every `.so` here
   has clauses in its Prolog half (3.6.0).
@@ -285,6 +286,9 @@ named, and most have a row in COMPAT.md.
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
 
+- A directory named as the `-s` script says swipl's `script_file `F' does
+  not exist`, with no `(is a directory)` comment, which an include of it
+  keeps (3.88.1).
 - A library's export the program imported -- by use_module/1,2, its import
   list or its except/1, and the other loads current_predicate/1 counts -- is
   among the suggestions after an unknown procedure, listed as user's

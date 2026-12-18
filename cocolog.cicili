@@ -474,7 +474,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "3.88.0"))
+  (func coco_version_text () (out const char *) (return "3.88.1"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -1064,6 +1064,19 @@
           ;; catch/3 (`rootn' 5)
           (snprintf goal (sizeof goal) "use_module('%s')" file)
           (host-machine (aof m) 2)
+          ;; A SCRIPT THAT IS A DIRECTORY (3.88.1): swipl's script load asks
+          ;; absolute_file_name/3 for a file to read, and a directory of the
+          ;; name, with no FILE.pl or FILE.prolog beside it, is no file --
+          ;; existence_error(script_file, F), said `script_file `F' does not
+          ;; exist', never the `file ... (is a directory)' of use_module/1,
+          ;; which an include/1 of a directory still says. The load is the
+          ;; same search as use_module/1's (`lb_resolve', `lb_resolve_dir':
+          ;; no file is being read, so the working directory's)
+          (let ((char found [4096]))
+            (if (and (not (lb_resolve (aof m) file found (sizeof found)))
+                     (lb_resolve_dir (aof m) file found (sizeof found)))
+                (snprintf goal (sizeof goal)
+                          "throw(error(existence_error(script_file, '%s'), _))" file)))
           (coco_store_init (aof st))
           (coco_engine_init (aof e) (aof m) (aof st))
           (set ($ e max_steps) 0)
