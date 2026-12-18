@@ -3730,8 +3730,14 @@
         (set (-> r stop) 0)
         (if (-> r failed) (return 0))
         (if (== (-> r tok) COCO_TK_EOF) (return 0))
-        (let ((size_t t) (size_t r0 . coco_refused))
-          (if (not (coco_parse_term r 1200 (aof t))) (return 0))
+        (let ((size_t t) (int ok . 0) (size_t r0 . coco_refused))
+          ;; the family that builds positions where the caller asked for
+          ;; them (3.87.0: a text's read, read_term_from_atom/3's
+          ;; subterm_positions), as `coco_read_clause' does
+          (if (-> r want_pos)
+              (set ok (coco_parse_term_p r 1200 (aof t)))
+            (set ok (coco_parse_term r 1200 (aof t))))
+          (if (not ok) (return 0))
           ;; a goal read across a refusal is no goal (3.62.3, as a clause),
           ;; nor one its machine was finished across (3.63.2)
           (if (coco-read-refused r r0)

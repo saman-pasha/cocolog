@@ -12,10 +12,6 @@ that entry has the detail.
 
 - **Dicts** (3.2.0). `_{a:1}` is a syntax error (`operator_expected`).
   swipl reads it as a dict, and has the `.` operator that dicts use.
-- **subterm_positions(P) of a text's read** (the reasoning's oracle, 2026-12).
-  `term_string(T, "f(a,b)", [subterm_positions(P)])` and
-  `read_term_from_atom('f(a,b)', T, [subterm_positions(P)])` leave P unbound;
-  swipl binds it: `term_position(0,6,0,1,[2-3,4-5])`.
 - **Including a library cocolog compiles in** (3.5.0, 3.13.1; COMPAT.md has
   the row). `:- include(library(lists))` raises
   `existence_error(source_sink, library(lists))`. swipl reads the
@@ -289,6 +285,8 @@ named, and most have a row in COMPAT.md.
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
 
+- `subterm_positions(P)` of a text's read: `read_term_from_atom/3` and
+  `term_string/3` bind P to swipl's positions (3.87.0).
 - The REPL corrects a goal whose name is near a defined predicate of its
   arity, asking `Correct to: "foo(x)"?` as swipl's toplevel does (3.85.0).
 - What thread_join/2 gives for a thread that raised (3.84.1): swipl's

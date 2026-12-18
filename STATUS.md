@@ -26895,3 +26895,55 @@ NOTDONE.md's item of the reasoning's repository, "Found for Cocolog on the way":
 The cost of a start and of a consult, in instructions (callgrind): not measured before, not measured after. The binary measured carries the version before this entry's.
 
 PROVED: `cocolog -s test/run.pl -- lint`, `cocolog -s test/files.pl -- normalize_space_2` green.
+
+## subterm_positions(P) of a text's read, as swipl's (3.87.0)
+
+NOTDONE.md's item "subterm_positions(P) of a text's read":
+`read_term_from_atom/3` and `term_string/3` (whose bound text is
+read_term_from_atom/3's, swipl's own clause) left P unbound, where swipl binds
+it -- `term_string(T, "f(a,b)", [subterm_positions(P)])` is
+`term_position(0,6,0,1,[2-3,4-5])`. Now they answer swipl's.
+
+`coco_tx_read` in lib/solve-text.cicili takes a fifth argument, POS: not nil,
+it sets the reader's `want_pos`, as `coco_m_read_clause_in` does for
+read_term/3, and hands back the reader's `lpos` -- the `_p` family of the
+parser builds it, in characters from the text's start (`pbase` 0). A text of
+layout alone is `end_of_file` at (N-1)-(N+10), N its characters, as swipl's
+read of a text gives it (`''` is -1-10, `'   '` 2-13). `coco_read_goal` in
+lib/syntax.cicili parses with `coco_parse_term_p` where `want_pos` is set, as
+`coco_read_clause` does: before this no goal read asked it, and every other
+caller leaves it 0. `coco_bi_read_term_from_atom` takes `subterm_positions(P)`
+and `subterm_positions = P` beside variable_names, the last one said winning,
+and fails where P does not unify; `term_position(P)` stays unanswered, as
+swipl's is. atom_to_term/3, term_to_atom/2 and term_string/2 pass nil and
+build no positions.
+
+test/files/text_positions.pl holds 44 lines to swipl 9.0.4: every shape
+(string_position, list_position with and without a tail, brace_term_position,
+parentheses_term_position, an operator's term_position, a quoted functor),
+layout and comments before and after, a full stop ending the read, a text of
+three lines, seven texts past ASCII counted in characters (made from their
+code points, so a run that hands swipl the file's bytes as Latin-1 cannot
+mistake them -- `é` read so is two characters, and its positions two
+more), the option twice and as
+`Name = V`, a position that does not unify, and term_string/3's texts.
+
+What the reasoner's checks read as swipl answering otherwise past ASCII was
+swipl's writer, not its positions: under a locale that is not UTF-8 (LANG
+unset, or C) swipl escapes a wide character in a quoted write to user_output
+(`'\x3B1\'`, `\u00E9`), and a file read in that locale is Latin-1 bytes, `é`
+two characters. Built from code points the texts give the same lengths and
+positions in both, under C, C.UTF-8 and POSIX; COMPAT.md has the writer's row
+now.
+
+The cost: one test of `want_pos` a goal read (`coco_read_goal`) and the POS
+argument's test in `coco_tx_read`; not measured.
+
+PROVED: `cocolog -s test/files.pl -- text_positions` green, and the cases
+that read text -- `syntax_text`, `read_term`, `op_reduce`, `read_depth`,
+`wide_names` -- green; `cocolog -s test/run.pl -- string`, `-- stream`,
+`-- errors`, `-- rationals`, `-- repl`, and the `syntax` and `solve` test
+binaries GREEN on a rebuilt binary; the case RED on 3.82.1 (86 lines differ
+from swipl's); `sh tools/cocolint/lint.sh test/files/text_positions.pl`
+0 HARD, 0 WARN; `sh tools/cocolint/tool.sh card --check` 23 rows, 33 cites
+all anchored. The full suite not run (ask first).
