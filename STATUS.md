@@ -26996,3 +26996,46 @@ swipl's); `sh tools/cocolint/lint.sh
 test/files/dwim_wide.pl` 0 HARD, 0 WARN; `sh tools/cocolint/tool.sh card
 --check` 23 rows, 33 cites all anchored. The full suite not run (ask
 first).
+
+## An unknown procedure's near names include what the program imported (3.88.0)
+
+NOTDONE.md's item under "The suggestions after an unknown procedure": a
+library predicate was offered only where swipl's system module has it.
+swipl's dwim_pred/2 (boot/dwim.pl) walks user and its import module system,
+and user holds what a load imported into it, so a library's export is near
+once the program imported it: after `use_module(library(lists))`,
+`subtrac(a, b, c)` is offered `subtract/3`; after `use_module(library(lists),
+[last/2])` only `last/2`; after `use_module(library(ordsets),
+except([ord_union/3]))` `ord_union/2` and `/4`. Listed as user's, among the
+program's, by arity and then by name -- swipl's setof/3 order of `user:Head`.
+
+`coco_dwim_library` in lib/builtins-db.cicili, made by
+`coco-emit-dwim-library` in lib/builtins.cicili from lib/swipl-props.cicili's
+rows whose implementation module is a library's (not system, user or a `$`
+module, no row user does not see), offers each export whose name is near,
+which the program imported -- the list current_predicate/1 named whole asks
+(`coco_imp_has_locked`, noted by every load since 3.42.0) -- and cocolog
+defines. An import the program also gave a clause of its own is listed
+once. The REPL's correction takes the same list (`lst([a,b], X)` after the
+import list above is corrected to `last([a,b],X)`, as swipl's toplevel).
+
+Not done, the COMPAT.md row of current_predicate/1: what a CALL autoloads
+is not offered. swipl's first call of append/3 imports it into user and
+then offers it for `apend/3`; cocolog's call imports nothing, so neither
+current_predicate/1 nor the near names see it.
+
+test/files/dwim_import.pl holds 28 lines to swipl 9.0.4; on 3.87.1 the
+lines after each import were missing (the `lst/2` after its import list and
+`subtrac/3` after the whole of library(lists) had no `However` block).
+
+The cost: none on any path but an unknown procedure's message and the
+REPL's correction, which ask the import list once for each near export.
+
+PROVED: `cocolog -s test/files.pl -- dwim_import`, `-- dwim` and
+`-- dwim_wide` agreeing with SWI; `cocolog -s test/run.pl -- lint`,
+`-- files`, `-- errors` and `-- repl` GREEN on the rebuilt binary (default
+embedded release build); `sh tools/cocolint/lint.sh
+test/files/dwim_import.pl` 0 HARD, 0 WARN; `sh tools/cocolint/tool.sh card
+--check` 23 rows, 33 cites all anchored; checked again with `-- lint` and
+`-- library` GREEN, the case RED on 3.82.1 (19 lines differ from swipl's).
+The full suite not run (ask first).

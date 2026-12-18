@@ -252,6 +252,22 @@
      ,@(MAPCAR (LAMBDA (row) `(coco_dwim_offer a ,(FIRST row) ,(SECOND row)))
                *swipl-system-predicates*)))
 
+;;; A LIBRARY MODULE'S EXPORTS, OFFERED ONE BY ONE (3.88.0): a call a row of
+;;; lib/swipl-props.cicili's table whose implementation module is a library's
+;;; -- not system's, user's or a `$' module's, and no row user does not see
+;;; (4096) -- for the dwim lines of an unknown procedure, which offer one the
+;;; program imported (lib/builtins-db.cicili, `coco_dwim_offer_lib').
+(DEFMACRO coco-emit-dwim-library (fname)
+  `(func ,fname ((coco_dwim_acc * a))
+     ,@(LOOP FOR row IN *swipl-props*
+             WHEN (AND (NOT (MEMBER (FOURTH row) '("system" "user") :TEST #'STRING=))
+                       (PLUSP (LENGTH (FOURTH row)))
+                       (CHAR/= (CHAR (FOURTH row) 0) #\$)
+                       (PLUSP (LENGTH (FIRST row)))
+                       (CHAR/= (CHAR (FIRST row) 0) #\$)
+                       (ZEROP (LOGAND (FIFTH row) 4096)))
+             COLLECT `(coco_dwim_offer_lib a ,(FIRST row) ,(SECOND row) ,(FOURTH row)))))
+
 ;;; SWIPL'S PROPERTIES OF A SYSTEM OR LIBRARY PREDICATE (3.41.0), a row of
 ;;; lib/swipl-props.cicili's table: its flags plus one, 0 where swipl has
 ;;; no such predicate, and the module it is imported from, its

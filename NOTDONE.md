@@ -19,8 +19,10 @@ that entry has the detail.
   that module's. library(flow/chart) and cocolint read nothing for it
   either.
 - **The suggestions after an unknown procedure** (3.3.0):
-  - A library predicate is suggested only where swipl's system module has
-    it. swipl also suggests one after its autoload has loaded it.
+  - A library predicate a CALL autoloaded is not suggested (3.88.0). swipl's
+    first call of append/3 imports it into user, and then suggests it;
+    cocolog's call imports nothing (COMPAT.md's current_predicate/1 row),
+    so only a load that named the library makes its exports near.
   - Predicates of a loadable module (a `.so`) are never suggested, nor
     predicates a remote store holds that this process has not read.
 - **An embedding library: `libcocolog` with `cocolog.h`** (the owner's ask,
@@ -283,6 +285,10 @@ named, and most have a row in COMPAT.md.
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
 
+- A library's export the program imported -- by use_module/1,2, its import
+  list or its except/1, and the other loads current_predicate/1 counts -- is
+  among the suggestions after an unknown procedure, listed as user's
+  (3.88.0).
 - A name past ASCII in the suggestions after an unknown procedure is
   compared by the bytes swipl's dwimMatch reads: Latin-1 for a name of
   characters up to U+00FF, a wide name's first character's bytes (3.87.1).

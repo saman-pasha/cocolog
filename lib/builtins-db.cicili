@@ -1925,6 +1925,18 @@
 
   (static) (coco-emit-dwim-system coco_dwim_system)
 
+  ;; an export of library module MOD, kept when its name is near, the
+  ;; program imported it (`coco_imp_note') and cocolog defines it: user's
+  ;; from then on, as swipl's autoload imports it into user, so it is
+  ;; listed among the program's (3.88.0)
+  (static)
+  (func coco_dwim_offer_lib ((coco_dwim_acc * a) (const char * name) (u32 arity) (const char * mod))
+        (if (and (coco_dwim_near a name)
+                 (and (coco_imp_has_locked mod name arity) (coco_dwim_has a name arity)))
+            (coco_dwim_add a name arity 0)))
+
+  (static) (coco-emit-dwim-library coco_dwim_library)
+
   ;; the program's predicates whose names are near
   (static)
   (func coco_dwim_program ((coco_dwim_acc * a))
@@ -1958,11 +1970,22 @@
           (set (-> a qd) (coco_dwim_bytes (-> a m) (-> a q) qbuf (sizeof qbuf)))
           (coco_dwim_system a)
           (coco_dwim_program a)
+          (coco_dwim_library a)
           (if (and (!= (-> a qd) (-> a q)) (!= (-> a qd) qbuf))
               (free (cast (char *) (-> a qd))))
           (set (-> a qd) nil))
         (if (> (-> a n) 1)
-            (qsort (-> a v) (-> a n) (sizeof coco_dwim_hit) coco_dwim_cmp)))
+            (block
+              (qsort (-> a v) (-> a n) (sizeof coco_dwim_hit) coco_dwim_cmp)
+              ;; an import the program also gave a clause of its own is
+              ;; listed once
+              (let ((size_t k . 1))
+                (for ((size_t i . 1)) (< i (-> a n)) ((++ i))
+                  (if (!= 0 (coco_dwim_cmp (aof (nth i (-> a v))) (aof (nth (- k 1) (-> a v)))))
+                      (block
+                        (set (nth k (-> a v)) (nth i (-> a v)))
+                        (set k (+ k 1)))))
+                (set (-> a n) k)))))
 
   ;; Name/Arity, as a term
   (static)
