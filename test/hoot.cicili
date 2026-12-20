@@ -1,7 +1,8 @@
 ;;;; The loadable-module fixture: the smallest module that exercises the
 ;;;; whole SDK -- one C predicate that answers, two that raise (a compound
 ;;;; goal and an atom one, whose errors name the module since 3.0.2), one
-;;;; Coco clause, one entry point.
+;;;; Coco clause, one entry point; and since 3.90.0 one that writes a term as
+;;;; write_term/2 does, through the SDK's `coco_m_write_term_text'.
 ;;;; test/library.pl transpiles it with Cicili, compiles the emitted C
 ;;;; into hoot.so with `gcc -shared -fPIC', puts it on $COCOLOG_LIBRARY,
 ;;;; and `use_module(library(hoot))' does the rest.
@@ -9,7 +10,8 @@
 (DEFPARAMETER *hoot-predicates*
   '(("hoot" 1 ht_hoot)
     ("hoot_bad" 1 ht_bad)
-    ("hoot_none" 0 ht_none)))
+    ("hoot_none" 0 ht_none)
+    ("hoot_write" 3 ht_write)))
 
 (DEFPARAMETER *hoot-prolog*
   "double_hoot(X, Y) :- hoot(X), hoot(Y).")
@@ -37,6 +39,17 @@
   ;;; (`coco_module_call') where a compound's goes to the one that owns it.
   (func ht_none ((coco_engine * e) (size_t g)) (out int)
         (return (coco_m_existence_error e "hoot" (coco_m_new_atom e "none"))))
+
+  ;;; hoot_write(+T, +Opts, -A) (3.90.0): A the atom of the text write_term(T, Opts)
+  ;;; writes, through `coco_m_write_term_text'; an option that is wrong
+  ;;; raises write_term/2's error, the answer passed through.
+  (func ht_write ((coco_engine * e) (size_t g)) (out int)
+        (coco-mod-args e g ((t 0) (o 1) (a 2))
+          (let ((char * x . nil) (int r . #'(coco_m_write_term_text e t o (aof x))))
+            (if (!= r 1) (return r))
+            (set r (coco_m_unify_atom e a x))
+            (free x)
+            (return r))))
 
   (static) (coco-emit-module-dispatch ht_dispatch *hoot-predicates*)
   (coco-deflibrary "hoot" ht_dispatch *hoot-prolog*)

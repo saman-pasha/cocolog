@@ -27190,3 +27190,44 @@ Checked again on the rebuilt binary and modules: `-- lint`, `module`,
 `regex`, `curl`, `library`, `errors`, `repl`, `script`, `argv`,
 `directives`, `websocket` and `httpd` GREEN; a tcp.so built by 3.82.1
 loads and runs in this binary and offers no names, as before.
+
+## write_term/2's options in the module SDK (3.90.0)
+
+A module had one writer, `coco_m_term_text`: the canonical form that
+crosses between machines (quoted, operators kept, no options). The forms a
+program asks for -- write_term/2's options, and swipl's `PL_get_text()`
+under CVT_WRITE, CVT_WRITEQ and CVT_WRITE_CANONICAL, which a module that
+reads text as swipl's C does needs -- were Cocolog's own (`coco_write_mode`
+and its buffer), no part of the SDK. The reasoning's text kind named it
+(its NOTDONE.md: "an SDK writer with write_term/2's mode word is Cocolog's
+to add").
+
+Now `coco_m_write_term_text(e, T, Opts, &Text)` (lib/module.cicili,
+declared in lib/sdk.cicili; MODULES.md's API table) writes T as
+`write_term(T, Opts)` writes it, into a C string the caller frees. Opts is
+a term, a list of write_term/2's options, checked and read by the
+builtin's own functions (`coco_wt_check`, `coco_wt_put`), so every option
+the builtin takes is taken: quoted, ignore_ops, numbervars, portray and
+portray_goal, max_depth, variable_names, fullstop, nl, dotlists,
+brace_terms, spacing, priority, partial (which begins at no character),
+character_escapes. The answer is the predicate's: 1 and the text; where an
+option is wrong, a portray goal threw or the write ran short of C stack,
+write_term/2's error raised (`coco_portray_after`) and no text, for the
+module to pass through; 0 and no text where memory was refused (the
+machine finished). The builtins module fills it in
+(`coco_b_write_term_text`, installed by `coco_m_write_term_install` beside
+print/1's hook); a binary with none answers cocolog_error. A module that
+calls it needs 3.90.0 or later; the ABI version stays 1.
+
+test/library.pl's `module_write_text` holds it through the hoot fixture's
+new `hoot_write/3`: a term written with thirteen sets of options, each
+text the one write_term/2 writes (PL_get_text()'s three forms among them);
+variable_names(L); the empty text; a wrong option's and an unbound list's
+errors; a portray goal's ball. Three arms RED, each a build: the hook not
+installed (the case ends with `no writer in this binary`), the options not
+checked (2 checks), the portray goal's ball not asked (1 check).
+
+PROVED: `cocolog -s test/run.pl -- library` and `-- module` GREEN on the
+rebuilt binary (`make`, clang 18); `sh tools/cocolint/lint.sh
+test/library.pl` 0 HARD, 0 WARN; `sh tools/cocolint/tool.sh card --check`
+23 rows, 33 cites all anchored. The full suite not run (ask first).

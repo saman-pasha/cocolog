@@ -429,6 +429,30 @@
   (decl) (func coco_m_read_term ((coco_engine * e) (const char * src)) (out size_t))
   (decl) (func coco_m_read_short ((coco_engine * e)) (out int))
 
+  ;;; WRITE_TERM/2 FOR A MODULE (3.90.0): T written as write_term(T, OPTS)
+  ;;; writes it -- OPTS a list of write_term/2's options, a term, checked as
+  ;;; the builtin checks them, every option the builtin takes taken
+  ;;; (quoted, ignore_ops, numbervars, portray, max_depth, variable_names,
+  ;;; ...) -- into a C string at *TEXT that the caller frees. The answer is
+  ;;; the predicate's: 1 written; 2 (or -1) where an option is wrong, a
+  ;;; portray goal threw or the write ran short of C stack, the error raised
+  ;;; as write_term/2 raises it and *TEXT null, to be passed through as the
+  ;;; predicate's answer; 0 where memory was refused (the machine is
+  ;;; finished, and the run ends). `coco_m_term_text' writes the one form
+  ;;; that crosses between machines; this one writes the forms a program
+  ;;; asks for, swipl's PL_get_text() under CVT_WRITE (`[numbervars(true)]'),
+  ;;; CVT_WRITEQ (`[quoted(true), numbervars(true)]') and
+  ;;; CVT_WRITE_CANONICAL (`[quoted(true), ignore_ops(true),
+  ;;; numbervars(true)]') among them. Through 3.89.0 the writer's options
+  ;;; were Cocolog's own (`coco_write_mode' and its buffer), and a module
+  ;;; had no way to them. The builtins module fills it in
+  ;;; (`coco_m_write_term_install'); a binary with none answers
+  ;;; cocolog_error.
+  (decl) (func coco_m_write_term_text ((coco_engine * e) (size_t t) (size_t opts)
+                                       (char ** text)) (out int))
+  (decl) (func coco_m_write_term_install
+           ((func h ((coco_engine * e) (size_t t) (size_t opts) (char ** text)) (out int))))
+
   ;;; ---- a term's functor, a clause with its names, an output sink --------
   ;;;
   ;;; THREE ENTRIES library(stream) NEEDED, and each is general. A module
@@ -1349,6 +1373,22 @@
 
   (func coco_m_read_short ((coco_engine * e)) (out int)
         (return (coco_read_short (-> e m))))
+
+  ;;; write_term/2 for a module (3.90.0), the builtins module's writer
+  ;;; (`coco_b_write_term_text' in lib/builtins-db.cicili)
+  (static) (var func coco_m_wt_hook ((coco_engine * e) (size_t t) (size_t opts)
+                                     (char ** text)) (out int))
+
+  (func coco_m_write_term_install
+        ((func h ((coco_engine * e) (size_t t) (size_t opts) (char ** text)) (out int)))
+        (set coco_m_wt_hook h))
+
+  (func coco_m_write_term_text ((coco_engine * e) (size_t t) (size_t opts)
+                                (char ** text)) (out int)
+        (if (!= text nil) (set (cof text) nil))
+        (if (== text nil) (return (coco_m_error e "write_term/2" "no place for the text")))
+        (if (== coco_m_wt_hook nil) (return (coco_m_error e "write_term/2" "no writer in this binary")))
+        (return (coco_m_wt_hook e t opts text)))
 
   (func coco_m_functor ((coco_engine * e) (size_t t) (u32 * arity)) (out const char *)
         (let ((size_t d . #'(coco_deref (-> e m) t)))

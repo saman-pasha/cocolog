@@ -557,7 +557,8 @@ shared_object(D) :-
             (   sh_exit(Cc, 0)
             ->  written(( use_module(library(hoot)), hoot(X1), double_hoot(X1, X1) ), X1, G1),
                 check('a compiled Cicili module loads, both halves', G1, hoot_from_c),
-                module_context
+                module_context,
+                module_write_text
             ;   atom_concat(D, '/cc.log', Log), read_file_to_codes(Log, Cs), atom_codes(Why, Cs),
                 check('the hoot fixture compiles', Why, compiled)
             )
@@ -599,6 +600,39 @@ module_context :-
     answer(catch(nth0(a, [x], _), error(_, C5), true), C5, A5),
     ( var(A5) -> G5 = unbound ; format(atom(G5), "~q", [A5]) ),
     check('a compiled-in module''s predicate names nothing new', G5, unbound).
+
+%% WRITE_TERM/2 FOR A MODULE (3.90.0): hoot_write/3 writes through the
+%% SDK's coco_m_write_term_text, each text the one write_term/2 writes with
+%% the same options -- swipl's PL_get_text() forms among them, CVT_WRITE,
+%% CVT_WRITEQ and CVT_WRITE_CANONICAL -- and an option that is wrong, or a
+%% portray goal's ball, raises as write_term/2 raises it.
+module_write_text :-
+    T1 = f(x, 'A b', 'don''t', 1+2, '$VAR'(1), [a, b, c, d], "str", {x}, - 1, a:b:c),
+    Os1 = [[], [quoted(true)], [ignore_ops(true)], [numbervars(true)], [quoted(true), numbervars(true)],
+           [quoted(true), ignore_ops(true), numbervars(true)], [quoted(true), max_depth(3)],
+           [portray_goal(hoot_pg), quoted(true)], [fullstop(true), nl(true)],
+           [quoted(true), brace_terms(false), dotlists(true)], [spacing(next_argument), priority(999)],
+           [partial(true)], [quoted(true), character_escapes(false)]],
+    findall(O1-R1, ( member(O1, Os1), hoot_write(T1, O1, A1),
+                     with_output_to(atom(W1), write_term(T1, O1)),
+                     ( A1 == W1 -> R1 = same ; R1 = A1/W1 ) ), Rs1),
+    findall(O2-same, member(O2, Os1), Want1),
+    check('a module writes a term as write_term/2 does, with its options', Rs1, Want1),
+    hoot_write(g(X3, Y3, X3), [variable_names(['X'=X3, 'Y'=Y3])], A3),
+    check('...variable_names(L) among them', A3, 'g(X,Y,X)'),
+    hoot_write('', [], A4),
+    check('...and a write of nothing is the empty text', A4, ''),
+    catch(( hoot_write(a, [quoted(maybe)], _), F5 = none ), error(F5, _), true),
+    catch(( write_term(a, [quoted(maybe)]), F6 = none ), error(F6, _), true),
+    check('an option that is wrong raises write_term/2''s error', F5-F6, type_error(bool, maybe)-type_error(bool, maybe)),
+    catch(( hoot_write(a, _, _), F7 = none ), error(F7, _), true),
+    check('...and an unbound list an instantiation error', F7, instantiation_error),
+    catch(( hoot_write(f(x), [portray_goal(hoot_pg_throw)], _), B8 = none ), B8, true),
+    check('a portray goal''s ball is raised', B8, hoot_ball).
+
+hoot_pg(x, _) :- write('X!').
+
+hoot_pg_throw(x, _) :- throw(hoot_ball).
 
 across_processes(D) :-
     section('process-local, proven across processes'),

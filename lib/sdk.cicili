@@ -111,6 +111,17 @@
 ;;; resource_error(c_stack) then (`coco_m_resource_error'), as swipl's
 ;;; reader does. A module that calls it needs 3.60.0 or later.
 (decl) (func coco_m_read_short ((coco_engine * e)) (out int))
+;;; T written as write_term(T, OPTS) writes it (3.90.0), OPTS a list of
+;;; write_term/2's options, into a C string at *TEXT the caller frees. The
+;;; answer is the predicate's: 1 written; where an option is wrong, a
+;;; portray goal threw or the write ran short of C stack, write_term/2's
+;;; error raised and *TEXT null -- pass the answer through; 0 where memory
+;;; was refused. swipl's PL_get_text() under CVT_WRITE is `[numbervars(true)]',
+;;; CVT_WRITEQ `[quoted(true), numbervars(true)]' and CVT_WRITE_CANONICAL
+;;; `[quoted(true), ignore_ops(true), numbervars(true)]'. A module that
+;;; calls it needs 3.90.0 or later.
+(decl) (func coco_m_write_term_text ((coco_engine * e) (size_t t) (size_t opts)
+                                     (char ** text)) (out int))
 
 ;;; THREE ENTRIES ADDED FOR library(stream), ABI version unchanged: a
 ;;; module that calls one needs an interpreter at least this new, and on an

@@ -370,6 +370,7 @@ somewhere else.
 | `coco_m_error(e, what, detail)` | −1, with a message |
 | `coco_m_error_msg(e, kind, a, b, culprit, msg)` | −1, a formal of one, two or three arguments with MSG in its context (3.16.0) |
 | `coco_m_type_error(e, want, got)` | −1, naming the term that was wrong |
+| `coco_m_write_term_text(e, t, opts, &text)` | T written as `write_term(T, Opts)` writes it (3.90.0), OPTS a list of write_term/2's options, into a C string the caller frees. The predicate's answer: 1 written; an option that is wrong, a portray goal's ball or a write short of C stack raises write_term/2's error (pass it through); 0 memory refused. swipl's `PL_get_text()` under CVT_WRITE is `[numbervars(true)]`, CVT_WRITEQ `[quoted(true), numbervars(true)]`, CVT_WRITE_CANONICAL `[quoted(true), ignore_ops(true), numbervars(true)]` |
 
 `coco_m_text` accepting a code list is not politeness: cocolog reads `"abc"` as a
 code list, so without it every double-quoted file name in a program would be a
