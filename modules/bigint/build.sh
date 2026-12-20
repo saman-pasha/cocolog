@@ -29,6 +29,7 @@ if [ ! -f "$ZIGURATIP/home/include/bigint.hpp" ]; then
   exit 1
 fi
 ln -sfn "$ZIGURATIP/home/include" "$HERE/zigheaders"
+ln -sfn "$ROOT/lib/sdk.cicili" "$HERE/sdk.cicili"
 
 OUT=${OUT:-$ROOT/library}
 mkdir -p "$OUT"

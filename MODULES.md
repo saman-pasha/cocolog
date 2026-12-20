@@ -142,6 +142,11 @@ dispatcher's table as its fifth argument (`(coco-deflibrary "tcp"
 coco_t_dispatch *tcp-prolog* nil *tcp-predicates*)`): the table's C rows
 and the heads of the Coco half. It is optional -- the loader asks for it
 and an object without it says no names -- so the ABI version is unchanged.
+A module whose entry is written by hand (torch, tensorflow, opencv,
+bigint) writes it with `(coco-library-names ROWS PROLOG)` inside the
+`extern-c` block beside its entry (3.91.1), and its dispatcher's lookup with
+`(coco-emit-dispatch-cond ROWS)`, rows of `(NAME ARITY CALL)`, so the names
+it says and the names it answers are one table.
 
 ## Errors are thrown, and they are SWI's
 

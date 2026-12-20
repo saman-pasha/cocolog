@@ -75,6 +75,7 @@ main :-
     recursive_message,
     near_names,
     near_foreign,
+    near_by_hand,
     text_read_here,
     text_read_own,
     no_rule_said,
@@ -310,6 +311,41 @@ near_foreign :-
     has('the toplevel runs a C row of it as it stands', 'X = [].', Out2),
     (   sub_atom(Out2, _, _, _, 'Correct to') -> T2 = asked ; T2 = none ),
     check('...asking no correction', T2, none),
+    shl(['rm -rf ', D]).
+
+%% ---- and so does a module whose entry is written by hand (3.91.1) -----------
+%%
+%% torch, tensorflow, opencv and bigint register themselves by a hand-written
+%% `coco_library_entry', and through 3.91.0 said no names: once imported,
+%% their predicates were never near. Each now says them, from the table its
+%% dispatcher is made of (`coco-emit-dispatch-cond', `coco-library-names' in
+%% lib/sdk.cicili). bigint is the one of the four a plain install builds; the
+%% other three are held by their transpiled source alone.
+near_by_hand :-
+    section('an unknown procedure names what a hand-written module defines'),
+    (   exists_file('library/bigint.so')
+    ->  near_by_hand_bigint
+    ;   format("     (skipped: no library/bigint.so -- sh modules/bigint/build.sh)~n", [])
+    ).
+
+near_by_hand_bigint :-
+    scratch(D),
+    cocolog(C),
+    atom_concat(D, '/near_bi.pl', F1),
+    fixture(F1, [ 'main :- t(bigint_ad(1, 2, _)), use_module(library(bigint)), t(bigint_ad(1, 2, _)),',
+                  '    bigint_mod_pow(4, 13, 497, R), format(user_error, ''~w~n'', [R]),',
+                  '    ''$dwim_predicates''(bigint_in(a, b), P), format(user_error, ''~w~n'', [P]).',
+                  't(G) :- catch(G, E, true), ( var(E) -> true ; print_message(error, E) ).' ]),
+    sh_join([C, ' --local --no-backtrace run ', F1, ' main 2>&1'], Cmd1),
+    shell(Cmd1, Out1, Rc1),
+    check('the program ends', Rc1, 0),
+    has('before the import nothing is near',
+        'ERROR: catch/3: Unknown procedure: bigint_ad/3\nERROR: catch/3: Unknown procedure: bigint_ad/3\n',
+        Out1),
+    has('after it a row of the table is',
+        'bigint_ad/3\nERROR:   However, there are definitions for:\nERROR:         bigint_add/3\n', Out1),
+    has('the table still answers', '445\n', Out1),
+    has('each name of the arity, in the table\'s order', '[bigint_int/2]', Out1),
     shl(['rm -rf ', D]).
 
 %% ---- a message printed while it is printed (2.16.0) -------------------------

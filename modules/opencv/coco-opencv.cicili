@@ -1713,6 +1713,9 @@
   ;; ---- the front door -----------------------------------------------------------
   (static) (coco-emit-module-dispatch cv_dispatch *opencv-predicates*)
   (extern-c
+    ;; the names an unknown procedure's suggestions offer once the program
+    ;; imported library(opencv) (3.91.1): the table's and the Coco half's
+    (coco-library-names *opencv-predicates* *opencv-prolog*)
     (func coco_library_entry () (out int)
       ;; OpenCV logs to stderr on its own account (a file that would not open,
       ;; a codec that is missing); every one of those reaches Prolog as an

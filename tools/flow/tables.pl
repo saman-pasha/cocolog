@@ -20,9 +20,12 @@
 %%     ("re_first"   3 coco_x_first)     ; re_first(+Pat, +Text, -MatchCodes)
 %%
 %% -- which C function answers the name and arity, the line it is on, and
-%% the modes and names its comment gives. A module that dispatches by hand
-%% (torch, bigint) has no row: its modes come from its header's signature
-%% list when it has one, and its C function is `unknown'.
+%% the modes and names its comment gives. A module whose entry is written
+%% by hand (torch, tensorflow, opencv, bigint) has a row too since 3.91.1,
+%% `("bigint_add" 3 (bi_do2 e g "add"))', whose C function is the call's
+%% head; a dispatcher that is a strcmp chain still has none: its modes come
+%% from its header's signature list when it has one, and its C function is
+%% `unknown'.
 
 :- use_module(library(stream)).
 :- use_module(library(flow/read)).
@@ -264,12 +267,20 @@ ft_table_row(L, N, A, CFun, Sig) :-
     number_codes(A0, DCs),
     A0 =:= A,
     flow_skip_sp(R3, R4),
-    ft_sym(R4, FCs, R5),
+    ft_call_head(R4, R4a),
+    ft_sym(R4a, FCs, R5),
     FCs \== [],
     atom_codes(CFun, FCs),
     (   append(_, [59|R6], R5) -> flow_drop_pct(R6, R7), flow_trim(R7, SCs), atom_codes(Sig, SCs)
     ;   Sig = none
     ).
+
+%% A hand-written module's row names the CALL that answers the goal, not a
+%% function (3.91.1: `("bigint_add" 3 (bi_do2 e g "add"))', the table
+%% `coco-emit-dispatch-cond' makes its lookup from): its C function is the
+%% call's head.
+ft_call_head([40|R], R) :- !.
+ft_call_head(R, R).
 
 ft_digits([C|Cs], [C|Ds], R) :- C >= 48, C =< 57, !, ft_digits(Cs, Ds, R).
 ft_digits(R, [], R).

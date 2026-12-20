@@ -2910,7 +2910,10 @@ a session must keep:
   loaded object's names of a module the program imported
   (`coco_dwim_foreign`, from the `coco_library_names` the loader keeps:
   **a new `.so` hands `coco-deflibrary` its dispatcher's table**, or it
-  says no names). So `coco_error_text` takes the store whose program it offers, and **the text
+  says no names; one whose entry is written by hand makes its lookup and
+  its names from one table of `(NAME ARITY CALL)`, `coco-emit-dispatch-cond`
+  and `coco-library-names` in lib/sdk.cicili, as torch, tensorflow, opencv
+  and bigint do since 3.91.1). So `coco_error_text` takes the store whose program it offers, and **the text
   runs to several lines: a new printer of it puts its tag before each**
   (`coco_say_lines`, `coco_load_message`) **and gives it a buffer fifty
   names fit** -- 4096 where every report's went through 512 until 3.3.0

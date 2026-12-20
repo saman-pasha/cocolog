@@ -48,6 +48,7 @@ else
 fi
 [ -f "$OUT/torch.so" ] || { echo "tensorflow: build library(torch) first (sh modules/torch/build.sh) -- this module attaches to torch.so" >&2; exit 1; }
 mkdir -p "$OUT"
+ln -sfn "$ROOT/lib/sdk.cicili" "$HERE/sdk.cicili"
 ( cd "$CICILI" && sbcl --script cicili.lisp --release "$HERE/coco-tensorflow.cicili" )
 "${CC:-${CICILI_CC:-clang}}" -shared -fPIC -O3 -std=c11 -Wno-unused-function \
     -I"$TF_INCLUDE" \

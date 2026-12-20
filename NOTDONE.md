@@ -29,10 +29,11 @@ that entry has the detail.
     and a call from a program's module/2 file imports into user; the
     engine's own C rows of a library (listing/1, portray_clause/1) import
     nothing.
-  - A loadable module whose entry is written by hand (torch, tensorflow,
-    opencv, bigint) says no names, so its predicates are never suggested
-    (3.89.0); nor are predicates a remote store holds that this process has
-    not read.
+  - Predicates a remote store holds that this process has not read are
+    never suggested (3.89.0).
+  - torch's, tensorflow's and opencv's names (3.91.1) are checked in their
+    transpiled source alone: none of the three libraries is on the box that
+    made the change, so no build of them has said its names to a program.
 - **An embedding library: `libcocolog` with `cocolog.h`** (the owner's ask,
   2026-11-29). There is no library a C program can link to call cocolog,
   and no header. swipl ships libswipl and `SWI-Prolog.h`, where
@@ -289,6 +290,12 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- A loadable module whose entry is written by hand -- torch, tensorflow,
+  opencv, bigint -- says its names, and once the program imported it they
+  are among the suggestions after an unknown procedure: each makes its
+  dispatcher's lookup and its names from one table (`coco-emit-dispatch-cond`
+  and `coco-library-names` in lib/sdk.cicili; 3.91.1).
 
 - A library's export the program CALLS is imported into user, as swipl's
   autoload: current_predicate/1 names it, current_module/1 its library, and

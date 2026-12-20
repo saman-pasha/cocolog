@@ -140,6 +140,109 @@
 ;;; the same truth written as an expression it does read.
 (DEFMACRO bool? (x) `(not (not ,x)))
 
+;;; THE TABLE, name, arity and the call that answers it (3.91.1): the
+;;; dispatcher's cond after the backend seam, and the names the module
+;;; says (`coco_library_names'), are both made from it, so the two cannot
+;;; drift apart.
+(DEFPARAMETER *torch-predicates*
+  '(
+    ("torch_seed" 1 (t_seed e g))
+    ("torch_device" 1 (t_device e g))
+    ("torch_cuda_available" 1 (t_cuda_available e g))
+    ("torch_cuda_count" 1 (t_cuda_count e g))
+    ("torch_current_device" 1 (t_current_device e g))
+    ("tensor_free" 1 (t_free e g))
+    ("model_free" 1 (t_model_free e g))
+    ("tensor_execution" 1 (t_execution e g))
+    ("torch_execution" 1 (t_execution e g))
+    ("tensor_force" 1 (t_force e g))
+    ("tensor_graph_stats" 1 (t_graph_stats e g))
+    ("tensor_execution" 2 (t_execution2 e g))
+    ("tensor_from_list" 2 (t_from_list e g))
+    ("tensor_to_list" 2 (t_to_list e g))
+    ("tensor_shape" 2 (t_shape e g))
+    ("tensor_load_csv" 2 (t_load_csv e g))
+    ("tensor_arange" 2 (t_arange e g))
+    ("tensor_eye" 2 (t_eye e g))
+    ("tensor_randperm" 2 (t_randperm e g))
+    ("tensor_item" 2 (t_item e g))
+    ("model_new" 2 (t_model_new e g))
+    ("model_spec" 2 (t_model_spec e g))
+    ("model_params" 2 (t_model_params e g))
+    ("model_set_params" 2 (t_model_set_params e g))
+    ("$tensor_save" 2 (t_tensor_save e g))
+    ("$tensor_load" 2 (t_tensor_load e g))
+    ("tensor_parameter" 2 (t_parameter e g))
+    ("tensor_execution" 3 (t_execution3 e g found))
+    ("tensor_standardise" 3 (t_standardise e g))
+    ("tensor_unary" 3 (t_unary e g))
+    ("tensor_reduce" 3 (t_reduce e g))
+    ("tensor_argmax" 3 (t_argmax e g))
+    ("tensor_reshape" 3 (t_reshape e g))
+    ("tensor_cat" 3 (t_cat e g))
+    ("tensor_index_rows" 3 (t_index_rows e g))
+    ("tensor_new" 3 (t_new e g))
+    ("tensor_full" 3 (t_full e g))
+    ("model_predict" 3 (t_model_predict e g))
+    ("tensor_agg" 3 (t_agg e g))
+    ("tensor_grad" 3 (t_grad e g))
+    ("tensor_cols" 4 (t_cols e g))
+    ("tensor_rows" 4 (t_rows e g))
+    ("tensor_binary" 4 (t_binary e g))
+    ("tensor_scalar" 4 (t_scalar e g))
+    ("model_train" 4 (t_model_train e g))
+    ("tensor_step" 4 (t_step e g))
+    ("model_evaluate" 5 (t_model_eval e g))))
+
+;;; THE COCO HALF, a clause a line (3.91.1: a text with a newline after
+;;; each clause through 3.91.0; a space now, as opencv's, so the SDK's scan
+;;; of its heads reads one clause at a time).
+;;; model_save/2 and model_load/2 are the Zigurat bridge, CHUNKED to the
+;;; page discipline; below them, the friendly spellings of the generic
+;;; tensor operations.
+(DEFPARAMETER *torch-prolog*
+  (FORMAT NIL "~{~A ~}"
+          (LIST
+           ":- dynamic torch_model/2."
+           ":- dynamic torch_params/3."
+           "model_save(Name, M) :- model_spec(M, Spec), model_params(M, Ps), ( retract(torch_model(Name, _)) -> true ; true ), '$torch_forget_params'(Name), assertz(torch_model(Name, Spec)), ( '$tensor_save'(Name, Ps) -> true ; '$torch_save_chunks'(Ps, Name, 0) )."
+           "'$torch_forget_params'(Name) :- ( retract(torch_params(Name, _, _)) -> '$torch_forget_params'(Name) ; true )."
+           "'$torch_save_chunks'([], _, _) :- !."
+           "'$torch_save_chunks'(Ps, Name, Seq) :- '$torch_split'(Ps, 120, Chunk, Rest), assertz(torch_params(Name, Seq, Chunk)), Seq1 is Seq + 1, '$torch_save_chunks'(Rest, Name, Seq1)."
+           "'$torch_split'(Xs, 0, [], Xs) :- !."
+           "'$torch_split'([], _, [], []) :- !."
+           "'$torch_split'([X|Xs], N, [X|Cs], Rest) :- N1 is N - 1, '$torch_split'(Xs, N1, Cs, Rest)."
+           "model_load(Name, M) :- torch_model(Name, Spec), ( '$tensor_load'(Name, Ps) -> true ; ( findall(Seq-Chunk, torch_params(Name, Seq, Chunk), Pairs), msort(Pairs, Sorted), '$torch_join_chunks'(Sorted, Ps) ) ), model_new(Spec, M), model_set_params(M, Ps)."
+           "'$torch_join_chunks'([], [])."
+           "'$torch_join_chunks'([_-C|T], Ps) :- '$torch_join_chunks'(T, Rest), append(C, Rest, Ps)."
+           "tensor_train_test(T, NTrain, Train, Test) :- tensor_shape(T, [N|_]), tensor_rows(T, 0, NTrain, Train), tensor_rows(T, NTrain, N, Test)."
+           "tensor_add(A, B, C) :- tensor_binary(add, A, B, C)."
+           "tensor_sub(A, B, C) :- tensor_binary(sub, A, B, C)."
+           "tensor_mul(A, B, C) :- tensor_binary(mul, A, B, C)."
+           "tensor_div(A, B, C) :- tensor_binary(div, A, B, C)."
+           "tensor_matmul(A, B, C) :- tensor_binary(matmul, A, B, C)."
+           "tensor_neg(A, C) :- tensor_unary(neg, A, C)."
+           "tensor_abs(A, C) :- tensor_unary(abs, A, C)."
+           "tensor_exp(A, C) :- tensor_unary(exp, A, C)."
+           "tensor_log(A, C) :- tensor_unary(log, A, C)."
+           "tensor_sqrt(A, C) :- tensor_unary(sqrt, A, C)."
+           "tensor_relu(A, C) :- tensor_unary(relu, A, C)."
+           "tensor_sigmoid(A, C) :- tensor_unary(sigmoid, A, C)."
+           "tensor_tanh(A, C) :- tensor_unary(tanh, A, C)."
+           "tensor_transpose(A, C) :- tensor_unary(transpose, A, C)."
+           "tensor_zeros(Shape, T) :- tensor_new(Shape, zeros, T)."
+           "tensor_ones(Shape, T) :- tensor_new(Shape, ones, T)."
+           "tensor_randn(Shape, T) :- tensor_new(Shape, randn, T)."
+           "tensor_rand(Shape, T) :- tensor_new(Shape, rand, T)."
+           "tensor_sum(T, X) :- tensor_reduce(sum, T, X)."
+           "tensor_mean(T, X) :- tensor_reduce(mean, T, X)."
+           "tensor_max(T, X) :- tensor_reduce(max, T, X)."
+           "tensor_min(T, X) :- tensor_reduce(min, T, X)."
+           "tensor_std(T, X) :- tensor_reduce(std, T, X).")))
+
+;;; the Coco half as the literal the registration takes
+(DEFMACRO torch-prolog () *torch-prolog*)
+
 (source "coco-torch.cpp"
   ;; COMPILED BY build.sh, NOT BY CICILI, now that this is a LOADABLE
   ;; module: what has to come out is a shared object linked against
@@ -163,6 +266,9 @@
   (include <cmath>)
 
   (import "lib/cpp/torch/torch.cicili")
+  ;; the SDK's macros alone -- the dispatcher's cond and the names, from
+  ;; the table above; the declarations stay the raw ones at the head
+  (import "./sdk.cicili")
 
   (decl) (struct std::exception
            (const) (method what () (out (const char *))))
@@ -2644,13 +2750,7 @@
             (fprintf stderr "cocolog: tensor_grad: %s\n" (($ ex what)))
             (return (coco_m_domain_error e "tensor_op" g)))))))
 
-  ;; ---- the Coco half --------------------------------------------------
-  ;; model_save/2 and model_load/2 are the Zigurat bridge, CHUNKED to the
-  ;; page discipline; below them, the friendly spellings of the generic
-  ;; tensor operations.
-
-  (var const char * torch_prolog .
-       ":- dynamic torch_model/2.\n:- dynamic torch_params/3.\nmodel_save(Name, M) :- model_spec(M, Spec), model_params(M, Ps), ( retract(torch_model(Name, _)) -> true ; true ), '$torch_forget_params'(Name), assertz(torch_model(Name, Spec)), ( '$tensor_save'(Name, Ps) -> true ; '$torch_save_chunks'(Ps, Name, 0) ).\n'$torch_forget_params'(Name) :- ( retract(torch_params(Name, _, _)) -> '$torch_forget_params'(Name) ; true ).\n'$torch_save_chunks'([], _, _) :- !.\n'$torch_save_chunks'(Ps, Name, Seq) :- '$torch_split'(Ps, 120, Chunk, Rest), assertz(torch_params(Name, Seq, Chunk)), Seq1 is Seq + 1, '$torch_save_chunks'(Rest, Name, Seq1).\n'$torch_split'(Xs, 0, [], Xs) :- !.\n'$torch_split'([], _, [], []) :- !.\n'$torch_split'([X|Xs], N, [X|Cs], Rest) :- N1 is N - 1, '$torch_split'(Xs, N1, Cs, Rest).\nmodel_load(Name, M) :- torch_model(Name, Spec), ( '$tensor_load'(Name, Ps) -> true ; ( findall(Seq-Chunk, torch_params(Name, Seq, Chunk), Pairs), msort(Pairs, Sorted), '$torch_join_chunks'(Sorted, Ps) ) ), model_new(Spec, M), model_set_params(M, Ps).\n'$torch_join_chunks'([], []).\n'$torch_join_chunks'([_-C|T], Ps) :- '$torch_join_chunks'(T, Rest), append(C, Rest, Ps).\ntensor_train_test(T, NTrain, Train, Test) :- tensor_shape(T, [N|_]), tensor_rows(T, 0, NTrain, Train), tensor_rows(T, NTrain, N, Test).\ntensor_add(A, B, C) :- tensor_binary(add, A, B, C).\ntensor_sub(A, B, C) :- tensor_binary(sub, A, B, C).\ntensor_mul(A, B, C) :- tensor_binary(mul, A, B, C).\ntensor_div(A, B, C) :- tensor_binary(div, A, B, C).\ntensor_matmul(A, B, C) :- tensor_binary(matmul, A, B, C).\ntensor_neg(A, C) :- tensor_unary(neg, A, C).\ntensor_abs(A, C) :- tensor_unary(abs, A, C).\ntensor_exp(A, C) :- tensor_unary(exp, A, C).\ntensor_log(A, C) :- tensor_unary(log, A, C).\ntensor_sqrt(A, C) :- tensor_unary(sqrt, A, C).\ntensor_relu(A, C) :- tensor_unary(relu, A, C).\ntensor_sigmoid(A, C) :- tensor_unary(sigmoid, A, C).\ntensor_tanh(A, C) :- tensor_unary(tanh, A, C).\ntensor_transpose(A, C) :- tensor_unary(transpose, A, C).\ntensor_zeros(Shape, T) :- tensor_new(Shape, zeros, T).\ntensor_ones(Shape, T) :- tensor_new(Shape, ones, T).\ntensor_randn(Shape, T) :- tensor_new(Shape, randn, T).\ntensor_rand(Shape, T) :- tensor_new(Shape, rand, T).\ntensor_sum(T, X) :- tensor_reduce(sum, T, X).\ntensor_mean(T, X) :- tensor_reduce(mean, T, X).\ntensor_max(T, X) :- tensor_reduce(max, T, X).\ntensor_min(T, X) :- tensor_reduce(min, T, X).\ntensor_std(T, X) :- tensor_reduce(std, T, X).\n")
+  ;; ---- the Coco half is *torch-prolog*, at the head of this file -------
 
   ;; ---- dispatch and registration --------------------------------------
 
@@ -2664,70 +2764,7 @@
       (if (and (ct_backend_active) (== 0 (strncmp name "tensor_" 7))
                (!= 0 (strcmp name "tensor_execution")))
           (return (ct_backend_forward e name arity g found)))
-      (cond
-        ((== arity 1)
-         (cond
-           ((== 0 (strcmp name "torch_seed"))   (return (t_seed e g)))
-           ((== 0 (strcmp name "torch_device")) (return (t_device e g)))
-           ((== 0 (strcmp name "torch_cuda_available")) (return (t_cuda_available e g)))
-           ((== 0 (strcmp name "torch_cuda_count"))     (return (t_cuda_count e g)))
-           ((== 0 (strcmp name "torch_current_device")) (return (t_current_device e g)))
-           ((== 0 (strcmp name "tensor_free"))  (return (t_free e g)))
-           ((== 0 (strcmp name "model_free"))   (return (t_model_free e g)))
-           ((== 0 (strcmp name "tensor_execution"))   (return (t_execution e g)))
-           ((== 0 (strcmp name "torch_execution"))    (return (t_execution e g)))
-           ((== 0 (strcmp name "tensor_force"))       (return (t_force e g)))
-           ((== 0 (strcmp name "tensor_graph_stats")) (return (t_graph_stats e g)))
-           (#t (set (cof found) 0) (return 0))))
-        ((== arity 2)
-         (cond
-           ((== 0 (strcmp name "tensor_execution")) (return (t_execution2 e g)))
-           ((== 0 (strcmp name "tensor_from_list")) (return (t_from_list e g)))
-           ((== 0 (strcmp name "tensor_to_list"))   (return (t_to_list e g)))
-           ((== 0 (strcmp name "tensor_shape"))     (return (t_shape e g)))
-           ((== 0 (strcmp name "tensor_load_csv"))  (return (t_load_csv e g)))
-           ((== 0 (strcmp name "tensor_arange"))    (return (t_arange e g)))
-           ((== 0 (strcmp name "tensor_eye"))       (return (t_eye e g)))
-           ((== 0 (strcmp name "tensor_randperm"))  (return (t_randperm e g)))
-           ((== 0 (strcmp name "tensor_item"))      (return (t_item e g)))
-           ((== 0 (strcmp name "model_new"))        (return (t_model_new e g)))
-           ((== 0 (strcmp name "model_spec"))       (return (t_model_spec e g)))
-           ((== 0 (strcmp name "model_params"))     (return (t_model_params e g)))
-           ((== 0 (strcmp name "model_set_params")) (return (t_model_set_params e g)))
-           ((== 0 (strcmp name "$tensor_save"))     (return (t_tensor_save e g)))
-           ((== 0 (strcmp name "$tensor_load"))     (return (t_tensor_load e g)))
-           ((== 0 (strcmp name "tensor_parameter")) (return (t_parameter e g)))
-           (#t (set (cof found) 0) (return 0))))
-        ((== arity 3)
-         (cond
-           ((== 0 (strcmp name "tensor_execution")) (return (t_execution3 e g found)))
-           ((== 0 (strcmp name "tensor_standardise")) (return (t_standardise e g)))
-           ((== 0 (strcmp name "tensor_unary"))       (return (t_unary e g)))
-           ((== 0 (strcmp name "tensor_reduce"))      (return (t_reduce e g)))
-           ((== 0 (strcmp name "tensor_argmax"))      (return (t_argmax e g)))
-           ((== 0 (strcmp name "tensor_reshape"))     (return (t_reshape e g)))
-           ((== 0 (strcmp name "tensor_cat"))         (return (t_cat e g)))
-           ((== 0 (strcmp name "tensor_index_rows"))  (return (t_index_rows e g)))
-           ((== 0 (strcmp name "tensor_new"))         (return (t_new e g)))
-           ((== 0 (strcmp name "tensor_full"))        (return (t_full e g)))
-           ((== 0 (strcmp name "model_predict"))      (return (t_model_predict e g)))
-           ((== 0 (strcmp name "tensor_agg"))         (return (t_agg e g)))
-           ((== 0 (strcmp name "tensor_grad"))        (return (t_grad e g)))
-           (#t (set (cof found) 0) (return 0))))
-        ((== arity 4)
-         (cond
-           ((== 0 (strcmp name "tensor_cols"))   (return (t_cols e g)))
-           ((== 0 (strcmp name "tensor_rows"))   (return (t_rows e g)))
-           ((== 0 (strcmp name "tensor_binary")) (return (t_binary e g)))
-           ((== 0 (strcmp name "tensor_scalar")) (return (t_scalar e g)))
-           ((== 0 (strcmp name "model_train"))   (return (t_model_train e g)))
-           ((== 0 (strcmp name "tensor_step"))   (return (t_step e g)))
-           (#t (set (cof found) 0) (return 0))))
-        ((== arity 5)
-         (cond
-           ((== 0 (strcmp name "model_evaluate")) (return (t_model_eval e g)))
-           (#t (set (cof found) 0) (return 0))))
-        (#t (set (cof found) 0) (return 0))))
+      (coco-emit-dispatch-cond *torch-predicates*))
 
     ;;; A tensor_* NAME BELONGS TO THE BACKEND OF THE MOMENT -- under
     ;;; tensor_execution(tensorflow, _) every one but tensor_execution goes to
@@ -2753,7 +2790,12 @@
     ;;; It replaces `coco_torch_module', which the composition root called
     ;;; by name through a weak symbol. Nothing else in this file changed.
     ;;; The 1 is the ABI version lib/sdk.cicili defines, not a success flag.
+    ;;; The names an unknown procedure's suggestions offer once the program
+    ;;; imported library(torch) (3.91.1): the table's and the Coco half's
+    ;;; heads, none of a `$' name.
+    (coco-library-names *torch-predicates* *torch-prolog*)
+
     (func coco_library_entry () (out int)
-      (if (not (coco_module_register "torch" coco_torch_dispatch torch_prolog nil))
+      (if (not (coco_module_register "torch" coco_torch_dispatch (torch-prolog) nil))
           (return 0))
       (return 1))))

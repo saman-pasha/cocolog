@@ -59,6 +59,13 @@
 ;;;;   tensor_free(+T)
 ;;;;   tensor_graph_stats(-Stats)                     recorded, executed, replayed
 
+;;; THE MODULE'S OWN TABLE, name, arity and the call that answers it: its
+;;; dispatcher's cond and the names it says (`coco_library_names') are
+;;; both made from it (3.91.1). The backend's tensor_* rows are torch's.
+(DEFPARAMETER *tensorflow-predicates*
+  '(("tensorflow_version" 1 (p_version e g))
+    ("tensorflow_seed" 1 (p_seed e g))))
+
 (source "coco-tensorflow.c"
   (make :compile #f)
   (include <stdio.h>)
@@ -67,6 +74,9 @@
   (include <string.h>)
   (include <stdlib.h>)
   (include <stdbool.h>)
+  ;; the SDK's macros alone -- the module's dispatcher and its names, from
+  ;; the table above; the declarations stay the ones below
+  (import "./sdk.cicili")
 
   ;; ---- the slice of cocolog this module is written against ----------
   (decl) (struct coco_engine)
@@ -539,12 +549,12 @@
   ;; the torch module's, so that a program keeps to one backend at a time.
   (func tf_module_dispatch ((coco_engine * e) (const char * name) (uint32_t arity) (size_t g) (int * found)) (out int)
     (set (cof found) 1)
-    (if (== arity 1)
-        (cond
-          ((== 0 (strcmp name "tensorflow_version")) (return (p_version e g)))
-          ((== 0 (strcmp name "tensorflow_seed"))    (return (p_seed e g)))))
-    (set (cof found) 0)
-    (return 0))
+    (coco-emit-dispatch-cond *tensorflow-predicates*))
+
+  ;; the names an unknown procedure's suggestions offer once the program
+  ;; imported library(tensorflow) (3.91.1): the module's own two, from the
+  ;; table its dispatcher is; the tensor_* names are torch's to say
+  (coco-library-names *tensorflow-predicates*)
 
   ;; THE ONE SYMBOL THE LOADER CALLS. Attaches to torch.so beside this file
   ;; -- the switch and the predicates are its -- then registers itself.

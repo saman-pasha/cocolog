@@ -446,6 +446,43 @@
           (PUSH r seen))))
     (FORMAT NIL "~{~{~A/~D~}~^ ~}" (NREVERSE seen))))
 
+;;; `coco_library_names', the names a module defines (above), as the one
+;;; function the loader looks up beside the entry. `coco-deflibrary'
+;;; emits it from its ROWS; a module whose entry is written by hand --
+;;; torch, tensorflow, opencv, bigint -- emits it with this, inside the
+;;; `extern-c' block that holds its entry (3.91.1). ROWS and PROLOG are
+;;; symbols naming the tables, as the dispatch emitter's are, or the
+;;; table and the text themselves.
+(DEFMACRO coco-library-names (rows &OPTIONAL prolog)
+  (FLET ((datum (x) (COND ((NULL x) NIL)
+                          ((AND (SYMBOLP x) (BOUNDP x)) (SYMBOL-VALUE x))
+                          (T x))))
+    `(func coco_library_names () (out const char *)
+       (return ,(coco-sdk-names (datum rows) (datum prolog))))))
+
+;;; THE BODY OF A HAND-WRITTEN DISPATCHER, from the same rows its names
+;;; come from (3.91.1): each row (NAME ARITY CALL), CALL the form the
+;;; dispatcher returns for that goal -- `(bi_do2 e g "add")' -- and the
+;;; cond is the shape `coco-emit-module-dispatch' makes, arities in
+;;; order, rows in theirs, `found' cleared for anything else. A module
+;;; whose dispatcher does more than look the name up (torch's backend
+;;; seam) keeps that and puts this after it, so the names it says and the
+;;; names it answers are one table.
+(DEFMACRO coco-emit-dispatch-cond (table)
+  (LET* ((rows (IF (SYMBOLP table) (SYMBOL-VALUE table) table))
+         (arities (SORT (REMOVE-DUPLICATES (MAPCAR #'SECOND rows)) #'<)))
+    `(cond
+       ,@(MAPCAR
+          (LAMBDA (n)
+            `((== arity ,n)
+              (cond
+                ,@(MAPCAR (LAMBDA (row) `((== 0 (strcmp name ,(FIRST row)))
+                                          (return ,(THIRD row))))
+                          (REMOVE-IF-NOT (LAMBDA (r) (= (SECOND r) n)) rows))
+                (#t (set (cof found) 0) (return 0)))))
+          arities)
+       (#t (set (cof found) 0) (return 0)))))
+
 ;;; The whole of a loadable module's front door, from one form: the
 ;;; entry the loader dlsym's. It registers the module and answers the
 ;;; ABI version -- 0 when registration was refused, which the loader
@@ -467,6 +504,5 @@
       (IF (NULL rows)
           entry
           `($$$
-             (func coco_library_names () (out const char *)
-               (return ,(coco-sdk-names (datum rows) (datum prolog))))
+             (coco-library-names ,(datum rows) ,(datum prolog))
              ,entry)))))

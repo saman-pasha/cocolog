@@ -57,6 +57,28 @@
 ;;; the same truth written as an expression it does read.
 (DEFMACRO bool? (x) `(not (not ,x)))
 
+;;; THE TABLE, name, arity and the call that answers it: the dispatcher's
+;;; cond and the names the module says (`coco_library_names') are both
+;;; made from it, so the two cannot drift apart (3.91.1).
+(DEFPARAMETER *bigint-predicates*
+  '(("bigint_sqrt"    2 (bi_do1 e g "sqrt"))      ; bigint_sqrt(+A, -Root)
+    ("bigint_dec"     2 (bi_do1 e g "dec"))       ; bigint_dec(+A, -Decimal)
+    ("bigint_hex"     2 (bi_do1 e g "hex"))       ; bigint_hex(+A, -Hex)
+    ("bigint_abs"     2 (bi_do1 e g "abs"))       ; bigint_abs(+A, -Magnitude)
+    ("bigint_neg"     2 (bi_do1 e g "neg"))       ; bigint_neg(+A, -Negated)
+    ("bigint_int"     2 (bi_to_int e g))          ; bigint_int(+A, -Integer)
+    ("bigint_add"     3 (bi_do2 e g "add"))       ; bigint_add(+A, +B, -Sum)
+    ("bigint_sub"     3 (bi_do2 e g "sub"))       ; bigint_sub(+A, +B, -Difference)
+    ("bigint_mul"     3 (bi_do2 e g "mul"))       ; bigint_mul(+A, +B, -Product)
+    ("bigint_div"     3 (bi_do2 e g "div"))       ; bigint_div(+A, +B, -Quotient)
+    ("bigint_mod"     3 (bi_do2 e g "mod"))       ; bigint_mod(+A, +B, -Remainder)
+    ("bigint_pow"     3 (bi_do2 e g "pow"))       ; bigint_pow(+Base, +Exp, -Power)
+    ("bigint_gcd"     3 (bi_do2 e g "gcd"))       ; bigint_gcd(+A, +B, -G)
+    ("bigint_lcm"     3 (bi_do2 e g "lcm"))       ; bigint_lcm(+A, +B, -L)
+    ("bigint_cmp"     3 (bi_do2 e g "cmp"))       ; bigint_cmp(+A, +B, -Order)
+    ("bigint_inverse" 3 (bi_do2 e g "inverse"))   ; bigint_inverse(+A, +N, -T)
+    ("bigint_mod_pow" 4 (bi_do3 e g "mod_pow")))) ; bigint_mod_pow(+B, +E, +M, -R)
+
 (source "coco-bigint.cpp"
   ;; COMPILED BY build.sh, NOT BY CICILI. `:compile #f' stops Cicili
   ;; emitting a compile command of its own: this is a LOADABLE module now,
@@ -125,6 +147,9 @@
   (include <cmath>)
   (import "lib/cpp/zigurat/stream.cicili")
   (import "lib/cpp/zigurat/bigint.cicili")
+  ;; the SDK's macros alone -- the dispatcher's cond and the names, from
+  ;; the table above; the declarations stay the raw ones at the head
+  (import "./sdk.cicili")
 
   ;; ---- the arithmetic, as Cicili clauses over Zigurat::BigInt --------
   ;;
@@ -458,34 +483,11 @@
   (func coco_bigint_dispatch ((coco_engine * e) (const char * name) (uint32_t arity)
                               (size_t g) (int * found)) (out int)
         (set (cof found) 1)
-        (cond
-          ((== arity 2)
-           (cond
-             ((== 0 (strcmp name "bigint_sqrt")) (return (bi_do1 e g "sqrt")))
-             ((== 0 (strcmp name "bigint_dec"))  (return (bi_do1 e g "dec")))
-             ((== 0 (strcmp name "bigint_hex"))  (return (bi_do1 e g "hex")))
-             ((== 0 (strcmp name "bigint_abs"))  (return (bi_do1 e g "abs")))
-             ((== 0 (strcmp name "bigint_neg"))  (return (bi_do1 e g "neg")))
-             ((== 0 (strcmp name "bigint_int"))  (return (bi_to_int e g)))
-             (#t (set (cof found) 0) (return 0))))
-          ((== arity 3)
-           (cond
-             ((== 0 (strcmp name "bigint_add")) (return (bi_do2 e g "add")))
-             ((== 0 (strcmp name "bigint_sub")) (return (bi_do2 e g "sub")))
-             ((== 0 (strcmp name "bigint_mul")) (return (bi_do2 e g "mul")))
-             ((== 0 (strcmp name "bigint_div")) (return (bi_do2 e g "div")))
-             ((== 0 (strcmp name "bigint_mod")) (return (bi_do2 e g "mod")))
-             ((== 0 (strcmp name "bigint_pow")) (return (bi_do2 e g "pow")))
-             ((== 0 (strcmp name "bigint_gcd")) (return (bi_do2 e g "gcd")))
-             ((== 0 (strcmp name "bigint_lcm")) (return (bi_do2 e g "lcm")))
-             ((== 0 (strcmp name "bigint_cmp")) (return (bi_do2 e g "cmp")))
-             ((== 0 (strcmp name "bigint_inverse")) (return (bi_do2 e g "inverse")))
-             (#t (set (cof found) 0) (return 0))))
-          ((== arity 4)
-           (cond
-             ((== 0 (strcmp name "bigint_mod_pow")) (return (bi_do3 e g "mod_pow")))
-             (#t (set (cof found) 0) (return 0))))
-          (#t (set (cof found) 0) (return 0))))
+        (coco-emit-dispatch-cond *bigint-predicates*))
+
+  ;;; The names an unknown procedure's suggestions offer once the program
+  ;;; imported library(bigint) (3.91.1), from the table the dispatcher is.
+  (coco-library-names *bigint-predicates*)
 
   ;;; THE ONE SYMBOL THE LOADER CALLS, and it must have C linkage -- which
   ;;; is why it sits inside the `extern "C"' block with everything else

@@ -20,9 +20,10 @@
 %%
 %% FIVE REGISTRATION SHAPES, and the fifth is the one an earlier pass missed:
 %%
-%%   1  (DEFPARAMETER *X-predicates*/*builtins* '(("name" arity fn) ...))
+%%   1  (DEFPARAMETER *X-predicates*/*builtins* '(("name" arity fn) ...)),
+%%      or since 3.91.1 '(("name" arity (call ...)) ...), a hand-written entry's
 %%   2  (DEFPARAMETER *X-prolog* (FORMAT NIL "~{~A ~}" (LIST "clause..." ...)))
-%%   3  a hand-written strcmp chain under (== arity N)  -- torch and bigint only
+%%   3  a hand-written strcmp chain under (== arity N)  -- none since 3.91.1
 %%   4  clause heads at column 0 in a .pl file          -- DCG heads at arity+2
 %%   5  (DEFPARAMETER *construct-names* ...)            -- NO ARITY, any arity blocked
 %%
@@ -141,10 +142,16 @@ bd_entry1([0'"|T], Key) :-
     bd_digits1(T2, DigitCs, T3),
     bd_ws1(T3, T4),
     T4 = [C|_],
-    bd_lower_us(C),
+    bd_row_payload(C),
     atom_codes(Name, NameCs),
     atom_codes(Arity, DigitCs),
     bd_key(Name, Arity, Key).
+
+%% What follows the arity: a function's name, or (3.91.1) the call that
+%% answers the goal, a hand-written module's row `("bigint_add" 3 (bi_do2 e g
+%% "add"))' -- the table `coco-emit-dispatch-cond' makes its lookup from.
+bd_row_payload(C) :- bd_lower_us(C), !.
+bd_row_payload(0'().
 
 %% A KEY IS THE ATOM `name/arity', not the term. build.py's dictionary keys
 %% were strings and it sorted them as strings, so `=/2' comes before `abs/1'
@@ -221,7 +228,10 @@ bd_take(N, [C|T], [C|R]) :- N1 is N - 1, bd_take(N1, T, R).
 %% model_save/2, model_load/2, tensor_train_test/4 -- were names cocolint had
 %% never heard of: no collision warning if a program redefined one, and none
 %% of them offered to a generator. Thirty predicates of the library a tensor
-%% program is most likely to call.
+%% program is most likely to call. (Since 3.91.1 torch's half is a
+%% `*torch-prolog*' table like the rest, so its names come by the first
+%% shape; the second finds none in the tree and stays for a module out of
+%% it.)
 %%
 %% THE GUARD IS THE REGION, NOT THE STRING, for the second shape. A table's
 %% strings are guarded one at a time because a DEFPARAMETER holds arbitrary
@@ -428,7 +438,10 @@ bd_esc(C, C).
 
 %% ---- shape 3: the strcmp chains ---------------------------------------
 %%
-%% torch's and bigint's hand-written dispatch. No arity is recorded there,
+%% torch's and bigint's hand-written dispatch through 3.91.0, which since
+%% 3.91.1 is a shape-1 table of theirs (`coco-emit-dispatch-cond'), so this
+%% finds none in the tree and stays for a module out of it. No arity is
+%% recorded there,
 %% so the name is blocked at every arity -- written `name/*' and matched by
 %% name.
 

@@ -27309,3 +27309,50 @@ current_predicate/1, current_module/1 or print an error, GREEN; `-- errors`,
 GREEN; `sh tools/cocolint/lint.sh test/files/autoload_import.pl` 0 HARD, 0
 WARN; `tool.sh card --check` 23 rows, 33 cites anchored. The full suite not
 run (ask first).
+
+## A hand-written module says its names too (3.91.1)
+
+NOTDONE.md's item under "The suggestions after an unknown procedure": the
+four modules whose `coco_library_entry` is written by hand -- torch,
+tensorflow, opencv, bigint -- said no names (3.89.0), so once a program
+imported one, its predicates were never near an unknown procedure's name
+(`bigint_ad/3` offered nothing; now `bigint_add/3`).
+
+Each now makes its dispatcher's lookup and its names from ONE table, so the
+two cannot drift: lib/sdk.cicili's `coco-emit-dispatch-cond` writes a
+hand-written dispatcher's cond from rows of `(NAME ARITY CALL)`, the shape
+`coco-emit-module-dispatch` makes, and `coco-library-names` writes
+`coco_library_names` from the rows and the Coco half's text, inside the
+module's `extern-c` beside its entry. `coco-deflibrary` writes its names
+through the same macro. bigint's, torch's and tensorflow's own dispatcher
+(its backend's stays a strcmp chain: those are torch's names to say) are
+tables now; opencv had its table and adds the one form. torch's Coco half is
+a `*torch-prolog*` list of clauses joined by spaces, as opencv's, where it
+was one C string with a newline after each clause, which the SDK's head scan
+does not take apart. Each of the three that did not import the SDK imports
+it for its macros, and its build.sh links `sdk.cicili` as the others do.
+
+CHECKED: the C every macro module emits is the same byte for byte (tcp,
+transpiled against the old and the new sdk.cicili); bigint's, torch's,
+tensorflow's and opencv's C differ from before only in Cicili's numbered
+block comments, the added names function, tensorflow's module dispatcher
+(the same answers in the emitter's shape, `-fsyntax-only` clean) and
+torch's Coco half (the 36 clauses read by swipl from the old text and the
+new are `=@=`). bigint.so built, and test/errors.pl's `near_by_hand` holds
+it (red with the old object: no suggestion, `[]`). torch, tensorflow and
+opencv are not on this box: none of them was built.
+
+The two generated tables that read module sources took the rows:
+cocolint's blocklist (tools/cocolint/build.pl, shape 1 takes a call where a
+function stood) has the same 1 892 module names, each at its arity where
+bigint's and torch's were `name/*` from their strcmp chains; and
+library(flow/chart)'s tables (tools/flow/tables.pl, the call's head its C
+function) name each row's function and line where they said `unknown`,
+bigint's modes from a signature on each row. With exact arities rule N2
+saw torch's `tensor_execution/3` for the first time, against
+library/tensor_expr.pl's `tensor_execution//1`, which torch declines by its
+first argument: acknowledged on its line.
+
+NOT DONE (NOTDONE.md): torch's, tensorflow's and opencv's names have been
+read in their transpiled source alone; no build of them has said them to a
+program.

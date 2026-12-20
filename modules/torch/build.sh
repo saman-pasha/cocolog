@@ -119,6 +119,7 @@ if [ -n "$CUDA_FLAGS" ]; then
 fi
 echo "torch: cuda graph replay $( [ -n "$CUDA_FLAGS" ] && echo "compiled in (libtorch_cuda found)" || echo "compiled out (no libtorch_cuda in $TORCH_LIB)" )"
 mkdir -p "$OUT"
+ln -sfn "$ROOT/lib/sdk.cicili" "$HERE/sdk.cicili"
 ( cd "$CICILI" && sbcl --script cicili.lisp --release "$HERE/coco-torch.cicili" )
 
 # The -rpath is the module's now, not the binary's, which is the point of
