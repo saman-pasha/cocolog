@@ -683,8 +683,12 @@ word, and a task that ends the wait where somebody must. On 3.64.3 every
 kind held the write 1.5 s, or 10 s for curl's timeout, or stopped the
 world (a send ended by a close, a connect past a full backlog ended by an
 accept). What a regular file's read pays is two tests of a slot's flag a
-predicate. Not declared: a write to a pipe whose reader falls behind
-(library(stream)'s writes, the console's own).
+predicate. Since 3.92.0 a write that may wait is declared too: the
+console's own writes and flushes, and library(stream)'s writes, flushes and
+closes, where the descriptor is a pipe, a FIFO, a socket or a terminal -- a
+megabyte into a pipe read 2.5 s late held the write two seconds through
+3.91.1. Not declared: the engine's own reports to stderr, and a module's
+own stdio.
 
 ## What a finished `async_run` leaves in its host
 

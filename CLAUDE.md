@@ -5831,9 +5831,21 @@ a session must keep:
   that can wait on a peer, a child, a thread or a timer does the same, its
   term made and its errors raised after the pair** (library(stream)'s
   reads go through one macro, `st-away`, whose body never returns), and
-  **a call that touches the store never declares itself**. Not declared:
-  a write to a pipe whose reader falls behind (library(stream)'s writes,
-  the console's).
+  **a call that touches the store never declares itself**. **A write that
+  may wait is declared too** (3.92.0; test/async.pl's `console`,
+  `user_output` and `fifo_write` kinds): library(stream)'s fwrite, flush
+  and close of a slot of its own through `st-out-away` (`st_block`, as a
+  read), and the console's -- `coco_out_puts`, `coco_out_putc`,
+  `coco_out_flush`, and library(stream)'s user_output and user_error
+  through the SDK's `coco_m_out_away` -- through lib/term.cicili's
+  `coco_out_away_hook`, the green module's `coco_g_out_away` installed by
+  cocolog.cicili's setup (null in a test binary): asked only while a world
+  runs (`coco_tbl_any`, one load a write outside one, 2.5 instructions a
+  write in all) and of a descriptor fstat(2) says may wait. **A new writer
+  to the console goes through those, or asks `coco_out_away`.** Not
+  declared: the engine's own reports to stderr written with fprintf(3)
+  (a load's ERROR and Warning lines, a backtrace), and a module's own
+  stdio.
   **3.62.3: A WORLD SHORT OF MEMORY SAYS SO** (STATUS.md; test/async.pl's
   `ceiling`, `refusals`, `channel_room`, `no_status` and `dead_running`).
   What a session must keep:

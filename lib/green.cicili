@@ -309,6 +309,8 @@
   (decl) (func coco_g_foreign_begin ())
   (decl) (func coco_g_foreign_end ())
   (decl) (func coco_g_foreign_end_cleanup ((int * began)) (out void))
+  ;; and the console's write that may wait (3.92.0, lib/term.cicili's hook)
+  (decl) (func coco_g_out_away ((FILE * f) (int on)) (out int))
 
   ) ; decl-green
 
@@ -1325,6 +1327,28 @@
   ;; attached to; this is for callers that want the end on every exit
   (func coco_g_foreign_end_cleanup ((int * began)) (out void)
         (coco_g_foreign_end))
+
+  ;;; A WRITE THAT MAY WAIT (3.92.0), the console's (`coco_out_away_hook' in
+  ;;; lib/term.cicili): ON 1 begins the foreign pair and answers 1 where
+  ;;; this thread is a worker of a world, outside a write's barrier, and F
+  ;;; writes to a descriptor that may keep it waiting -- a pipe or a FIFO, a
+  ;;; socket, a character device, as library(stream)'s `st_may_wait' asks
+  ;;; of a read -- and answers 0 doing nothing otherwise: a regular file, a
+  ;;; capture in memory (no descriptor). ON 0 ends the pair its 1 began. A
+  ;;; write puts out text made before it and touches no store.
+  (func coco_g_out_away ((FILE * f) (int on)) (out int)
+        (if (== on 0) (block (coco_g_foreign_end) (return 0)))
+        (if (or (== green_now nil) (== green_me nil)) (return 0))
+        (if (!= green_in_write 0) (return 0))
+        (if (== f nil) (return 0))
+        (let ((int fd . #'(fileno f)) (stat_t sb))
+          (if (< fd 0) (return 0))
+          (if (!= 0 (fstat fd (aof sb))) (return 0))
+          (if (not (or (S_ISFIFO ($ sb st_mode))
+                       (or (S_ISSOCK ($ sb st_mode)) (S_ISCHR ($ sb st_mode)))))
+              (return 0))
+          (coco_g_foreign_begin)
+          (return 1)))
 
   (static)
   (func coco_g_deadlock_error ((coco_engine * e)) (out int)

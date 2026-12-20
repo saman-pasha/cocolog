@@ -472,8 +472,14 @@ fw_case(D, Cert, Sys, K, Label, Needs, Lines) :-
         ->  Feed = '(sleep 1.5; echo ''x.'') | ', In = ''
         ;   Feed = '', In = ' < /dev/null'
         ),
+        %% the console's writes go to a pipe read 2.5 s late, whose last
+        %% line is the verdict main writes after the megabyte before it
+        (   fw_console(K)
+        ->  Drain = ' | (sleep 2.5; tail -n 1)'
+        ;   Drain = ''
+        ),
         sh_join(['rm -f ', Fifo, '; mkfifo ', Fifo, '; ', Feed, 'W_SOCK=', Sock, ' W_FIFO=', Fifo,
-                 ' W_CERT=', Cert, ' COCOLOG_GREEN_WORKERS=4 ', C, ' run ', Path, ' main 2>&1', In], Cmd),
+                 ' W_CERT=', Cert, ' COCOLOG_GREEN_WORKERS=4 ', C, ' run ', Path, ' main 2>&1', In, Drain], Cmd),
         shell(Cmd, Out, Exit, 20000),
         sh_join(['a write is not held by ', Label], Check),
         check(Check, Out-Exit, free-0)
@@ -581,6 +587,30 @@ fw_kind(tls, 'tls_accept/5', [tls, cert],
           'w_prep(S-Cs) :- getenv(''W_CERT'', D), atom_concat(D, ''/dont-use-certificate.crt'', Crt), atom_concat(D, ''/dont-use-private.key'', Key), Cs = [certificate(Crt), key(Key)], tls_listen(19473, S).',
           'w_block(S-Cs) :- ( tls_accept(S, 1500, Cs, _, _) -> true ; true ), tls_close(S).',
           'w_after.' ]).
+%% A WRITE THAT MAY WAIT (3.92.0): a megabyte into a pipe whose reader
+%% begins 2.5 s late fills it, and the write waits for room -- the console's
+%% (write/1, flush_output/0), library(stream)'s of user_output, and a FIFO's
+%% opened by library(stream), whose close flushes. The text is made before
+%% the word, so the write is all the wait. Through 3.91.1 each held the
+%% write two seconds.
+fw_kind(console, 'write/1 to a pipe read late', [],
+        [ 'w_prep(A) :- length(L, 1000000), maplist(=(97), L), atom_codes(A, L).',
+          'w_block(A) :- write(A), nl, flush_output.',
+          'w_after.' ]).
+fw_kind(user_output, 'write/2 of user_output to a pipe read late', [stream],
+        [ ':- use_module(library(stream)).',
+          'w_prep(A) :- length(L, 1000000), maplist(=(97), L), atom_codes(A, L).',
+          'w_block(A) :- write(user_output, A), nl(user_output), flush_output(user_output).',
+          'w_after.' ]).
+fw_kind(fifo_write, 'write/2 and close/1 of a FIFO read late', [stream, process],
+        [ ':- use_module(library(stream)).', ':- use_module(library(process)).',
+          'w_prep(S-A) :- getenv(''W_FIFO'', F), atom_concat(''exec 3<'', F, C1), atom_concat(C1, ''; sleep 2.5; cat <&3 > /dev/null'', Cmd), proc_spawn(Cmd, _), open(F, write, S), length(L, 1000000), maplist(=(97), L), atom_codes(A, L).',
+          'w_block(S-A) :- write(S, A), close(S).',
+          'w_after.' ]).
+
+%% the kinds whose wait is the console's: its pipe is the command's own
+fw_console(console).
+fw_console(user_output).
 
 %% A SHARED TABLE GROWS BY DOUBLING, NOT BY COPYING EVERY ENTRY. The float
 %% table took the green world's shared-growth path at every new float, and

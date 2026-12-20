@@ -180,6 +180,11 @@
 ;;; own writes there, or its text goes round the capture. A module that
 ;;; calls it needs 3.64.1 or later.
 (decl) (func coco_m_out_fp () (out FILE *))
+;;; and a write of F, the module's own, that may wait on a pipe, a socket
+;;; or a terminal (3.92.0): ON 1 before it, which in a green world begins a
+;;; declared foreign call and answers 1, and ON 0 after it where that
+;;; answered 1. A module that calls it needs 3.92.0 or later.
+(decl) (func coco_m_out_away ((FILE * f) (int on)) (out int))
 ;;; and the console's position (3.19.0): characters, the line from 0, the
 ;;; column and bytes written to user_output and user_error, one count for
 ;;; the two, as swipl's; and the column set, set_stream/2's

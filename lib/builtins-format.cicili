@@ -1128,7 +1128,7 @@
             (block
               (set tmp (tmpfile))
               (if (== tmp nil) (block (set (cof why) "cannot open a temporary file") (return 3)))
-              (fflush stdout)
+              (coco_out_flush stdout)
               (set saved (dup 1))
               (if (< saved 0)
                   (block (fclose tmp) (set (cof why) "cannot save stdout") (return 3)))
@@ -1203,7 +1203,7 @@
                     (block (coco_undo_to m tmark)
                            (set ($ (cof m) heap_len) hmark)))
                 (return (? ok ans 4))))
-          (fflush stdout)
+          (coco_out_flush stdout)
           (dup2 saved 1)
           (close saved)
 
@@ -2100,7 +2100,7 @@
   ;;; No argument, because there is one output. When cocolog grows a stream
   ;;; layer this becomes `flush_output/1' with this as its default.
   (func coco_b_flush ((coco_engine * e) (size_t g)) (out int)
-        (fflush stdout)
+        (coco_out_flush stdout)
         (return 1))
 
   (func coco_b_format1 ((coco_engine * e) (size_t g)) (out int)

@@ -543,6 +543,7 @@
   (decl) (func coco_m_out_open ((int fd)) (out int))
   (decl) (func coco_m_out_column ((int fd)) (out i64))
   (decl) (func coco_m_out_fp () (out FILE *))
+  (decl) (func coco_m_out_away ((FILE * f) (int on)) (out int))
   (decl) (func coco_m_out_where ((i64 * nc) (i64 * nl) (i64 * lp) (i64 * nb)))
   (decl) (func coco_m_out_set_column ((i64 lp)))
   ;;; AND THE LAST CHARACTER (3.56.0), where write_term/2's partial(true)
@@ -1569,6 +1570,12 @@
   ;;; capture in memory while one runs on it (3.64.1), stdout otherwise
   (func coco_m_out_fp () (out FILE *)
         (return (coco_out_fp)))
+
+  ;;; a write of F, a module's own, that may wait in a green world is a
+  ;;; foreign call (3.92.0, `coco_out_away'): ON 1 before the write, which
+  ;;; answers 1 where it began the pair, and ON 0 after it to end that
+  (func coco_m_out_away ((FILE * f) (int on)) (out int)
+        (return (coco_out_away f on)))
 
   (func coco_m_out_where ((i64 * nc) (i64 * nl) (i64 * lp) (i64 * nb))
         (coco_out_where nc nl lp nb))

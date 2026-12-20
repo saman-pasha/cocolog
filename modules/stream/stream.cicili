@@ -645,6 +645,26 @@
      ,@body
      (if (!= (nth ,s st_block) 0) (coco_g_foreign_end))))
 
+;;; AND SO IS A WRITE THAT MAY WAIT (3.92.0): a pipe or a socket whose
+;;; reader falls behind fills, and the write waits for room -- in a green
+;;; world holding every store write meanwhile, through 3.91.1. A file of
+;;; its own asks `st_block' as a read does; user_output and user_error ask
+;;; the engine (`coco_m_out_away') of the FILE the write goes to, which
+;;; asks only while a world runs and of a descriptor that may wait. AWAY is
+;;; a variable of the caller's, an int; BODY writes, flushes or closes, and
+;;; never returns from inside.
+(DEFMACRO st-out-away (s away &REST body)
+  `(block
+     (if (>= ,s 3)
+         (if (!= (nth ,s st_block) 0) (block (coco_g_foreign_begin) (set ,away 1)))
+         (set ,away (coco_m_out_away (st_fp ,s) 1)))
+     ,@body
+     (if ,away
+         (let ((int en . errno))
+           (if (>= ,s 3) (coco_g_foreign_end) (coco_m_out_away (st_fp ,s) 0))
+           (set ,away 0)
+           (set errno en)))))
+
 ;;; A slot given back: its FILE closed and its path freed -- a close's, and
 ;;; an open's that cannot hand the program the stream it opened (3.64.5).
 (DEFMACRO st-slot-clear (s)
@@ -1184,9 +1204,11 @@
               (if (or (< cp 0) (> cp lim)) (block (set bad 1) break))
               (set (nth n buf) (cast u8 cp))
               (set n (+ n 1))))
-          (st_out_begin s)
-          (let ((size_t w . #'(fwrite buf 1 n (st_fp s))))
-            (st_out_end s)
+          (let ((size_t w . 0) (int away . 0))
+            (st-out-away s away
+              (st_out_begin s)
+              (set w (fwrite buf 1 n (st_fp s)))
+              (st_out_end s))
             (st_wrote s (cast (const char *) buf) w)
             (free buf)
             (if (!= w n) (return (st_io_write e culprit))))
@@ -1228,9 +1250,11 @@
                    (set n (+ n 4)))))
               (if bad break)
               (set done i)))
-          (st_out_begin s)
-          (let ((size_t w . #'(fwrite buf 1 n (st_fp s))))
-            (st_out_end s)
+          (let ((size_t w . 0) (int away . 0))
+            (st-out-away s away
+              (st_out_begin s)
+              (set w (fwrite buf 1 n (st_fp s)))
+              (st_out_end s))
             (st_wrote_wide s text done w)
             (free buf)
             (if (!= w n) (return (st_io_write e culprit))))
@@ -1246,9 +1270,11 @@
         (let ((int k . #'(nth s st_cls)))
           (if (== k 1) (return (st_put_octets e culprit s text len)))
           (if (>= k 2) (return (st_put_wide e culprit s text len)))
-          (st_out_begin s)
-          (let ((size_t w . #'(fwrite text 1 len (st_fp s))))
-            (st_out_end s)
+          (let ((size_t w . 0) (int away . 0))
+            (st-out-away s away
+              (st_out_begin s)
+              (set w (fwrite text 1 len (st_fp s)))
+              (st_out_end s))
             (st_wrote s text w)
             (if (!= w len) (return (st_io_write e culprit))))
           (return 1)))
@@ -1387,7 +1413,8 @@
           (if (== s st_cur_out) (st_restore_output))
           (if (== s st_cur_in) (set st_cur_in 0))
           (if (!= (nth s st_alias) nil) (block (free (nth s st_alias)) (set (nth s st_alias) nil)))
-          (st-slot-clear s)
+          ;; a close flushes, and may wait as a write does (3.92.0)
+          (st-away s (st-slot-clear s))
           (return 1)))
 
   ;;; Is this slot open? Answers by failing, which is what the Coco half
@@ -1422,8 +1449,10 @@
         (let ((int s . -1))
           (let ((int rc7 . #'(st_slot e g 1 (aof s)))) (if (!= rc7 1) (return rc7)))
           (let ((int rc7b . #'(st_writable e g 0 s))) (if (!= rc7b 1) (return rc7b)))
-          (if (st_is_redirect s) (fflush stdout))
-          (fflush (st_fp s))
+          (let ((int away . 0))
+            (st-out-away s away
+              (if (st_is_redirect s) (fflush stdout))
+              (fflush (st_fp s))))
           (return 1)))
 
   ;;; At the end when nothing is pushed back and the next byte is EOF --

@@ -27356,3 +27356,51 @@ first argument: acknowledged on its line.
 NOT DONE (NOTDONE.md): torch's, tensorflow's and opencv's names have been
 read in their transpiled source alone; no build of them has said them to a
 program.
+
+## A write that may wait is a declared foreign call (3.92.0)
+
+NOTDONE.md's item "A write to a pipe whose reader falls behind" (3.64.4):
+library(stream)'s writes and the console's own waited once a pipe's buffer
+filled, undeclared, so in a green world the writing task held every store
+write in the world meanwhile. Now both are declared foreign calls where the
+descriptor may wait -- a pipe or a FIFO, a socket, a character device, what
+fstat(2) says, as `st_may_wait` asks of a read:
+
+- **The console's** (lib/term.cicili): `coco_out_puts` and `coco_out_putc`
+  ask `coco_tbl_any`, the process's count of the threads that hold a names'
+  lock -- non-zero only while a world runs -- and go out of line to
+  `coco_out_puts_away` (weak, cold), which asks `coco_out_away_hook` of the
+  FILE the write goes to; flush_output/0 and with_output_to/2's capture
+  flush through `coco_out_flush`. The hook is the green module's
+  `coco_g_out_away`, installed by cocolog.cicili's setup (null in the test
+  binaries, which link no green module): in a world, outside a write's
+  barrier, of a descriptor that may wait, it begins the foreign pair and
+  answers 1. A capture in memory has no descriptor and a capture's temporary
+  file is regular: neither declares.
+- **library(stream)'s**: its three writers (`st_put_octets`,
+  `st_put_wide`, `st_emit`), flush_output/1 and close/1 go through
+  `st-out-away` -- a slot of its own by `st_block`, as a read; user_output
+  and user_error through the SDK's new `coco_m_out_away`, the engine's
+  question of the FILE the slot writes to. errno is kept across the pair's
+  end, which an io_error's message reads.
+
+CHECKED: test/async.pl's `foreign_waits` holds three new kinds, each a
+megabyte into a pipe read 2.5 s late with an `assertz/1` timed on another
+worker: `console` (write/1 and flush_output/0), `user_output` (write/2 of
+user_output) and `fifo_write` (write/2 and close/1 of a FIFO library(stream)
+opened). Against 3.82.1's binary (`/home/user/cocolog`) the three held the
+write 2.18 s, 2.09 s and 2.21 s; on 3.92.0 each is `free`. The stream rule
+armed alone (`st-out-away` its body) holds `fifo_write` 2.09 s and leaves
+`user_output` free, whose write reaches the console's writer. The case
+`async` (297 s), `stream` and `thread` are green alone; the full suite was
+not run.
+
+COST: a write outside a world pays one relaxed load. Callgrind over 200 000
+`write(I), nl` (400 000 console writes), 3.91.1 against 3.92.0 built from
+this tree at one path depth: 944 783 349 instructions and 945 783 769,
++1 000 420 (+0.11 %), 2.5 a write. In a world a write to a descriptor that
+may wait pays an fstat(2) and the pair's two takes of the world's lock.
+
+NOT DONE (NOTDONE.md): the engine's own reports to stderr -- a load's ERROR
+and Warning lines, a backtrace -- are written with fprintf(3) and not
+declared, nor is a module's own stdio.

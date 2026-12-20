@@ -1,6 +1,7 @@
 # What is not done
 
-As of cocolog 3.78.21 (`1f921d5`), 2026-11-26.
+As of cocolog 3.78.21 (`1f921d5`), 2026-11-26; the write to a pipe
+checked again on 3.92.0, 2026-12-20.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -112,10 +113,11 @@ that entry has the detail.
   that then changes a predicate the turn changed, by anything but an
   append (a retract, an `asserta`), can wait on it, as every task did
   through 3.63.0.
-- **A write to a pipe whose reader falls behind** (3.64.4). library(stream)'s
-  writes and the console's own output wait once the pipe's buffer fills,
-  and are not declared foreign calls. In a green world the waiting task
-  holds up every write meanwhile.
+- **A write to stderr by the engine itself** (3.92.0). A load's ERROR and
+  Warning lines and a backtrace are written with fprintf(3), not through
+  the console's writers, and are not declared foreign calls: in a green
+  world a task whose report waits on a full pipe holds up every write
+  meanwhile. A module's own stdio is not declared either.
 - **valgrind with a small `--main-stacksize`** (3.78.10). Below
   min(RLIMIT_STACK, 16 MB), the first thread's stack reserve still runs past
   the stack valgrind made, because the program cannot ask valgrind its size.
@@ -290,6 +292,10 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- A write to a pipe whose reader falls behind is a declared foreign call:
+  the console's writes and flushes, and library(stream)'s writes, flushes and
+  closes, where the descriptor may wait (3.92.0).
 
 - A loadable module whose entry is written by hand -- torch, tensorflow,
   opencv, bigint -- says its names, and once the program imported it they

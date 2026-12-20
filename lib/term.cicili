@@ -2607,9 +2607,50 @@
   (func coco_out_set_column ((i64 lp))
         (set coco_con_lp lp))
 
+  ;;; A WRITE OF THE CONSOLE THAT MAY WAIT IS A FOREIGN CALL (3.92.0). A
+  ;;; pipe whose reader falls behind, a socket, a terminal held by ^S keep
+  ;;; a write waiting once their buffer is full, and in a green world the
+  ;;; waiting task held every store write in the world meanwhile, as a read
+  ;;; that waits did through 3.64.3. The green module installs the question
+  ;;; (`coco_g_out_away': in a world, outside a write's barrier, of a
+  ;;; descriptor that may wait, it begins the foreign pair and answers 1,
+  ;;; and with ON 0 it ends it); null, as in the test binaries, it is
+  ;;; never asked. It is asked only while a world runs (`coco_tbl_any', a
+  ;;; word of the process), out of line and cold, so a write outside a
+  ;;; world pays one load.
+  (static) (var func coco_out_away_hook ((FILE * f) (int on)) (out int))
+
+  (func coco_out_away_install ((func h ((FILE * f) (int on)) (out int)))
+        (set coco_out_away_hook h))
+
+  (weak) (cold)
+  (func coco_out_puts_away ((FILE * f) (const char * s) (size_t n))
+        (let ((FILE * to . #'(? (and (coco_cap_any) (and (== f stdout) (!= coco_out_tl nil))) coco_out_tl f))
+              (int away . 0))
+          (if (!= coco_out_away_hook nil) (set away (coco_out_away_hook to 1)))
+          (fwrite s 1 n to)
+          (if away (coco_out_away_hook to 0))
+          (coco_out_note f s n)))
+
+  ;;; the question for a writer of its own -- library(stream)'s of
+  ;;; user_output and user_error, through the SDK's `coco_m_out_away' -- ON
+  ;;; 1 before its write, and ON 0 after it where that answered 1
+  (func coco_out_away ((FILE * f) (int on)) (out int)
+        (if (== coco_out_away_hook nil) (return 0))
+        (if (== on 0) (return (coco_out_away_hook f 0)))
+        (if (not (coco_tbl_any)) (return 0))
+        (return (coco_out_away_hook f 1)))
+
+  ;;; and F flushed, flush_output/0's and a capture's (3.92.0)
+  (func coco_out_flush ((FILE * f))
+        (let ((int away . #'(coco_out_away f 1)))
+          (fflush f)
+          (if away (coco_out_away f 0))))
+
   ;;; F's text, to this thread's own output where F is stdout (3.64.1)
   (func coco_out_puts ((FILE * f) (const char * s))
         (if (== s nil) (return))
+        (if (coco_tbl_any) (block (coco_out_puts_away f s (strlen s)) (return)))
         (fputs s (? (and (coco_cap_any) (and (== f stdout) (!= coco_out_tl nil))) coco_out_tl f))
         (coco_out_note f s (strlen s)))
 
@@ -2617,6 +2658,7 @@
         (let ((char one [2]))
           (set (nth 0 one) (cast char c))
           (set (nth 1 one) (cast char 0))
+          (if (coco_tbl_any) (block (coco_out_puts_away f one 1) (return)))
           (fputc c (? (and (coco_cap_any) (and (== f stdout) (!= coco_out_tl nil))) coco_out_tl f))
           (coco_out_note f one 1)))
 
