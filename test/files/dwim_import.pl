@@ -7,8 +7,8 @@
 %  export is near once a use_module/1,2 named it -- its import list, or
 %  all but its except/1 -- and listed among the program's, by arity and
 %  then by name. Through 3.87.1 cocolog listed the system's and the
-%  program's alone. What a CALL autoloads is not here: cocolog's call
-%  imports nothing (COMPAT.md's current_predicate/1 row).
+%  program's alone. What a CALL autoloads is test/files/autoload_import.pl's
+%  (3.91.0).
 %
 %  Everything is written to user_error, which both systems flush as each
 %  message ends: the runner reads the two streams through one pipe.

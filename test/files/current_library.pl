@@ -17,9 +17,9 @@
 %  Run by BOTH SWI-Prolog and cocolog, output compared byte for byte.
 %
 %  NOT COMPARED, each in COMPAT.md: a library's export the program CALLED
-%  without loading its library, which swipl's autoload imports at the call
-%  and cocolog does not (so nothing here calls an export before it asks of
-%  it); `PI as Name' in an import list, which cocolog cannot rename; a
+%  without loading its library, which both import at the call since
+%  cocolog 3.91.0 (test/files/autoload_import.pl; nothing here calls an
+%  export before it asks of it); `PI as Name' in an import list, which cocolog cannot rename; a
 %  qualified spec, which cocolog asks as user's (lists:append/3 before
 %  swipl has read library(lists), system:append/3, a module no one made);
 %  and the hooks swipl's user module declares (term_expansion/2,

@@ -474,7 +474,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "3.90.0"))
+  (func coco_version_text () (out const char *) (return "3.91.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -5701,6 +5701,9 @@
         ;; and what an unknown procedure's name is near, for its message
         ;; (3.3.0): swipl's `However, there are definitions for:'
         (coco_dwim_install coco_b_dwim_text)
+        ;; and what a call of the program's imports, swipl's autoload of a
+        ;; library's export into user (3.91.0)
+        (coco_callimp_install coco_b_call_import)
         ;; and current_predicate/1 of the system's and a library's (3.42.0)
         (coco_cp_install coco_b_cp_current)
         ;; and the portray goal print/1, `~p' and write_term/2's portray(true)

@@ -10,8 +10,8 @@
 %  predicate_property/2 imports what it names, in both systems, before
 %  current_predicate/1 is asked of it; and the properties are asked
 %  before anything calls locale_sort/2, because swipl's call of an export
-%  imports it into user and cocolog's call imports nothing (COMPAT.md):
-%  asked after `answers', p5 is yes in swipl and no here.
+%  imports it into user, as cocolog's does since 3.91.0 when the call is
+%  the export's first (test/files/autoload_import.pl).
 %
 %  The helpers carry the library's module in an error's context
 %  (sort:predsort/5), as the file's module/2 gives them; must_be(L, list),

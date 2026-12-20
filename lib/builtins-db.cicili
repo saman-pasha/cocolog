@@ -3570,19 +3570,27 @@
                                  (== 0 (strcmp (coco_atom_name m (coco_name_of m md)) "system")))))
               (set h (coco_deref m (coco_arg m h 1)))))
           (if (and ours (coco_is_callable m h))
-              (let ((const char * imp . "") (const char * impl . "") (const char * spec . "")
-                    (const char * name . #'(coco_atom_name m (coco_name_of m h)))
-                    (u32 ar . #'(coco_arity m h))
-                    (int sw . #'(coco_swipl_props name ar (aof imp) (aof impl) (aof spec))))
-                ;; once: a loop of predicate_property/2 adds no row
-                (if (and sw (not (bitand (- sw 1) 12288))
-                         (!= 0 (strcmp impl "system")) (!= (nth 0 impl) (cast char 36)))
-                    (block (pthread_mutex_lock (aof cp_imp_mx))
-                           (if (not (coco_imp_has impl name ar))
-                               (block (set cp_grps (+ cp_grps 1))
-                                      (coco_imp_add impl name ar 1 cp_grps)))
-                           (pthread_mutex_unlock (aof cp_imp_mx))))))
+              (coco_b_call_import (coco_atom_name m (coco_name_of m h)) (coco_arity m h)))
           (return 1)))
+
+  ;;; NAME/AR AUTOLOADED INTO USER, where it is a library module's export
+  ;;; swipl's autoloader reaches: '$pp_autoload'/1's (3.42.0), and since
+  ;;; 3.91.0 the engine's at the program's first call of it
+  ;;; (`coco_callimp_hook', `coco_call_import' in lib/solve-control.cicili),
+  ;;; as swipl's first call of append/3 from user autoloads it -- so an
+  ;;; unknown procedure's near names offer it, current_predicate/1 names it
+  ;;; and current_module/1 its library
+  (func coco_b_call_import ((const char * name) (u32 ar))
+        (let ((const char * imp . "") (const char * impl . "") (const char * spec . "")
+              (int sw . #'(coco_swipl_props name ar (aof imp) (aof impl) (aof spec))))
+          ;; once: a loop of predicate_property/2 adds no row
+          (if (and sw (not (bitand (- sw 1) 12288))
+                   (!= 0 (strcmp impl "system")) (!= (nth 0 impl) (cast char 36)))
+              (block (pthread_mutex_lock (aof cp_imp_mx))
+                     (if (not (coco_imp_has impl name ar))
+                         (block (set cp_grps (+ cp_grps 1))
+                                (coco_imp_add impl name ar 1 cp_grps)))
+                     (pthread_mutex_unlock (aof cp_imp_mx))))))
 
   ;;; '$ops'(P, T, N, L): THE OPERATORS current_op(P, T, N) CAN ANSWER, as
   ;;; `op(Priority, Type, Name)': those its bound arguments name and no

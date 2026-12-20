@@ -2690,6 +2690,14 @@
                ((func h ((coco_machine * m) (coco_store * st) (u64 nid) (u32 zar)
                          (coco_strbuf * b)))))
 
+  ;;; WHAT A CALL OF THE PROGRAM'S IMPORTS (3.91.0), installed by the
+  ;;; builtins module (its `coco_b_call_import'): NAME/ARITY, which the
+  ;;; program's code called first, is noted imported where it is a library
+  ;;; export swipl's autoloader reaches, as swipl's first call of append/3
+  ;;; autoloads it into user. While it is null a call imports nothing, as
+  ;;; in the test binaries.
+  (decl) (func coco_callimp_install ((func h ((const char * name) (u32 arity)))))
+
   ;;; WHAT current_predicate/1 ANSWERS OF A PREDICATE THE SYSTEM OR A
   ;;; LIBRARY DEFINES (3.42.0), installed by the builtins module (its
   ;;; `coco_b_cp_current'): swipl's system predicates, the library
@@ -2792,6 +2800,12 @@
   (func coco_dwim_install
         ((func h ((coco_machine * m) (coco_store * st) (u64 nid) (u32 zar) (coco_strbuf * b))))
         (set coco_dwim_hook h))
+
+  ;; and what a call of the program's imports, by the same module (3.91.0)
+  (static) (var func coco_callimp_hook ((const char * name) (u32 arity)))
+
+  (func coco_callimp_install ((func h ((const char * name) (u32 arity))))
+        (set coco_callimp_hook h))
 
   ;; and current_predicate/1's answer of the system's and a library's
   ;; (3.42.0), by the same module

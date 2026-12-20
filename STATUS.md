@@ -27248,3 +27248,64 @@ went from 41 830 bytes (11 chunks of 4000) to 44 380 at a checkout path of
 the same length (12). The preloaded libraries' paths are in it too, some 20
 bytes a character of the checkout's path. The case holds 36 now, with that
 note; `-- replicate` alone GREEN. cocolog stays 3.90.0.
+
+## A library's export the program calls is imported, as swipl's autoload (3.91.0)
+
+NOTDONE.md's first suggestion item: swipl's first call of append/3 from user
+autoloads it into user, and from then on current_predicate/1 names it,
+current_module/1 names lists and an unknown procedure's near names offer it
+(`apend/3`: `append/3`); cocolog's call imported nothing (COMPAT.md's
+current_predicate/1 row), so only a load that named library(lists) did.
+
+Now a call of the program's imports, into the same list a load's import goes
+into (`coco_imp_add`, 3.42.0's), so the three answer as one:
+`coco_call_import` (lib/solve-control.cicili) asks whether the call is the
+program's -- the goal's word names no library's clause: a program's clause,
+a directive's, a query's or a search's goal, a goal meta-called or made in a
+frame of swipl's own, as user's goal handed to maplist/3 or aggregate_all/3
+is -- and the builtins module's `coco_b_call_import` (installed as
+`coco_callimp_hook`; '$pp_autoload'/1's body, taken out for both) whether
+NAME/ARITY is a library export swipl's autoloader reaches. A library's own
+call imports nothing: permutation/2's select/3 stays none, as in swipl.
+
+WHERE IT IS ASKED: once a functor, in a call the step made already. The
+store's predicate is looked up where the step meets its functor first for
+the store (`coco_pred_of_call` in `coco_pred_of`'s place), and a module's
+row where the step walks the modules for its owner (`coco_extern_resolve`
+in `coco_extern_resolving`'s place), both out of line and cold. The first
+cut called a function of its own where the step notes a predicate called
+(`pattrs` 128) and beside the walk's two stores; the loop's registers moved,
+some six instructions a step of queens' findall/3. tools/flow/zero.sh
+against 3.90.0, work less padding: first cut nrev +0.013 %, queens +0.17 %,
+lookup -0.04 %; shipped nrev +0.010 %, queens +0.068 %, lookup +0.003 %. A
+start (`cocolog query true`) is 297 instructions fewer. A library(sort)
+export imports though it has no clause at the lookup: the call loads the
+library and is taken again with the lookup kept.
+
+NOT DONE (NOTDONE.md): a predicate whose first call was a library's -- the
+member/2 library(print_message) calls to write an unknown procedure's near
+names -- is not imported by the program's later call, which takes what the
+first call left on the functor; a call qualified `lists:append(...)`
+imports, where swipl's does not; a call from a program's module/2 file
+imports into user. The engine's own C rows of a library (listing/1,
+portray_clause/1) are not asked.
+
+test/files/autoload_import.pl holds 33 lines to swipl 9.0.4 (the store's
+clauses, a module's C rows, maplist/2 with a
+lambda, aggregate_all/3's goal, findall/3, once/1, \+, call/1, permutation/2's
+own select/3, current_module/1, five unknown procedures' near names); on
+3.90.0 20 of them differ. Over the 202 exports of the libraries swipl
+reads (lists, apply, pairs, error, aggregate, ugraphs, assoc, ordsets, yall,
+option, occurs, dcg/basics, sort, readutil), each export's name with its
+last character doubled called fresh and after a goal that calls some 45:
+cocolog's message differs from swipl's in append/1 alone (cocolog has none)
+and, after the goal, must_be/2 and select/3, which a library's clause there
+called first.
+
+PROVED: `-- lint` GREEN; test/files.pl's autoload_import, dwim_import, current_library,
+user_view, sort, predicate_property and 34 cases more that ask
+current_predicate/1, current_module/1 or print an error, GREEN; `-- errors`,
+`-- library`, `-- repl`, `-- engine`, `-- thread`, `-- async`, `-- trace`
+GREEN; `sh tools/cocolint/lint.sh test/files/autoload_import.pl` 0 HARD, 0
+WARN; `tool.sh card --check` 23 rows, 33 cites anchored. The full suite not
+run (ask first).

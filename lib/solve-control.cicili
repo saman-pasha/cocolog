@@ -3956,6 +3956,71 @@
         (return (coco_meta_qualify (-> e m) g ($ (coco-pred-at (-> (-> e st) predp) pi) pmq)
                                    (coco_meta_ctx e b))))
 
+  ;;; A CALL OF NID/N FROM A GOAL OF WORD B IMPORTS IT WHERE IT IS THE
+  ;;; PROGRAM'S CALL (3.91.0), as swipl's first call of a library export
+  ;;; from user autoloads it into user (`coco_callimp_hook', the builtins
+  ;;; module's, decides whether the name is one). The program's call is
+  ;;; one whose clause is no library's -- or no clause's: a directive's, a
+  ;;; query's, the root of a search -- or one meta-called, or made in a
+  ;;; frame of swipl's own (`once/1', `call/N'), whose goal is the caller's
+  ;;; as user's goal handed to maplist/3 is; a library's own clause calling
+  ;;; append/3 imports nothing, as swipl's lists module calls its own.
+  ;;; Asked where the step looks a goal's predicate up for its functor
+  ;;; first (`coco_pred_of_call') and where it asks the modules who owns a
+  ;;; name (`coco_extern_resolve'), each once a functor: a predicate a
+  ;;; library called first is not imported by a later call of the
+  ;;; program's, which takes what the first call left on the functor.
+  (weak) (cold)
+  (func coco_call_import ((coco_engine * e) (u64 nid) (u32 n) (size_t b))
+        (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
+              (size_t p . #'(cast size_t (coco-bar-pred b))))
+          (if (== coco_callimp_hook nil) (return))
+          (if (and (!= p 0) (and (== (coco-bar-meta b) 0) (== (coco-bar-sys b) 0)))
+              (if (and (<= p (-> m functors_len)) (!= st nil))
+                  (let ((coco_functor * f . #'(aof (nth (- p 1) (-> m functors))))
+                        (size_t i . #'(? (and (== (-> f pst) (cast (void *) st))
+                                              (== (-> f pserial) (-> st serial)))
+                                         (-> f pidx)
+                                         (coco_pred_find st (-> f name) (-> f arity)))))
+                    (if (and (< i (-> st npreds))
+                             (and ($ (coco-pred-at (-> st predp) i) library)
+                                  (not ($ (coco-pred-at (-> st predp) i) own))))
+                        (return)))))
+          (coco_callimp_hook (coco_atom_name m nid) n)))
+
+  ;;; THE PREDICATE OF THE STORE A GOAL G OF WORD B CALLS, looked up where
+  ;;; the step meets its functor first for the store (`coco_pred_of'), and
+  ;;; a library's export the program called imported (3.91.0,
+  ;;; `coco_call_import'). Out of line and cold in the step's place of the
+  ;;; lookup, a call for a call: with a call of its own where the step notes
+  ;;; a predicate called (`pattrs' 128), the loop's registers moved and
+  ;;; queens paid some six instructions a step of its findall/3 (+0.17 % of
+  ;;; its work, tools/flow/zero.sh)
+  (weak) (cold)
+  (func coco_pred_of_call ((coco_engine * e) (size_t g) (size_t b)) (out size_t)
+        (let ((coco_store * st . #'(-> e st)) (size_t pi . #'(coco_pred_of st (-> e m) g)))
+          ;; defined or not: a library cocolog loads at the first call
+          ;; (lib/autoload.cicili's, library(sort)'s predsort/3) has no
+          ;; clause yet, and the call taken again keeps this lookup
+          (if (< pi (-> st npreds))
+              (coco_call_import e ($ (coco-pred-at (-> st predp) pi) name)
+                                ($ (coco-pred-at (-> st predp) pi) arity) b))
+          (return pi)))
+
+  ;;; THE MODULES' WALK FOR A GOAL OF NID/N AND WORD B, the step's
+  ;;; `coco_extern_resolving' over the goal in `kcall', and a module's row
+  ;;; the program called imported (3.91.0, `coco_call_import'). Out of line
+  ;;; and cold in the walk's place, a call for a call, as the walk runs once
+  ;;; a functor a generation of the registry
+  (weak) (cold)
+  (func coco_extern_resolve ((coco_engine * e) (u64 nid) (u32 n) (int * found) (size_t * at)
+                             (size_t b)) (out int)
+        (let ((u64 d0 . #'(-> e declines))
+              (int rc . #'(coco_extern_resolving e (coco_atom_name (-> e m) nid) n (-> e kcall)
+                                                 found at)))
+          (if (and (cof found) (== (-> e declines) d0)) (coco_call_import e nid n b))
+          (return rc)))
+
   ;;; the frame a search was asked from: a frame of its goal with no owner
   ;;; (ATEND 0) is forall/2's own clause or the `'<meta-call>'/1' swipl
   ;;; compiles the goal into; its end (ATEND 1) is the starter's frame

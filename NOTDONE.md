@@ -19,10 +19,16 @@ that entry has the detail.
   that module's. library(flow/chart) and cocolint read nothing for it
   either.
 - **The suggestions after an unknown procedure** (3.3.0):
-  - A library predicate a CALL autoloaded is not suggested (3.88.0). swipl's
-    first call of append/3 imports it into user, and then suggests it;
-    cocolog's call imports nothing (COMPAT.md's current_predicate/1 row),
-    so only a load that named the library makes its exports near.
+  - A library predicate whose FIRST call was a library's own is not
+    imported by the program's later call (3.91.0), so it is not suggested
+    and current_predicate/1 does not name it: the step asks once a functor,
+    and the later call takes what the first left. The member/2 that
+    library(print_message) calls to write an unknown procedure's near names
+    is one. Asking at every call would put a question in the step's fast
+    path. Also not swipl's: a call qualified `lists:append(...)` imports,
+    and a call from a program's module/2 file imports into user; the
+    engine's own C rows of a library (listing/1, portray_clause/1) import
+    nothing.
   - A loadable module whose entry is written by hand (torch, tensorflow,
     opencv, bigint) says no names, so its predicates are never suggested
     (3.89.0); nor are predicates a remote store holds that this process has
@@ -283,6 +289,10 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- A library's export the program CALLS is imported into user, as swipl's
+  autoload: current_predicate/1 names it, current_module/1 its library, and
+  an unknown procedure's near names offer it (3.91.0).
 
 - A loadable module's predicates (a `.so` built with `coco-deflibrary`)
   are among the suggestions after an unknown procedure once the program

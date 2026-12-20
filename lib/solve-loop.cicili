@@ -4166,8 +4166,9 @@
                               (let ((size_t fi . #'(cast size_t (coco-payload (nth g (-> m heap))))))
                                 (if (!= ($ (nth fi (-> m functors)) dgen) coco_extern_generation)
                                     (let ((size_t at . 0) (u64 d0 . #'(-> e declines)))
-                                      (set rc (coco_extern_resolving e (coco_atom_name m nid) n (-> e kcall)
-                                                                     (aof found) (aof at)))
+                                      ;; the walk, and a row the program
+                                      ;; called imported (3.91.0)
+                                      (set rc (coco_extern_resolve e nid n (aof found) (aof at) b))
                                       ;; a walk in which a module declined says
                                       ;; nothing about the next call: keep none
                                       (if (== (-> e declines) d0)
@@ -4229,7 +4230,9 @@
                              (if (and (== (-> f1 pst) (cast (void *) st))
                                       (== (-> f1 pserial) (-> st serial)))
                                  (set pi (-> f1 pidx))
-                                 (block (set pi (coco_pred_of st m g))
+                                 ;; and a library's export the program
+                                 ;; called imported (3.91.0)
+                                 (block (set pi (coco_pred_of_call e g b))
                                         (set (-> f1 pst) (cast (void *) st))
                                         (set (-> f1 pserial) (-> st serial))
                                         (set (-> f1 pidx) pi)))

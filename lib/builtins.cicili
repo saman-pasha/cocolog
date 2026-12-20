@@ -1206,6 +1206,11 @@
   ;; list names; a spec that names no library, nothing.
   (decl) (func coco_imp_note ((coco_machine * m) (size_t spec) (size_t imports) (int kind)))
 
+  ;; and NAME/ARITY autoloaded into user, where a library's export: the
+  ;; program's first call of it (3.91.0, `coco_callimp_hook') and
+  ;; predicate_property/2's head
+  (decl) (func coco_b_call_import ((const char * name) (u32 arity)))
+
   ;; and current_predicate/1's answer of NAME/ARITY the system or a library
   ;; defines, CROW what a construct or a C row of it says (`coco_cp_hook')
   (decl) (func coco_b_cp_current ((const char * name) (u32 arity) (int crow)) (out int))

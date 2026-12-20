@@ -1700,8 +1700,20 @@ a session must keep:
   nothing: `lb-load-is-ours`, muted and not `ownload`), or
   predicate_property/2 of a head it names (`'$pp_autoload'/1`, swipl's
   define_or_generate/1, but for six properties and a module other than
-  user or system). A call imports nothing, where swipl's autoload does
-  (COMPAT.md); what the table has no row for answers as a C row says.
+  user or system), or since 3.91.0 a CALL of the program's, swipl's
+  autoload (`coco_call_import` in lib/solve-control.cicili, the builtins
+  module's `coco_b_call_import` through `coco_callimp_hook`;
+  test/files/autoload_import.pl): asked where the step looks a goal's
+  predicate up for its functor first (`coco_pred_of_call`) and where it
+  walks the modules for its owner (`coco_extern_resolve`), each once a
+  functor, the caller the program's unless the goal's word names a
+  library's clause, so a library's own call imports nothing -- and a
+  predicate a library called first is not imported by the program's later
+  call (NOTDONE.md). **Each is a call put in the place of a call the step
+  made already**: a call of its own where the step notes a predicate
+  called (`pattrs` 128) moved the loop's registers, queens +0.17 % of its
+  work (zero.sh), where the two in place cost +0.07 %. What the table has
+  no row for answers as a C row says.
   **A name cocolog defines in C that the hook calls current answers
   before the store is asked** (3.42.2): 3.42.0 warmed the store first, and
   library(assoc)'s `:- if(current_predicate('$btree_find_node'/5))`, read
