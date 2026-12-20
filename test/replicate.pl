@@ -106,8 +106,14 @@ round_trip(D) :-
     has('  its pieces named', '\'sq#1\' takes', S0),
     sh_join([D, '/a1.dump'], F1),
     dump_to(A, F1, O1),
+    %% THE CHUNKS ARE A FACT ABOUT THE START, NOT THE QUERY: a frozen machine
+    %% carries its atom and functor tables, every name the start interns, and
+    %% the preloaded libraries' paths. 3.82.2 to 3.89.0 added 34 atoms and 31
+    %% functors at start, and each of the three machines went from some 41 800
+    %% bytes (11 chunks of 4000) to some 44 400 (12), its heap and every other
+    %% section the same; a checkout's path moves it some 20 bytes a character
     has('dump says what it carried',
-        ': 6 predicate(s), 6 clause(s), 2 declaration(s), 3 machine(s), 33 chunk(s), 3 answer row(s), 0 tensor piece(s), 0 outbox row(s)', O1),
+        ': 6 predicate(s), 6 clause(s), 2 declaration(s), 3 machine(s), 36 chunk(s), 3 answer row(s), 0 tensor piece(s), 0 outbox row(s)', O1),
     sh_join([B, ' restore \'', F1, '\' 2>&1'], Restore), cocolog_run(Restore, O2, R2, 30000),
     check('restore exits 0', R2, 0),
     rep_counts(O1, "dumped ", C1),
@@ -280,7 +286,7 @@ library_embedded(D) :-
     To = [embed(FDir)],
     rep_sync(From, To, [dir(D)], Counts),
     check('rep_sync/4 says what it carried', Counts,
-          [predicates(6), clauses(6), declarations(2), machines(3), chunks(33),
+          [predicates(6), clauses(6), declarations(2), machines(3), chunks(36),
            answer_rows(3), tensor_pieces(0), outbox_rows(0), carried(whole)]),
     ( rep_same(From, To) -> S1 = same ; S1 = different ),
     check('rep_same/2: the two hold one state', S1, same),

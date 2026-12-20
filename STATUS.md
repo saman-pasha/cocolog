@@ -27231,3 +27231,20 @@ PROVED: `cocolog -s test/run.pl -- library` and `-- module` GREEN on the
 rebuilt binary (`make`, clang 18); `sh tools/cocolint/lint.sh
 test/library.pl` 0 HARD, 0 WARN; `sh tools/cocolint/tool.sh card --check`
 23 rows, 33 cites all anchored. The full suite not run (ask first).
+
+## The full suite on 3.90.0, and replicate's chunks
+
+`make test` (`./cocolog -s test/run.pl`) on e352428, 3.90.0, with a server up
+on 2160, the modules built again (`make modules`: torch, tensorflow, ray and
+opencv SKIPPED for their libraries) and swipl 9.0.4 on the box, after
+`-- lint` GREEN: 76 lines, `red: 1`, seven SKIPs (tensors, the three torch
+cases, tensorflow, ray, opencv: no library built here). The red case was
+`replicate`: a dump of three frozen machines carried 36 chunks where the case
+held 33, in both its checks. No behaviour moved: the same query frozen by
+3.82.1 and by 3.90.0 differs only in the machines' atom and functor tables
+(1 310 atoms to 1 344, 1 051 functors to 1 082, the names 3.82.2 to 3.89.0
+added at start), its heap and every other section the same, and each machine
+went from 41 830 bytes (11 chunks of 4000) to 44 380 at a checkout path of
+the same length (12). The preloaded libraries' paths are in it too, some 20
+bytes a character of the checkout's path. The case holds 36 now, with that
+note; `-- replicate` alone GREEN. cocolog stays 3.90.0.
