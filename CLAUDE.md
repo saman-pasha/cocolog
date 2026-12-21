@@ -5842,10 +5842,18 @@ a session must keep:
   cocolog.cicili's setup (null in a test binary): asked only while a world
   runs (`coco_tbl_any`, one load a write outside one, 2.5 instructions a
   write in all) and of a descriptor fstat(2) says may wait. **A new writer
-  to the console goes through those, or asks `coco_out_away`.** Not
-  declared: the engine's own reports to stderr written with fprintf(3)
-  (a load's ERROR and Warning lines, a backtrace), and a module's own
-  stdio.
+  to the console goes through those, or asks `coco_out_away`.** A load's
+  own reports are declared too (3.92.1, `coco_out_report_away`, stderr's
+  descriptor and then stdout's, which the `fflush(NULL)` before each puts
+  out): `coco_load_message`, `coco_load_note`, `coco_reader_warn`,
+  `lb_say_text`. **A declared window lets every other worker write the
+  store, so a report is declared only where its caller holds nothing a
+  write could move** -- between a load's steps, never inside a clause's
+  store (the not-together warning is `coco_load_message_at` with MAY 0)
+  nor inside the step (the tracer's port lines stay undeclared), and **a
+  new report said between steps goes through `coco_out_report_away`**.
+  Not declared: those two, Zeytun's fetch failure line, and a module's
+  own stdio.
   **3.62.3: A WORLD SHORT OF MEMORY SAYS SO** (STATUS.md; test/async.pl's
   `ceiling`, `refusals`, `channel_room`, `no_status` and `dead_running`).
   What a session must keep:

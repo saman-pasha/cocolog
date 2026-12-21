@@ -1421,6 +1421,7 @@
   (decl) (func coco_out_open ((FILE * f)) (out int))
   (decl) (func coco_out_column ((FILE * f)) (out i64))
   (decl) (func coco_out_fresh ((FILE * f)))
+  (decl) (func coco_out_report_away ((int on)) (out int))
   (decl) (func coco_out_lastc ((FILE * f)) (out i64))
   (decl) (func coco_out_lastc_set ((FILE * f) (i64 c)))
   (decl) (func coco_out_capture_begin () (out i64))
@@ -2646,6 +2647,23 @@
         (let ((int away . #'(coco_out_away f 1)))
           (fflush f)
           (if away (coco_out_away f 0))))
+
+  ;;; A REPORT OF THE ENGINE'S OWN IS A WRITE THAT MAY WAIT (3.92.1): a
+  ;;; load's ERROR and Warning lines, a reader's warning and a load
+  ;;; directive's report go to stderr by fprintf(3), and the flush before
+  ;;; them (`fflush(NULL)') puts out stdout's buffer, so in a green world a
+  ;;; task whose report waited on a full pipe held every store write in the
+  ;;; world meanwhile. ON 1 before the flush, asked of stderr and then of
+  ;;; stdout, either of which may wait; ON 0 after the last write where that
+  ;;; answered 1. The report's text is made before it, nothing between the
+  ;;; two touches a store, and a caller asks it only where it holds nothing
+  ;;; of the store a write could move -- between a load's steps, never
+  ;;; inside a clause's store nor inside the step (the tracer's port lines
+  ;;; are not declared).
+  (func coco_out_report_away ((int on)) (out int)
+        (if (== on 0) (return (coco_out_away stderr 0)))
+        (if (coco_out_away stderr 1) (return 1))
+        (return (coco_out_away stdout 1)))
 
   ;;; F's text, to this thread's own output where F is stdout (3.64.1)
   (func coco_out_puts ((FILE * f) (const char * s))

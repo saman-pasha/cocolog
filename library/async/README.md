@@ -687,8 +687,11 @@ predicate. Since 3.92.0 a write that may wait is declared too: the
 console's own writes and flushes, and library(stream)'s writes, flushes and
 closes, where the descriptor is a pipe, a FIFO, a socket or a terminal -- a
 megabyte into a pipe read 2.5 s late held the write two seconds through
-3.91.1. Not declared: the engine's own reports to stderr, and a module's
-own stdio.
+3.91.1. Since 3.92.1 so is a load's own report to stderr, its ERROR and
+Warning lines -- twelve thousand of them into a pipe read late held the
+write some two and a half seconds on 3.92.0. Not declared: the tracer's
+port lines and a load's not-together warning, said where the engine holds
+what another worker's write could move, and a module's own stdio.
 
 ## What a finished `async_run` leaves in its host
 

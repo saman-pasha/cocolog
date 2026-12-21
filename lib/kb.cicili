@@ -2963,21 +2963,36 @@
   ;;; EVERY LINE OF WHAT IS INDENTED UNDER THE TAG (3.1.0), as swipl's are:
   ;;; an initialization(G, now) goal that raised says where again and then
   ;;; why, two lines.
+  ;;;
+  ;;; A DECLARED FOREIGN CALL WHERE IT MAY WAIT (3.92.1,
+  ;;; `coco_out_report_away'): in a green world other workers write the
+  ;;; store while it waits, so it is declared only where MAY says the load
+  ;;; stands between two steps -- a term read, a clause stored, a directive
+  ;;; run -- and holds nothing of the store a write could move. The
+  ;;; not-together warning, said from inside a clause's store
+  ;;; (`coco_reload_for'), is MAY 0.
   (static)
-  (func coco_load_message ((const char * tag) (const char * origin) (int line)
-                           (const char * what))
-        (fflush nil)
-        (coco_out_fresh stderr)
-        (if (!= origin nil)
-            (fprintf stderr "%s: %s:%d:\n" tag origin line))
-        (let ((const char * p . what))
+  (func coco_load_message_at ((int may) (const char * tag) (const char * origin) (int line)
+                              (const char * what))
+        (let ((int away . #'(? may (coco_out_report_away 1) 0))
+              (const char * p . what))
+          (fflush nil)
+          (coco_out_fresh stderr)
+          (if (!= origin nil)
+              (fprintf stderr "%s: %s:%d:\n" tag origin line))
           (while 1
             (let ((const char * nl . #'(strchr p 10)))
               (if (== nl nil)
                   (block (fprintf stderr "%s:    %s\n" tag p) break))
               (fprintf stderr "%s:    %.*s\n" tag (cast int (- nl p)) p)
-              (set p (+ nl 1)))))
-        (coco_out_note stderr "\n" 1))
+              (set p (+ nl 1))))
+          (coco_out_note stderr "\n" 1)
+          (if away (coco_out_report_away 0))))
+
+  (static)
+  (func coco_load_message ((const char * tag) (const char * origin) (int line)
+                           (const char * what))
+        (coco_load_message_at 1 tag origin line what))
 
   ;;; A REPORT OF SEVERAL LINES ON STDERR, as swipl's print_message/2 puts
   ;;; one (3.3.0: an unknown procedure's text ends on what its name is
@@ -3003,14 +3018,16 @@
   (static)
   (func coco_load_note ((const char * tag) (const char * origin) (int line)
                         (const char * what))
-        (fflush nil)
-        (coco_out_fresh stderr)
-        (if (!= origin nil)
-            (let ((char lead [4200]))
-              (snprintf lead (sizeof lead) "%s:%d: " origin line)
-              (coco_say_lines tag lead what))
-          (coco_say_lines tag "" what))
-        (coco_out_note stderr "\n" 1))
+        (let ((int away . #'(coco_out_report_away 1)))
+          (fflush nil)
+          (coco_out_fresh stderr)
+          (if (!= origin nil)
+              (let ((char lead [4200]))
+                (snprintf lead (sizeof lead) "%s:%d: " origin line)
+                (coco_say_lines tag lead what))
+            (coco_say_lines tag "" what))
+          (coco_out_note stderr "\n" 1)
+          (if away (coco_out_report_away 0))))
 
   (func coco_bt_say ((coco_machine * m) (int say))
         (if (== (-> m bt) nil) (return))

@@ -855,7 +855,9 @@
                                 origin_path (nth i (-> s lines))
                                 was (cast unsigned ($ (coco-pred-at (-> st predp) prev) arity))
                                 cur (cast unsigned ($ (coco-pred-at (-> st predp) pi) arity)))
-                      (coco_load_message "Warning" origin_path at what)))
+                      ;; from inside the clause's store: never declared
+                      ;; (3.92.1, `coco_load_message_at')
+                      (coco_load_message_at 0 "Warning" origin_path at what)))
                 (set (-> s last) (+ i 1))
                 (set (cof rl) (nth i (-> s rls)))
                 (return 1))))

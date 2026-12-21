@@ -27404,3 +27404,40 @@ may wait pays an fstat(2) and the pair's two takes of the world's lock.
 NOT DONE (NOTDONE.md): the engine's own reports to stderr -- a load's ERROR
 and Warning lines, a backtrace -- are written with fprintf(3) and not
 declared, nor is a module's own stdio.
+
+## A load's own reports that may wait are declared foreign calls (3.92.1)
+
+NOTDONE.md's item "A write to stderr by the engine itself" (3.92.0): a
+load's ERROR and Warning lines went to stderr by fprintf(3), and the
+`fflush(NULL)` before each put out stdout's buffer, neither declared, so in
+a green world a task whose consult reported into a full pipe held every
+store write in the world meanwhile.
+
+Now lib/term.cicili's `coco_out_report_away` -- 3.92.0's `coco_out_away`
+asked of stderr and then of stdout, either of which may wait -- brackets
+each report: `coco_load_message` (through `coco_load_message_at`) and
+`coco_load_note` in lib/kb.cicili, the reader's `coco_reader_warn` in
+lib/syntax.cicili, and `lb_say_text` in lib/library.cicili. Each is asked
+where the load stands between two steps -- a term read, a clause stored, a
+directive run -- and holds nothing of the store a write could move. The
+not-together warning is said from inside a clause's store
+(`coco_reload_for`), where a write let in could move the clause arrays
+under the assert, and stays undeclared (`coco_load_message_at` with MAY 0).
+A backtrace already went out through `coco_out_puts`, declared since
+3.92.0; NOTDONE.md named it by mistake.
+
+CHECKED: test/async.pl's `foreign_waits` holds two new kinds, `report`
+(a consult of twelve thousand syntax errors) and `warning` (twelve thousand
+singleton warnings), each to stderr, the command's pipe read 2.5 s late,
+with an `assertz/1` timed on another worker. 3.92.0, built from the parent
+commit: held 2.79 s and 2.49 s; 3.92.1: `free` both. The cases lint, async
+(340 s), directives, errors, script, library, reconsult, files, stream and
+thread are green alone; card --check clean. The full suite was not run.
+
+COST: outside a world a report pays two calls that each return on one
+load; reports are not on any hot path.
+
+NOT DONE (NOTDONE.md): the tracer's port lines (`coco_trace_line`) are
+said from inside the step, which holds what a write could move, and stay
+undeclared, as does the not-together warning; Zeytun's fetch failure line;
+a module's own stdio.

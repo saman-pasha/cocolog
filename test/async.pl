@@ -607,10 +607,24 @@ fw_kind(fifo_write, 'write/2 and close/1 of a FIFO read late', [stream, process]
           'w_prep(S-A) :- getenv(''W_FIFO'', F), atom_concat(''exec 3<'', F, C1), atom_concat(C1, ''; sleep 2.5; cat <&3 > /dev/null'', Cmd), proc_spawn(Cmd, _), open(F, write, S), length(L, 1000000), maplist(=(97), L), atom_codes(A, L).',
           'w_block(S-A) :- write(S, A), close(S).',
           'w_after.' ]).
+%% A REPORT OF THE ENGINE'S OWN (3.92.1): a load's ERROR lines, twelve
+%% thousand syntax errors, and its warnings, twelve thousand singletons,
+%% to stderr, the command's pipe read 2.5 s late. Through 3.92.0 each was a
+%% plain fprintf(3) and held the write some two seconds.
+fw_kind(report, 'a load''s ERROR lines to a pipe read late', [],
+        [ 'w_prep(F) :- getenv(''W_SOCK'', S), atom_concat(S, ''.bad.pl'', F), atom_concat(''yes ''''p(.'''' | head -n 12000 > '', F, Cmd), shell(Cmd, _).',
+          'w_block(F) :- consult(F).',
+          'w_after.' ]).
+fw_kind(warning, 'a load''s warnings to a pipe read late', [],
+        [ 'w_prep(F) :- getenv(''W_SOCK'', S), atom_concat(S, ''.warn.pl'', F), atom_concat(''yes ''''p(X).'''' | head -n 12000 > '', F, Cmd), shell(Cmd, _).',
+          'w_block(F) :- consult(F).',
+          'w_after.' ]).
 
 %% the kinds whose wait is the console's: its pipe is the command's own
 fw_console(console).
 fw_console(user_output).
+fw_console(report).
+fw_console(warning).
 
 %% A SHARED TABLE GROWS BY DOUBLING, NOT BY COPYING EVERY ENTRY. The float
 %% table took the green world's shared-growth path at every new float, and
