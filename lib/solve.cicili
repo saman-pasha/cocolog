@@ -2702,10 +2702,22 @@
   ;;; SWI's line, byte for byte: three spaces, the port, the depth in round
   ;;; brackets, the goal as the writer prints it. On stderr, where SWI puts
   ;;; it, so a traced program's own output stays clean on stdout.
-
+  ;;;
+  ;;; A DECLARED FOREIGN CALL WHERE STDERR MAY WAIT (3.92.2,
+  ;;; `coco_out_away'): through 3.92.1 a traced task whose lines went into a
+  ;;; pipe read late held every store write in a green world meanwhile. The
+  ;;; text is made before it, and a port line stands where a port's text is
+  ;;; made -- `coco_trace_port' asks portray/1 there, a goal whose assert
+  ;;; lets every write in flight land (`coco_g_write_begin' acknowledges
+  ;;; it) -- or, a retry's Redo and Fail (`coco_trace_redo',
+  ;;; `coco_trace_fail'), after a selection that holds nothing past its
+  ;;; answer, in the backtrack that painted their text at such a point. So
+  ;;; the step holds nothing at a port line that a write could move.
   (static)
   (func coco_trace_line ((const char * port) (int depth) (const char * text))
-        (fprintf stderr "   %s: (%d) %s\n" port depth (? (== text nil) "?" text))
+        (let ((int away . #'(coco_out_away stderr 1)))
+          (fprintf stderr "   %s: (%d) %s\n" port depth (? (== text nil) "?" text))
+          (if away (coco_out_away stderr 0)))
         (coco_out_note stderr "\n" 1))
 
   ;;; THE TRACER'S TEXT OF A GOAL (3.54.0): print/1's, portray/1 asked where

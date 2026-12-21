@@ -5850,9 +5850,14 @@ a session must keep:
   store, so a report is declared only where its caller holds nothing a
   write could move** -- between a load's steps, never inside a clause's
   store (the not-together warning is `coco_load_message_at` with MAY 0)
-  nor inside the step (the tracer's port lines stay undeclared), and **a
-  new report said between steps goes through `coco_out_report_away`**.
-  Not declared: those two, Zeytun's fetch failure line, and a module's
+  -- and **a new report said between steps goes through
+  `coco_out_report_away`**. The tracer's port lines ask `coco_out_away`
+  of stderr (3.92.2, `coco_trace_line`): a port line stands where
+  `coco_trace_port` asks portray/1, a goal whose assert lets every write
+  in flight land, so **a new port line goes where a port's text is made,
+  or after a call that holds nothing past its answer**. Not declared: the
+  not-together warning, Zeytun's fetch failure line (said under the
+  fetch's write barrier, where nothing can be declared), and a module's
   own stdio.
   **3.62.3: A WORLD SHORT OF MEMORY SAYS SO** (STATUS.md; test/async.pl's
   `ceiling`, `refusals`, `channel_room`, `no_status` and `dead_running`).

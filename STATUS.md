@@ -27441,3 +27441,44 @@ NOT DONE (NOTDONE.md): the tracer's port lines (`coco_trace_line`) are
 said from inside the step, which holds what a write could move, and stay
 undeclared, as does the not-together warning; Zeytun's fetch failure line;
 a module's own stdio.
+
+## The tracer's port lines that may wait are declared foreign calls (3.92.2)
+
+NOTDONE.md's item "A report to stderr said from inside the engine's work"
+(3.92.1): the tracer's port lines went to stderr by fprintf(3), not
+declared, so in a green world a traced task whose lines went into a pipe
+read late held every store write in the world meanwhile -- an `assertz/1`
+on another worker, timed, 2.56 s on 3.92.1.
+
+Now `coco_trace_line` in lib/solve.cicili asks `coco_out_away` of stderr
+around its write: a declared foreign call where stderr may wait (a pipe, a
+socket, a terminal), outside a write's barrier, in a world; nothing
+otherwise. 3.92.1 left the lines undeclared for what the step holds there.
+What it holds is what it already holds at a port's text: every port line
+is said by `coco_trace_port` right after it asks portray/1 for the goal's
+text, a Prolog goal whose assert begins a write (`coco_g_write_begin`)
+that acknowledges any write in flight and lets it land; or, a retry's Redo
+and Fail (`coco_trace_redo`, `coco_trace_fail`), after the clause
+selection, which holds nothing past its answer, in the backtrack that
+painted their text at such a point (`coco_trace_paint`). The text is made
+before the write, and nothing between the two touches a store.
+
+Zeytun's fetch failure line stays undeclared, and NOTDONE.md now says why:
+a predicate's fetch runs under the store's write barrier
+(`coco_pred_ensure`'s `with-green-write`), where `coco_g_out_away` answers
+0, and its HTTP request holds every other worker for as long as it takes.
+
+CHECKED: test/async.pl's `foreign_waits` holds a new kind, `trace` (a
+traced count down of twenty thousand levels, eighty thousand lines to
+stderr, the command's pipe read 2.5 s late), with an `assertz/1` timed on
+another worker: 3.92.1 held it 2.56 s, 3.92.2 frees it (three runs in
+three by hand, and the case). The cases async (310 s) and trace (21 s) are
+green alone; lint and card --check clean. The full suite was not run.
+Nothing a program sees changes, so no file of test/files/ nor row of
+COMPAT.md.
+
+COST: a port line pays one call that returns at once outside a world.
+
+NOT DONE (NOTDONE.md): the not-together warning, said from inside a
+clause's store; Zeytun's fetch failure line, under the fetch's barrier;
+a module's own stdio.

@@ -1422,6 +1422,7 @@
   (decl) (func coco_out_column ((FILE * f)) (out i64))
   (decl) (func coco_out_fresh ((FILE * f)))
   (decl) (func coco_out_report_away ((int on)) (out int))
+  (decl) (func coco_out_away ((FILE * f) (int on)) (out int))
   (decl) (func coco_out_lastc ((FILE * f)) (out i64))
   (decl) (func coco_out_lastc_set ((FILE * f) (i64 c)))
   (decl) (func coco_out_capture_begin () (out i64))
@@ -2658,8 +2659,9 @@
   ;;; answered 1. The report's text is made before it, nothing between the
   ;;; two touches a store, and a caller asks it only where it holds nothing
   ;;; of the store a write could move -- between a load's steps, never
-  ;;; inside a clause's store nor inside the step (the tracer's port lines
-  ;;; are not declared).
+  ;;; inside a clause's store (the tracer's port lines, said inside the
+  ;;; step where a port's text is made, ask `coco_out_away' of stderr
+  ;;; themselves since 3.92.2).
   (func coco_out_report_away ((int on)) (out int)
         (if (== on 0) (return (coco_out_away stderr 0)))
         (if (coco_out_away stderr 1) (return 1))

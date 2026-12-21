@@ -619,12 +619,23 @@ fw_kind(warning, 'a load''s warnings to a pipe read late', [],
         [ 'w_prep(F) :- getenv(''W_SOCK'', S), atom_concat(S, ''.warn.pl'', F), atom_concat(''yes ''''p(X).'''' | head -n 12000 > '', F, Cmd), shell(Cmd, _).',
           'w_block(F) :- consult(F).',
           'w_after.' ]).
+%% THE TRACER'S PORT LINES (3.92.2): twenty thousand levels of a traced
+%% count down, eighty thousand lines to stderr, the command's pipe read
+%% 2.5 s late. Through 3.92.1 each line was a plain fprintf(3) and held the
+%% write some two and a half seconds.
+fw_kind(trace, 'the tracer''s port lines to a pipe read late', [],
+        [ 'w_prep(20000).',
+          'w_loop(0) :- !.',
+          'w_loop(N) :- N1 is N - 1, w_loop(N1).',
+          'w_block(N) :- trace, w_loop(N), notrace.',
+          'w_after.' ]).
 
 %% the kinds whose wait is the console's: its pipe is the command's own
 fw_console(console).
 fw_console(user_output).
 fw_console(report).
 fw_console(warning).
+fw_console(trace).
 
 %% A SHARED TABLE GROWS BY DOUBLING, NOT BY COPYING EVERY ENTRY. The float
 %% table took the green world's shared-growth path at every new float, and
