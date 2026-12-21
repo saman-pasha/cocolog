@@ -204,9 +204,11 @@ that entry has the detail.
     -- on an embedded store every worker but this process's is gone. Over a
     server, a worker on another host cannot be asked after, and its notes,
     and any note from before 3.82.0, are still waited out.
-  - **No AND-parallelism.** The goals of a conjunction run in order in one
-    machine. Running independent goals apart would need them to share no
-    unbound variable at run time, and their answers combined.
+  - **AND-parallelism is opt-in and strict (3.93.0).** library(andpar)'s
+    `A & B` runs B as a green task only when A and B share no unbound
+    variable at the call; a plain `,` still runs in order, nothing finds
+    independence by itself, and B's answers are all collected (a B with
+    infinitely many never joins).
   - **A hungry row of another host's dead worker stays** in
     `cocolog::hungry`. Since 3.82.0 a row names its worker's incarnation:
     busy workers pass over the row of a process that is gone, and `cocolog

@@ -6077,3 +6077,8 @@ than its cause:
 **A feature that touches the knowledge base must consider all three
 arrangements**: local (no hooks), Zigurat (all five hooks), Zeytun (`fetch`
 and `warm` only -- one HTTP request is one transaction).
+
+* **library(andpar)'s `A & B` (3.93.0)** decides inside a world by
+  catching go/2's `cocolog_error` ("this needs async_run/1"); a change to
+  that message or its error term sends every in-world `&` down the
+  open-a-world path, whose A is not lazy. test/andpar.pl covers both.

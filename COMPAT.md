@@ -308,3 +308,4 @@ terminal and protocol predicates, the debugger's frame internals
 A difference that is not on this page is either a bug or a row missing here.
 Either way the useful report is the goal, what SWI answers and what cocolog
 answers — the shape of every row above.
+| `A & B` (Ciao's AND-parallel conjunction) | no `&/2` operator or predicate: a syntax error | `use_module(library(andpar))` gives op(950, xfy, &) and `A & B`: (A, B)'s answers in its order, B a green task when A and B share no unbound variable at the call (3.93.0) | Ciao's independent AND-parallelism; swipl has none, so no `test/files/` case can compare it |
