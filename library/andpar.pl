@@ -6,6 +6,12 @@
 %%     :- op(950, xfy, &).
 %%     A & B                 the conjunction (A, B), B run in parallel with A
 %%
+%%   andpar(:A, :B)
+%%       A & B by name, for a file that does not take the operator.
+%%
+%%   andpar_independent(?A, ?B)
+%%       A and B share no unbound variable now: the test A & B makes.
+%%
 %% THE CHECK IS AT RUN TIME. When the call is made, A and B are tested for
 %% a shared unbound variable (strict independence):
 %%
@@ -29,10 +35,10 @@
 %% infinitely many answers never joins; B's bindings cross as copies, so
 %% attributes on its variables are not carried; a task's side effects
 %% happen in parallel with A's, in whatever order the workers make.
-:- module(andpar, [(&)/2, op(950, xfy, &)]).
+:- module(andpar, [(&)/2, andpar/2, andpar_independent/2, op(950, xfy, &)]).
 :- op(950, xfy, &).
 
-:- meta_predicate &(0, 0).
+:- meta_predicate &(0, 0), andpar(0, 0).
 
 A & B :-
     term_variables(A, VA),
@@ -43,6 +49,14 @@ A & B :-
     ->  andpar_in(A, F, VB)
     ;   andpar_world(A, VA, B, VB)
     ).
+
+andpar(A, B) :-
+    A & B.
+
+andpar_independent(A, B) :-
+    term_variables(A, VA),
+    term_variables(B, VB),
+    \+ andpar_shared(VA, VB).
 
 andpar_shared(VA, VB) :-
     member(X, VA), member(Y, VB), X == Y, !.
@@ -62,12 +76,20 @@ andpar_in(A, F, VB) :-
     ;   member(VB, L)
     ).
 
-%% Outside a world: one opened for the pair.
+%% Outside a world: one opened for the pair. B's task is awaited only
+%% where A has an answer, as (A, B) runs B only then: a failing A fails
+%% the pair whatever B does, its error too (3.93.1; through 3.93.0 an
+%% error of B's was raised past a failing A).
 andpar_world(A, VA, B, VB) :-
-    async_run(( go(findall(VB, B, _), F),
-                findall(VA, A, _LA0),
-                await(F, findall(_, _, _LB0)) ),
-              (_, findall(_, _, LA), await(_, findall(_, _, LB)))),
+    async_run(andpar_main(A, VA, B, VB, _, _), andpar_main(_, _, _, _, LA, LB)),
     LB \== [],
     member(VA, LA),
     member(VB, LB).
+
+andpar_main(A, VA, B, VB, LA, LB) :-
+    go(findall(VB, B, _), F),
+    findall(VA, A, LA),
+    (   LA == []
+    ->  LB = []
+    ;   await(F, findall(_, _, LB))
+    ).
