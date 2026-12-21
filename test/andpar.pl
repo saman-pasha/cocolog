@@ -42,7 +42,7 @@ failing :-
     check('a failing A fails it whatever B does, as (fail, throw(x))', G4, no),
     written(async_run(findall(x, ( fail & throw(x) ), _L), findall(_, _, L5)), L5, G5),
     check('and inside a world', G5, '[]'),
-    written(async_run(findall(X3, ( member(X3, [1,2]) & member(_, []) ), L), findall(_, _, L3)),
+    written(async_run(findall(X3, ( member(X3, [1,2]) & member(_, []) ), _), findall(_, _, L3)),
             L3, G3),
     check('inside a world too', G3, '[]').
 
