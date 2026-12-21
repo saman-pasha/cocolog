@@ -1350,6 +1350,20 @@
           (coco_g_foreign_begin)
           (return 1)))
 
+  ;;; A WAIT OF THE ENGINE'S OWN THAT TOUCHES NO STORE (3.92.4), Zeytun's
+  ;;; request over HTTP (`coco_zt_get' in lib/zeytun-kb.cicili): ON 1 begins
+  ;;; the foreign pair and answers 1 where this thread is a worker of a
+  ;;; world, outside a write's barrier, and answers 0 doing nothing
+  ;;; otherwise -- inside a barrier (a predicate's fetch) the worker holds
+  ;;; the world and a declaration would free nothing. ON 0 ends the pair
+  ;;; its 1 began.
+  (func coco_g_away ((int on)) (out int)
+        (if (== on 0) (block (coco_g_foreign_end) (return 0)))
+        (if (or (== green_now nil) (== green_me nil)) (return 0))
+        (if (!= green_in_write 0) (return 0))
+        (coco_g_foreign_begin)
+        (return 1))
+
   (static)
   (func coco_g_deadlock_error ((coco_engine * e)) (out int)
         (let ((coco_machine * m . #'(-> e m)))

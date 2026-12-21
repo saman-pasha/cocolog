@@ -27519,3 +27519,44 @@ COST: none on a clause's store; a read's clause pays one test of a byte.
 
 NOT DONE (NOTDONE.md): Zeytun's fetch failure line stays undeclared, as
 does a module's own stdio.
+
+## A Zeytun warm's and tensor row's request is a declared foreign call (3.92.4)
+
+NOTDONE.md's item "A report to stderr said from inside the engine's work"
+(3.92.1 to 3.92.3): a Zeytun store's warm (`coco_zt_warm`, the predicates
+page) and tensor row (`coco_zt_tensor_row`, the tensor page) asked their
+server by zt_get(3), not declared, so in a green world a task whose request
+waited on a server slow to answer held every store write in the world for
+as long -- an `assertz/1` on another worker, timed, 1.50 s on 3.92.3 behind
+a server that answered 1.5 s late. Their failure line (`coco_zt_fail`) was
+a plain fprintf(3) to stderr.
+
+Now every request goes through `coco_zt_get` in lib/zeytun-kb.cicili, which
+asks `coco_g_away` (lib/green.cicili, new): in a world, outside a write's
+barrier, it begins the foreign pair and answers 1; anywhere else it does
+nothing and answers 0. A warm and a tensor row ask outside any barrier
+(`coco_store_warm`, `coco_m_tensor_row`), and their requests are declared;
+the path is made before the pair and the answer read after it, so nothing
+between the two touches a store -- the warm's interning and declarations
+take their own barriers after the request. `coco_zt_fail` asks
+`coco_out_away` of stderr around its line. A predicate's fetch asks under
+its barrier (`coco_pred_ensure`), where both questions answer 0, so the
+fetch's request and line still hold the world, as NOTDONE.md says.
+
+CHECKED: test/async.pl's `foreign_waits` holds a new kind, `zeytun`: the
+command reads its knowledge base over `--http` from a cocolog of
+library(tcp) (`fw_serve`) that answers every page with an empty one and the
+predicates page 1.5 s late, and the waiter's `current_predicate(w_nothing/3)`
+warms the store. 3.92.3 held the write 1.50 s; 3.92.4 frees it (three runs
+in three by hand, and the case). The case async (283 s) is green alone;
+lint and card --check clean. The full suite was not run. The tensor row's
+request goes through the same helper but has no case: reading a tensor
+needs library(numpy), whose CPython this box's case does not run.
+Nothing a program sees changes, so no file of test/files/ nor row of
+COMPAT.md.
+
+COST: a request pays one call that returns at once outside a world; a
+request is a round trip.
+
+NOT DONE (NOTDONE.md): Zeytun's fetch request and failure line, under the
+fetch's barrier; a module's own stdio.

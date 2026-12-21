@@ -84,11 +84,39 @@
   ;;; ONLY TRANSPORT AND HTTP ERRORS COME HERE. A predicate with no clauses
   ;;; is a 200 with an empty body and never reaches this, so stderr does not
   ;;; fill up with the ordinary case.
+  ;;;
+  ;;; A DECLARED FOREIGN CALL WHERE IT MAY WAIT (3.92.4, `coco_out_away'):
+  ;;; the text is made before the write, which touches no store. A warm's
+  ;;; and a tensor row's line are said outside any write's barrier and are
+  ;;; declared where stderr may wait; a fetch's is said under the fetch's
+  ;;; barrier, where the question answers 0 and the line stays a plain
+  ;;; fprintf(3) (NOTDONE.md).
   (func coco_zt_fail ((coco_zt * z) (const char * what) (const char * detail)) (out int)
         (snprintf (-> z err) 256 "%s: %s" what (? (== detail nil) "" detail))
-        (fprintf stderr "cocolog: Zeytun at %s:%s -- %s\n"
-                 (-> z host) (-> z port) (-> z err))
+        (let ((int away . #'(coco_out_away stderr 1)))
+          (fprintf stderr "cocolog: Zeytun at %s:%s -- %s\n"
+                   (-> z host) (-> z port) (-> z err))
+          (if away (coco_out_away stderr 0)))
         (return 0))
+
+  ;;; ONE REQUEST, A DECLARED FOREIGN CALL WHERE IT MAY BE ONE (3.92.4,
+  ;;; `coco_g_away'): zt_get(3) waits on its peer as long as the timeout
+  ;;; lets it and fills a buffer of its own, so in a green world, outside a
+  ;;; write's barrier -- a warm, a tensor row -- the worker is left out of
+  ;;; every write's count while it waits, as library(curl)'s transfer is.
+  ;;; Through 3.92.3 such a request held every store write in the world
+  ;;; until its answer came. A predicate's fetch asks under its barrier
+  ;;; (`coco_pred_ensure'), where the question answers 0: that request
+  ;;; still holds the world (NOTDONE.md). The path is made before it, and
+  ;;; nothing between the pair reads or writes a store.
+  (static)
+  (func coco_zt_get ((coco_zt * z) (const char * path) (char ** body)
+                     (char * err) (size_t errcap)) (out int)
+        (let ((int away . #'(coco_g_away 1))
+              (int ok . #'(zt_get (-> z host) (-> z port) path (-> z timeout)
+                                  body nil err errcap)))
+          (if away (coco_g_away 0))
+          (return ok)))
 
   ;;; Builds a path with one or two encoded query values. Answers 0 if the
   ;;; result would not fit, rather than sending a truncated query -- a
@@ -172,8 +200,7 @@
 
           (if (not (coco_zt_path path (sizeof path) "predicates" "kb" (-> z kb) nil nil))
               (return (coco_zt_fail z "the request path is too long" (-> z kb))))
-          (if (not (zt_get (-> z host) (-> z port) path (-> z timeout)
-                           (aof body) nil err (sizeof err)))
+          (if (not (coco_zt_get z path (aof body) err (sizeof err)))
               (return (coco_zt_fail z "fetching predicates" err)))
 
           ;; walked in place, a line at a time, exactly as `coco_zt_fetch' does
@@ -255,8 +282,7 @@
               (return (coco_zt_fetch_fail st z "the request path is too long"
                                           (coco_atom_name m name) 0)))
 
-          (if (not (zt_get (-> z host) (-> z port) path (-> z timeout)
-                           (aof body) nil err (sizeof err)))
+          (if (not (coco_zt_get z path (aof body) err (sizeof err)))
               (return (coco_zt_fetch_fail st z "fetching clauses" err 0)))
 
           ;; Walk the body a line at a time, in place: each line's terminator
@@ -350,8 +376,7 @@
                                       ekb enm (cast llong seq))))
             (if (or (< pn 0) (>= (cast size_t pn) (sizeof path)))
                 (return (coco_zt_fail z "the request path is too long" name))))
-          (if (not (zt_get (-> z host) (-> z port) path (-> z timeout)
-                           (aof body) nil err (sizeof err)))
+          (if (not (coco_zt_get z path (aof body) err (sizeof err)))
               (return (coco_zt_fail z "fetching a tensor" err)))
 
           (let ((char * p . body) (u32 want . 0) (u32 have . 0) (int in_v . 0))
@@ -414,8 +439,7 @@
         (let ((char path [512]) (char err [256]) (char * body . nil))
           (if (not (coco_zt_path path (sizeof path) "machine" "name" name nil nil))
               (return (coco_zt_fail z "the request path is too long" name)))
-          (if (not (zt_get (-> z host) (-> z port) path (-> z timeout)
-                           (aof body) nil err (sizeof err)))
+          (if (not (coco_zt_get z path (aof body) err (sizeof err)))
               (return (coco_zt_fail z "fetching the machine" err)))
 
           (let ((char * head . #'(strstr body "\nM ")))

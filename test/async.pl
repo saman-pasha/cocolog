@@ -468,6 +468,7 @@ fw_case(D, Cert, Sys, K, Label, Needs, Lines) :-
         append(Lines, Common, All),
         fixture(Path, All),
         cocolog(C),
+        fw_serve(K, D, C, Serve, Flags),
         (   K == stdin
         ->  Feed = '(sleep 1.5; echo ''x.'') | ', In = ''
         ;   Feed = '', In = ' < /dev/null'
@@ -478,8 +479,8 @@ fw_case(D, Cert, Sys, K, Label, Needs, Lines) :-
         ->  Drain = ' | (sleep 2.5; tail -n 1)'
         ;   Drain = ''
         ),
-        sh_join(['rm -f ', Fifo, '; mkfifo ', Fifo, '; ', Feed, 'W_SOCK=', Sock, ' W_FIFO=', Fifo,
-                 ' W_CERT=', Cert, ' COCOLOG_GREEN_WORKERS=4 ', C, ' run ', Path, ' main 2>&1', In, Drain], Cmd),
+        sh_join(['rm -f ', Fifo, '; mkfifo ', Fifo, '; ', Serve, Feed, 'W_SOCK=', Sock, ' W_FIFO=', Fifo,
+                 ' W_CERT=', Cert, ' COCOLOG_GREEN_WORKERS=4 ', C, Flags, ' run ', Path, ' main 2>&1', In, Drain], Cmd),
         shell(Cmd, Out, Exit, 20000),
         sh_join(['a write is not held by ', Label], Check),
         check(Check, Out-Exit, free-0)
@@ -637,6 +638,14 @@ fw_kind(together, 'a load''s not-together warnings to a pipe read late', [],
         [ 'w_prep(F) :- getenv(''W_SOCK'', S), atom_concat(S, ''.apart.pl'', F), atom_concat(''yes ''''p(1). q(1).'''' | head -n 6000 > '', F, Cmd), shell(Cmd, _).',
           'w_block(F) :- consult(F).',
           'w_after.' ]).
+%% A ZEYTUN REQUEST OUTSIDE A BARRIER (3.92.4): current_predicate/1 of a
+%% name nobody defined warms the store, one request of the predicates page
+%% (`coco_zt_warm'), and the server answers it 1.5 s late. Through 3.92.3
+%% the request held the write as long.
+fw_kind(zeytun, 'a Zeytun warm''s request to a server slow to answer', [tcp],
+        [ 'w_prep(_).',
+          'w_block(_) :- ( current_predicate(w_nothing/3) -> true ; true ).',
+          'w_after.' ]).
 
 %% the kinds whose wait is the console's: its pipe is the command's own
 fw_console(console).
@@ -645,6 +654,21 @@ fw_console(report).
 fw_console(warning).
 fw_console(trace).
 fw_console(together).
+
+%% fw_serve(Kind, Dir, Cocolog, Serve, Flags): what the shell starts before
+%% the command, and the command's own flags. A Zeytun kind reads its
+%% knowledge base over HTTP from a cocolog of library(tcp) that answers every
+%% page with an empty one, and the predicates page 1.5 s late; it ends after
+%% five seconds with no request.
+fw_serve(zeytun, D, C, Serve, ' --host localhost --http 19475 --kb w') :- !,
+    sh_join([D, '/zeytun.srv.pl'], Srv),
+    fixture(Srv,
+            [ ':- use_module(library(tcp)).',
+              'srv :- getenv(''W_PORT'', P0), atom_number(P0, P), tcp_listen(P, S), srv(S).',
+              'srv(S) :- ( tcp_accept(S, 5000, C, _) -> srv_one(C), srv(S) ; tcp_close(S) ).',
+              'srv_one(C) :- ( tcp_read(C, 65536, 2000, Cs) -> true ; Cs = [] ), atom_codes(Q, Cs), ( sub_atom(Q, _, _, _, ''predicates.zt'') -> sleep(1.5) ; true ), B = ''COCOLOG 1\\nEND\\n'', atom_length(B, N), format(atom(R), ''HTTP/1.0 200 OK\\r\\nContent-Length: ~w\\r\\nConnection: close\\r\\n\\r\\n~w'', [N, B]), atom_codes(R, Rs), ( tcp_write(C, Rs) -> true ; true ), tcp_close(C).' ]),
+    sh_join(['(W_PORT=19475 ', C, ' run ', Srv, ' srv > /dev/null 2>&1 &); sleep 1; '], Serve).
+fw_serve(_, _, _, '', '').
 
 %% A SHARED TABLE GROWS BY DOUBLING, NOT BY COPYING EVERY ENTRY. The float
 %% table took the green world's shared-growth path at every new float, and

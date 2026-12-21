@@ -2,7 +2,7 @@
 
 As of cocolog 3.78.21 (`1f921d5`), 2026-11-26; the write to a pipe
 checked again on 3.92.0, 2026-12-20, and the engine's own reports on
-3.92.1, 3.92.2 and 3.92.3, 2026-12-21.
+3.92.1, 3.92.2, 3.92.3 and 3.92.4, 2026-12-21.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -115,8 +115,9 @@ that entry has the detail.
   append (a retract, an `asserta`), can wait on it, as every task did
   through 3.63.0.
 - **A report to stderr said from inside the engine's work** (3.92.1,
-  3.92.2, 3.92.3). A load's ERROR and Warning lines, its not-together
-  warning and the tracer's port lines are declared foreign calls where
+  3.92.2, 3.92.3, 3.92.4). A load's ERROR and Warning lines, its not-together
+  warning, the tracer's port lines, and a Zeytun warm's and tensor row's
+  request and failure line are declared foreign calls where
   they may wait, but one write to stderr is not, and in a green world a
   task whose such line waits on a full pipe holds up every write:
   - Zeytun's fetch failure line. A predicate's fetch runs under the
@@ -124,8 +125,7 @@ that entry has the detail.
     none (`coco_g_out_away` answers 0 inside a write), and its HTTP
     request holds every other worker for as long as it takes, the line
     with it. Freeing the world for the request would need the fetch to
-    read before the barrier and store after it. A warm's and a tensor
-    row's request, outside the barrier, are not declared either.
+    read before the barrier and store after it.
 
   A module's own stdio is not declared either.
 - **valgrind with a small `--main-stacksize`** (3.78.10). Below
@@ -302,6 +302,10 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- A Zeytun warm's and tensor row's request over HTTP, and their failure
+  line, are declared foreign calls where they may wait (`coco_zt_get`,
+  `coco_g_away`; 3.92.4).
 
 - The not-together warning is kept while a clause is stored and said
   after the store, a declared foreign call where stderr may wait (3.92.3).

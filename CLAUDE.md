@@ -5858,9 +5858,13 @@ a session must keep:
   of stderr (3.92.2, `coco_trace_line`): a port line stands where
   `coco_trace_port` asks portray/1, a goal whose assert lets every write
   in flight land, so **a new port line goes where a port's text is made,
-  or after a call that holds nothing past its answer**. Not declared:
-  Zeytun's fetch failure line (said under the fetch's write barrier,
-  where nothing can be declared), and a module's own stdio.
+  or after a call that holds nothing past its answer**. A Zeytun request
+  goes through `coco_zt_get` (3.92.4), which declares it through
+  `coco_g_away` outside a write's barrier: **a new wait of the engine's
+  own that touches no store asks `coco_g_away`**, which answers 0 inside a
+  barrier. Not declared: Zeytun's fetch request and failure line (under
+  the fetch's write barrier, where nothing can be declared), and a
+  module's own stdio.
   **3.62.3: A WORLD SHORT OF MEMORY SAYS SO** (STATUS.md; test/async.pl's
   `ceiling`, `refusals`, `channel_room`, `no_status` and `dead_running`).
   What a session must keep:
