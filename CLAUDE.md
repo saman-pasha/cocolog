@@ -5862,7 +5862,12 @@ a session must keep:
   goes through `coco_zt_get` (3.92.4), which declares it through
   `coco_g_away` outside a write's barrier: **a new wait of the engine's
   own that touches no store asks `coco_g_away`**, which answers 0 inside a
-  barrier. Not declared: Zeytun's fetch request and failure line (under
+  barrier -- **by a hook cocolog.cicili installs where its file is one a
+  test binary emits** (`coco_zt_away_install`, 3.93.3: test/module.cicili
+  and test/shared.cicili emit lib/zeytun-kb.cicili and no green, and the
+  name written outright stopped both builds from 3.92.4 on, which only the
+  full suite said: **a change to a file of lib/ a test binary emits is
+  proved by that binary too**, `test/run.pl -- module`). Not declared: Zeytun's fetch request and failure line (under
   the fetch's write barrier, where nothing can be declared), and a
   module's own stdio.
   **3.62.3: A WORLD SHORT OF MEMORY SAYS SO** (STATUS.md; test/async.pl's

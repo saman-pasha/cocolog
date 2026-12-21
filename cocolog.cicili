@@ -474,7 +474,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "3.93.2"))
+  (func coco_version_text () (out const char *) (return "3.93.3"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -5724,6 +5724,8 @@
         ;; and whether a console write in a green world may wait, a
         ;; foreign call where it may (3.92.0)
         (coco_out_away_install coco_g_out_away)
+        ;; and whether a Zeytun request is one (3.93.3)
+        (coco_zt_away_install coco_g_away)
         (if (not (coco_dcg_module))
             (block (fprintf stderr "cocolog: the dcg module would not register\n")
                    (return 0)))

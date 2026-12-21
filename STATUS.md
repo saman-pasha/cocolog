@@ -27561,3 +27561,24 @@ request is a round trip.
 
 NOT DONE (NOTDONE.md): Zeytun's fetch request and failure line, under the
 fetch's barrier; a module's own stdio.
+
+## Zeytun's request asks green by a hook, and two test binaries build again (3.93.3)
+
+The full suite on 3.93.2 (with a server up, 30 minutes): 68 lines green, 7
+skipped for a library this box has not (tensors, the three torch cases,
+tensorflow, ray, opencv), 2 red, `module` and `shared`, whose builds
+stopped at `unknown symbol: coco_g_away`. 3.92.4 did it: lib/zeytun-kb.cicili
+named lib/green.cicili's function outright, and test/module.cicili and
+test/shared.cicili emit the one file and not the other. 3.92.4 was proved
+by async, lint and the card, which build no test binary.
+
+`coco_zt_get` asks a hook now (`coco_zt_away_install`), as the console's
+writes do (`coco_out_away_install`): cocolog.cicili installs `coco_g_away`
+in it, and in a test binary it is null and never asked. Nothing a program
+sees changes.
+
+CHECKED on 3.93.3: module (45 checks) and shared (44), built and run;
+async (163 checks, `a write is not held by a Zeytun warm's request to a
+server slow to answer` among them); tunnel, lint, argv, andpar, http,
+httpd and zigurat-lib; card --check clean. The suite was not run again
+whole.

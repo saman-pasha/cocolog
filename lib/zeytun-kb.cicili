@@ -99,8 +99,17 @@
           (if away (coco_out_away stderr 0)))
         (return 0))
 
+  ;;; Green's question (`coco_g_away'), which cocolog.cicili installs; null
+  ;;; in a test binary, which emits this file and no lib/green.cicili
+  ;;; (3.93.3: named outright, it stopped the module and shared binaries'
+  ;;; builds from 3.92.4 on), and never asked there.
+  (static) (var func coco_zt_away_hook ((int on)) (out int))
+
+  (func coco_zt_away_install ((func h ((int on)) (out int)))
+        (set coco_zt_away_hook h))
+
   ;;; ONE REQUEST, A DECLARED FOREIGN CALL WHERE IT MAY BE ONE (3.92.4,
-  ;;; `coco_g_away'): zt_get(3) waits on its peer as long as the timeout
+  ;;; `coco_g_away' by the hook above): zt_get(3) waits on its peer as long as the timeout
   ;;; lets it and fills a buffer of its own, so in a green world, outside a
   ;;; write's barrier -- a warm, a tensor row -- the worker is left out of
   ;;; every write's count while it waits, as library(curl)'s transfer is.
@@ -112,10 +121,11 @@
   (static)
   (func coco_zt_get ((coco_zt * z) (const char * path) (char ** body)
                      (char * err) (size_t errcap)) (out int)
-        (let ((int away . #'(coco_g_away 1))
-              (int ok . #'(zt_get (-> z host) (-> z port) path (-> z timeout)
-                                  body nil err errcap)))
-          (if away (coco_g_away 0))
+        (let ((int away . 0) (int ok . 0))
+          (if (!= coco_zt_away_hook nil) (set away (coco_zt_away_hook 1)))
+          (set ok (zt_get (-> z host) (-> z port) path (-> z timeout)
+                          body nil err errcap))
+          (if away (coco_zt_away_hook 0))
           (return ok)))
 
   ;;; Builds a path with one or two encoded query values. Answers 0 if the
