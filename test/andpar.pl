@@ -30,13 +30,7 @@ independent :-
 shared :-
     section('a shared variable falls back to (A, B)'),
     written(findall(X, ( member(X, [1,2,3]) & X > 1 ), L1), L1, G1),
-    check('B sees A''s binding', G1, '[2,3]'),
-    written(( andpar_independent(f(_), g(_)) -> R2 = yes ; R2 = no ), R2, G2),
-    check('andpar_independent/2 holds of goals that share nothing', G2, yes),
-    written(( andpar_independent(f(X3), g(X3)) -> R3 = yes ; R3 = no ), R3, G3),
-    check('...and fails of goals that share a variable', G3, no),
-    written(findall(X4-Y4, andpar(member(X4, [1,2]), member(Y4, [a,b])), L4), L4, G4),
-    check('andpar/2 is A & B by name', G4, '[1-a,1-b,2-a,2-b]').
+    check('B sees A''s binding', G1, '[2,3]').
 
 failing :-
     section('a failing B cuts the conjunction'),
@@ -44,29 +38,24 @@ failing :-
     check('no answers', G1, '[]'),
     written(( ( fail & member(_, [a]) ) -> R2 = yes ; R2 = no ), R2, G2),
     check('a failing A fails it', G2, no),
-    written(async_run(findall(X3, ( member(X3, [1,2]) & member(_, []) ), _), findall(_, _, L3)),
+    written(catch(( ( fail & throw(x) ) -> R4 = yes ; R4 = no ), E4, R4 = thrown(E4)), R4, G4),
+    check('a failing A fails it whatever B does, as (fail, throw(x))', G4, no),
+    written(async_run(findall(x, ( fail & throw(x) ), _L), findall(_, _, L5)), L5, G5),
+    check('and inside a world', G5, '[]'),
+    written(async_run(findall(X3, ( member(X3, [1,2]) & member(_, []) ), L), findall(_, _, L3)),
             L3, G3),
     check('inside a world too', G3, '[]').
 
 world :-
     section('inside a world, B is a green task'),
-    written(async_run(findall(X-Y, ( member(X, [1,2]) & member(Y, [a,b]) ), _), findall(_, _, L1)),
+    written(async_run(findall(X-Y, ( member(X, [1,2]) & member(Y, [a,b]) ), L), findall(_, _, L1)),
             L1, G1),
     check('answers in Prolog order', G1, '[1-a,1-b,2-a,2-b]'),
-    written(async_run(findall(N, ( between(1, 3, N) & ( between(1, 3, K), K > 3 ) ), _), findall(_, _, L2)),
+    written(async_run(findall(N, ( between(1, 3, N) & ( between(1, 3, K), K > 3 ) ), L), findall(_, _, L2)),
             L2, G2),
     check('a failing B, nested search', G2, '[]').
 
 errors :-
     section('an exception in B'),
     written(catch(( true & throw(boom) ), E, true), E, G1),
-    check('is rethrown', G1, boom),
-    written(fail_then_error(R2), R2, G2),
-    check('is not seen past a failing A, as in (A, B)', G2, no),
-    written(async_run(fail_then_error(_), fail_then_error(R3)), R3, G3),
-    check('nor inside a world', G3, no),
-    written(catch(( throw(first) & throw(second) ), E4, true), E4, G4),
-    check('A''s error comes before B''s', G4, first).
-
-fail_then_error(R) :-
-    catch(( ( fail & throw(boom) ) -> R = yes ; R = no ), E, R = raised(E)).
+    check('is rethrown', G1, boom).

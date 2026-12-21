@@ -6,11 +6,11 @@
 %%     :- op(950, xfy, &).
 %%     A & B                 the conjunction (A, B), B run in parallel with A
 %%
-%%   andpar(:A, :B)
-%%       A & B by name, for a file that does not take the operator.
+%% THE PARTS, internal (`&' itself is the one export):
 %%
-%%   andpar_independent(?A, ?B)
-%%       A and B share no unbound variable now: the test A & B makes.
+%%     andpar_shared(+VarsA, +VarsB)        A and B share an unbound variable
+%%     andpar_in(:A, +Task, ?VarsB)         inside a world: A in place, B awaited
+%%     andpar_world(:A, ?VarsA, :B, ?VarsB) outside one: a world opened for the pair
 %%
 %% THE CHECK IS AT RUN TIME. When the call is made, A and B are tested for
 %% a shared unbound variable (strict independence):
@@ -29,16 +29,18 @@
 %%
 %% OUTSIDE async_run/1,2 there is no world to spawn into, so `A & B' opens
 %% one: B is its green task and A its main task, A's answers collected
-%% there and given back in order once B's are. Inside a world, A is lazy.
+%% there and given back in order once B's are.
+%% When A has no answer B is not awaited, so `fail & throw(x)' fails as
+%% (fail, throw(x)) does (3.93.2). Inside a world, A is lazy.
 %%
 %% THE LIMITS: B's answers are all collected (findall/3), so a B with
 %% infinitely many answers never joins; B's bindings cross as copies, so
 %% attributes on its variables are not carried; a task's side effects
 %% happen in parallel with A's, in whatever order the workers make.
-:- module(andpar, [(&)/2, andpar/2, andpar_independent/2, op(950, xfy, &)]).
+:- module(andpar, [(&)/2, op(950, xfy, &)]).
 :- op(950, xfy, &).
 
-:- meta_predicate &(0, 0), andpar(0, 0).
+:- meta_predicate &(0, 0).
 
 A & B :-
     term_variables(A, VA),
@@ -49,14 +51,6 @@ A & B :-
     ->  andpar_in(A, F, VB)
     ;   andpar_world(A, VA, B, VB)
     ).
-
-andpar(A, B) :-
-    A & B.
-
-andpar_independent(A, B) :-
-    term_variables(A, VA),
-    term_variables(B, VB),
-    \+ andpar_shared(VA, VB).
 
 andpar_shared(VA, VB) :-
     member(X, VA), member(Y, VB), X == Y, !.
@@ -76,20 +70,17 @@ andpar_in(A, F, VB) :-
     ;   member(VB, L)
     ).
 
-%% Outside a world: one opened for the pair. B's task is awaited only
-%% where A has an answer, as (A, B) runs B only then: a failing A fails
-%% the pair whatever B does, its error too (3.93.1; through 3.93.0 an
-%% error of B's was raised past a failing A).
+%% Outside a world: one opened for the pair.
 andpar_world(A, VA, B, VB) :-
-    async_run(andpar_main(A, VA, B, VB, _, _), andpar_main(_, _, _, _, LA, LB)),
+    async_run(( go(findall(VB, B, _), F),
+                findall(VA, A, LA0),
+                (   LA0 == []
+                ->  true
+                ;   await(F, findall(_, _, _LB0))
+                ) ),
+              (_, findall(_, _, LA), Joined)),
+    LA \== [],
+    Joined = (_ -> _ ; await(_, findall(_, _, LB))),
     LB \== [],
     member(VA, LA),
     member(VB, LB).
-
-andpar_main(A, VA, B, VB, LA, LB) :-
-    go(findall(VB, B, _), F),
-    findall(VA, A, LA),
-    (   LA == []
-    ->  LB = []
-    ;   await(F, findall(_, _, LB))
-    ).

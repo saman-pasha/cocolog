@@ -6,7 +6,7 @@
 %%
 %% THE COCOLOG REWRITE OF index.py, and the Python is gone.
 %%
-%% Nothing here is written by hand except the thirty-six capability rows and
+%% Nothing here is written by hand except the thirty-five capability rows and
 %% the eight exemplar rows, and the builder validates every path and every
 %% anchor those name. IN PYTHON THEY WERE LIST-OF-DICT LITERALS; here they are
 %% CLAUSES, which is the shape they should always have had -- `listing(ix_capability/5)'
@@ -563,9 +563,8 @@ ix_capability(sockets, [socket, tcp, listen, connect, port],
 ix_capability(threads, [thread, concurrent, worker, parallel, channel, crew, pool,
                         'green thread', goroutine, async, await, yield, cooperative],
               [thread, cowork, async], ['bulk KB write'], local).
-ix_capability('a conjunction run in parallel',
-              ['and-parallel', 'and parallelism', 'parallel conjunction', '&',
-               'independent goals', 'use every core', ciao],
+ix_capability('AND-parallelism', ['and-parallel', 'and parallel', 'parallel conjunction',
+                                    ciao, independent, '&'],
               [andpar, async], ['tier-2 library'], local).
 ix_capability(processes, [subprocess, spawn, exec, 'shell out'],
               [process], ['tier-2 library'], local).
