@@ -2221,7 +2221,11 @@
     ;; a file: PPATH the read's path it was made of (an included file's is
     ;; a path of its own), PFID its atom plus one. Appended.
     (member const char * ppath)
-    (member u64      pfid))
+    (member u64      pfid)
+    ;; THE NOT-TOGETHER WARNING A CLAUSE'S STORE MADE (3.92.3,
+    ;; `coco_reload_for'), said by the read once the store is over
+    ;; (`coco_consult_store'), empty when there is none. Appended.
+    (member char     ntw [512]))
 
   ;;; `coco_assert' with a PROVENANCE. ORIGIN is the interned real path of
   ;;; the file the clause was read from plus one, 0 for none. With SEEN given and an
@@ -2966,15 +2970,16 @@
   ;;;
   ;;; A DECLARED FOREIGN CALL WHERE IT MAY WAIT (3.92.1,
   ;;; `coco_out_report_away'): in a green world other workers write the
-  ;;; store while it waits, so it is declared only where MAY says the load
-  ;;; stands between two steps -- a term read, a clause stored, a directive
-  ;;; run -- and holds nothing of the store a write could move. The
-  ;;; not-together warning, said from inside a clause's store
-  ;;; (`coco_reload_for'), is MAY 0.
+  ;;; store while it waits, so it is said only where the load stands between
+  ;;; two steps -- a term read, a clause stored, a directive run -- and holds
+  ;;; nothing of the store a write could move. The not-together warning,
+  ;;; made inside a clause's store (`coco_reload_for'), is kept and said
+  ;;; once the store is over (3.92.3, `coco_consult_store'); through 3.92.2
+  ;;; it was said in place, undeclared.
   (static)
-  (func coco_load_message_at ((int may) (const char * tag) (const char * origin) (int line)
-                              (const char * what))
-        (let ((int away . #'(? may (coco_out_report_away 1) 0))
+  (func coco_load_message ((const char * tag) (const char * origin) (int line)
+                           (const char * what))
+        (let ((int away . #'(coco_out_report_away 1))
               (const char * p . what))
           (fflush nil)
           (coco_out_fresh stderr)
@@ -2988,11 +2993,6 @@
               (set p (+ nl 1))))
           (coco_out_note stderr "\n" 1)
           (if away (coco_out_report_away 0))))
-
-  (static)
-  (func coco_load_message ((const char * tag) (const char * origin) (int line)
-                           (const char * what))
-        (coco_load_message_at 1 tag origin line what))
 
   ;;; A REPORT OF SEVERAL LINES ON STDERR, as swipl's print_message/2 puts
   ;;; one (3.3.0: an unknown procedure's text ends on what its name is

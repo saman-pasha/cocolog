@@ -845,19 +845,22 @@
                          (== 0 (bitand ($ (coco-pred-at (-> st predp) pi) declared) 3))
                          (or (not (coco_store_is_muted st)) (-> st ownload))
                          (!= origin_path nil))
-                    (let ((char what [512])
+                    (let ((char * what . #'(-> s ntw))
                           (size_t prev . #'(nth (- (-> s last) 1) (-> s pis)))
                           (const char * cur . #'(coco_atom_name m ($ (coco-pred-at (-> st predp) pi) name)))
                           (const char * was . #'(coco_atom_name m ($ (coco-pred-at (-> st predp) prev) name))))
-                      (snprintf what (sizeof what)
+                      (snprintf what (sizeof (-> s ntw))
                                 "Clauses of %s/%u are not together in the source-file\nEarlier definition at %s:%zu\nCurrent predicate: %s/%u\nUse :- discontiguous %s/%u. to suppress this message"
                                 cur (cast unsigned ($ (coco-pred-at (-> st predp) pi) arity))
                                 origin_path (nth i (-> s lines))
                                 was (cast unsigned ($ (coco-pred-at (-> st predp) prev) arity))
-                                cur (cast unsigned ($ (coco-pred-at (-> st predp) pi) arity)))
-                      ;; from inside the clause's store: never declared
-                      ;; (3.92.1, `coco_load_message_at')
-                      (coco_load_message_at 0 "Warning" origin_path at what)))
+                                cur (cast unsigned ($ (coco-pred-at (-> st predp) pi) arity)))))
+                ;; KEPT, NOT SAID (3.92.3): inside the clause's store a
+                ;; declared wait would let a write move what the store
+                ;; holds, so the read says it once the store is over
+                ;; (`coco_consult_store'). Through 3.92.2 it was said here,
+                ;; undeclared, and in a green world a full pipe held every
+                ;; write while it waited.
                 (set (-> s last) (+ i 1))
                 (set (cof rl) (nth i (-> s rls)))
                 (return 1))))
@@ -2885,6 +2888,21 @@
   ;;; stops one (3.1.0): its clause is passed over, and a predicate whose
   ;;; every clause would not read is no longer the file's -- as swipl's,
   ;;; which reloads `q(1 :- .' over `q(1).' into an unknown q/1.
+  ;;; A READ'S CLAUSE STORED (3.92.3), and then the not-together warning its
+  ;;; store kept in SEEN (`coco_reload_for') said, where the load stands
+  ;;; between two steps and the report may be a declared wait
+  ;;; (`coco_load_message'): before the store's refusal or the compiler's
+  ;;; warnings of the clause, as it was said through 3.92.2
+  (static)
+  (func coco_consult_store ((coco_store * st) (coco_machine * m) (size_t t)
+                            (u64 oid) (const char * origin) (int at)
+                            (coco_origin_seen * seen)) (out int)
+        (let ((int ok . #'(coco_assert_from st m t 1 oid origin at seen)))
+          (if (and (!= seen nil) (!= (nth 0 (-> seen ntw)) (cast char 0)))
+              (block (coco_load_message "Warning" origin at (-> seen ntw))
+                     (set (nth 0 (-> seen ntw)) (cast char 0))))
+          (return ok)))
+
   (static)
   (func coco_consult_forget_rest ((coco_store * st) (coco_machine * m) (u64 oid)
                                   (coco_origin_seen * seen))
@@ -5301,7 +5319,7 @@
                              ((== refused 5)
                               (coco_load_message "ERROR" origin at
                                                  "No permission to modify static procedure `(',')/2'"))
-                             ((not (coco_assert_from st m t 1 oid origin at seen))
+                             ((not (coco_consult_store st m t oid origin at seen))
                               ;; the store's reason, or the knowledge base's
                               ;; (3.62.6: a write it refused), or none -- or
                               ;; no room to store it, which ends the load

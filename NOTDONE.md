@@ -2,7 +2,7 @@
 
 As of cocolog 3.78.21 (`1f921d5`), 2026-11-26; the write to a pipe
 checked again on 3.92.0, 2026-12-20, and the engine's own reports on
-3.92.1 and 3.92.2, 2026-12-21.
+3.92.1, 3.92.2 and 3.92.3, 2026-12-21.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -115,13 +115,10 @@ that entry has the detail.
   append (a retract, an `asserta`), can wait on it, as every task did
   through 3.63.0.
 - **A report to stderr said from inside the engine's work** (3.92.1,
-  3.92.2). A load's ERROR and Warning lines and the tracer's port lines
-  are declared foreign calls where they may wait, but two writes to stderr
-  are not, and in a green world a task whose such line waits on a full
-  pipe holds up every write:
-  - the not-together warning, said from inside a clause's store, where a
-    write another worker made meanwhile could move the clause arrays under
-    the assert;
+  3.92.2, 3.92.3). A load's ERROR and Warning lines, its not-together
+  warning and the tracer's port lines are declared foreign calls where
+  they may wait, but one write to stderr is not, and in a green world a
+  task whose such line waits on a full pipe holds up every write:
   - Zeytun's fetch failure line. A predicate's fetch runs under the
     store's write barrier (`coco_pred_ensure`), where a declared call is
     none (`coco_g_out_away` answers 0 inside a write), and its HTTP
@@ -305,6 +302,9 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- The not-together warning is kept while a clause is stored and said
+  after the store, a declared foreign call where stderr may wait (3.92.3).
 
 - The tracer's port lines to stderr are declared foreign calls where
   stderr may wait (3.92.2).

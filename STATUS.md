@@ -27482,3 +27482,40 @@ COST: a port line pays one call that returns at once outside a world.
 NOT DONE (NOTDONE.md): the not-together warning, said from inside a
 clause's store; Zeytun's fetch failure line, under the fetch's barrier;
 a module's own stdio.
+
+## The not-together warning is said once its clause is stored (3.92.3)
+
+NOTDONE.md's item "A report to stderr said from inside the engine's work"
+(3.92.1, 3.92.2): the not-together warning was made and said from inside
+a clause's store (`coco_reload_for` in lib/kb-consult.cicili), where a
+declared wait would let another worker's write move what the store holds,
+so 3.92.1 left it a plain fprintf(3) (`coco_load_message_at` with MAY 0):
+in a green world a task whose consult warned into a full pipe held every
+store write in the world meanwhile.
+
+Now the store only MAKES the text, into the consult's record of what it
+saw (`coco_origin_seen`'s `ntw`, appended), and the read says it once the
+store is over: `coco_consult_store` wraps the consult loop's
+`coco_assert_from` and says the kept warning through `coco_load_message`,
+declared where it may wait (`coco_out_report_away`), before the store's
+refusal or the compiler's warnings of the clause, the order 3.92.2 said
+them in. The store is called with an origin path and a record only from
+the consult loop (a read's settle passes no origin, so it warns of
+nothing), so no other caller can leave a warning kept.
+`coco_load_message_at` had no other MAY 0 caller and is folded back into
+`coco_load_message`. tools/cocolint/traps.jsonl's row I1 cites
+`coco_pred_next_clause` four lines lower (lib/kb.cicili:2289-2291), the
+field above it having moved it.
+
+CHECKED: test/async.pl's `foreign_waits` holds a new kind, `together`
+(`p(1). q(1).` six thousand times, twelve thousand warnings, to the
+command's pipe read 2.5 s late, an `assertz/1` timed on another worker):
+3.92.1 held it 2.49 s, 3.92.3 frees it. A file with two singletons and a
+not-together clause writes what swipl 9.0.4 writes, in its order. The
+cases async, files, reconsult, errors, directives, trace and lint are
+green alone; card --check clean. The full suite was not run.
+
+COST: none on a clause's store; a read's clause pays one test of a byte.
+
+NOT DONE (NOTDONE.md): Zeytun's fetch failure line stays undeclared, as
+does a module's own stdio.

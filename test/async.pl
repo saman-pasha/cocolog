@@ -629,6 +629,14 @@ fw_kind(trace, 'the tracer''s port lines to a pipe read late', [],
           'w_loop(N) :- N1 is N - 1, w_loop(N1).',
           'w_block(N) :- trace, w_loop(N), notrace.',
           'w_after.' ]).
+%% THE NOT-TOGETHER WARNING (3.92.3): made inside a clause's store and said
+%% once the store is over, declared as the load's other reports are --
+%% twelve thousand of them, `p(1). q(1).' six thousand times. Through
+%% 3.92.2 it was said in place, undeclared, and held the write.
+fw_kind(together, 'a load''s not-together warnings to a pipe read late', [],
+        [ 'w_prep(F) :- getenv(''W_SOCK'', S), atom_concat(S, ''.apart.pl'', F), atom_concat(''yes ''''p(1). q(1).'''' | head -n 6000 > '', F, Cmd), shell(Cmd, _).',
+          'w_block(F) :- consult(F).',
+          'w_after.' ]).
 
 %% the kinds whose wait is the console's: its pipe is the command's own
 fw_console(console).
@@ -636,6 +644,7 @@ fw_console(user_output).
 fw_console(report).
 fw_console(warning).
 fw_console(trace).
+fw_console(together).
 
 %% A SHARED TABLE GROWS BY DOUBLING, NOT BY COPYING EVERY ENTRY. The float
 %% table took the green world's shared-growth path at every new float, and
