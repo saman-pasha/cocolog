@@ -1203,13 +1203,23 @@
   ;; noted by the loader (lib/library.cicili) before the load, as the goal is
   ;; read nowhere after it. KIND 0 imports all of the library, 1 what
   ;; IMPORTS lists (use_module/2's, or its except(L)), 2 what autoload/2's
-  ;; list names; a spec that names no library, nothing.
-  (decl) (func coco_imp_note ((coco_machine * m) (size_t spec) (size_t imports) (int kind)))
+  ;; list names; a spec that names no library, nothing. Into the module of
+  ;; the read under way, and what the program defined there already said
+  ;; (4.0.0).
+  (decl) (func coco_imp_note ((coco_store * st) (coco_machine * m) (size_t spec) (size_t imports)
+                              (int kind)))
 
-  ;; and NAME/ARITY autoloaded into user, where a library's export: the
-  ;; program's first call of it (3.91.0, `coco_callimp_hook') and
-  ;; predicate_property/2's head
-  (decl) (func coco_b_call_import ((const char * name) (u32 arity)))
+  ;; and NAME/ARITY autoloaded into INTO (null user), where a library's
+  ;; export: the program's first call of it (3.91.0, `coco_callimp_hook')
+  ;; and predicate_property/2's head
+  (decl) (func coco_b_call_import ((const char * name) (u32 arity) (const char * into)))
+
+  ;; the module that defines NAME/ARITY in swipl and how INTO imported it,
+  ;; and its meta_predicate arguments (4.0.0, `coco_libhome_hook',
+  ;; `coco_libspec_hook')
+  (decl) (func coco_b_lib_home ((const char * name) (u32 arity) (const char * into) (int * imported))
+               (out const char *))
+  (decl) (func coco_b_lib_spec ((const char * name) (u32 arity)) (out const char *))
 
   ;; and current_predicate/1's answer of NAME/ARITY the system or a library
   ;; defines, CROW what a construct or a C row of it says (`coco_cp_hook')

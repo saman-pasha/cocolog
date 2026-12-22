@@ -830,7 +830,11 @@
           (if (-> e trace)
               (block (set td (+ (-> e trace_depth) 1))
                      (set tport (? (coco_trace_hidden e gl (? sys 1 -1)) 2 1))
-                     (if (== tport 1) (coco_trace_port e "Call" td gl))))
+                     ;; but for one the step takes again, whose Call is out
+                     ;; already (4.0.0, `coco_own_gone_step')
+                     (if (and (!= (-> e tskip) 0) (== (-> e tskip) (-> e steps)))
+                         (set (-> e tskip) 0)
+                       (if (== tport 1) (coco_trace_port e "Call" td gl)))))
           (if (>= row 0)
               (block
                 (set rc (coco_builtin_call e row gl))
@@ -863,7 +867,14 @@
                  (set (-> e goals) k))
                 (#t
                  (if (== tport 1) (coco_trace_port e "Fail" td gl))
-                 (set (cof ok) 0)))
+                 (set (cof ok) 0)
+                 ;; a guarded frame's last call that failed, as the step's own
+                 ;; builtin call is (4.0.0): `$, system:msort(L, L)' beside a
+                 ;; msort/2 of the program's named its caller through 3.93.3
+                 (if (!= (-> e dgk) (coco-det-none))
+                     (let ((int dr . #'(coco_det_bfail e gl (coco_det_kk e k) nid n "fail")))
+                       (if (== dr -1) (block (set (cof ret) -1) (return 2)))
+                       (if (== dr 2) (set (cof ok) 1))))))
           (return 1)))
 
   ;;; A DECLINED `system:G' RUNS THE SYSTEM'S OWN CLAUSES (3.58.1): G of a
@@ -890,7 +901,9 @@
           (if (== kh 0) (block (set (cof ret) (coco_fail_err e "out of memory")) (return 2)))
           (if (!= (-> e dgk) (coco-det-none))
               (block
-                (set k (coco_det_pcall e gl k (coco_name_of m gl) (coco_arity m gl) spi))
+                ;; by the kept name, which an error says as the library's: by
+                ;; G's own it was the program's predicate of the name (4.0.0)
+                (set k (coco_det_pcall e kh k (coco_name_of m kh) (coco_arity m kh) spi))
                 (if (== k (cast size_t -1))
                     (block (set (cof ret) (coco_fail_err e "out of memory")) (return 2)))))
           (set k2 k)
@@ -956,6 +969,15 @@
           ;; a module of cocolog's holds it: loaded, it is defined (3.66.0)
           (if (== (coco_autoload_pred e pi nid n) 1) (return 0))
           (return 1)))
+
+  ;;; WHETHER MID NAMES THE MODULE THAT DEFINES NID/N IN SWIPL (4.0.0), by
+  ;;; its table: error of has_type/2, dcg_basics of digits/3
+  (weak) (cold)
+  (func coco_colon_home ((coco_engine * e) (u64 mid) (u64 nid) (u32 n)) (out int)
+        (let ((const char * home . nil) (int imp . 0))
+          (if (== coco_libhome_hook nil) (return 0))
+          (set home (coco_libhome_hook (coco_atom_name (-> e m) nid) n nil (aof imp)))
+          (return (and (!= home nil) (== 0 (strcmp home (coco_atom_name (-> e m) mid)))))))
 
   ;;; the constructs, below: `system:not(G)' runs one (`coco_colon')
   (static) (decl) (func coco_construct ((coco_engine * e) (u64 nid) (u32 n) (size_t g) (size_t k)
@@ -1124,7 +1146,51 @@
                                       (and (!= coco_extern_library nil)
                                            (coco_extern_library (coco_atom_name m (coco_name_of m mo)))))))
                 (int rc . 0) (int tport . 0) (int td . 0))
-            (if (and sys (!= (-> st ntaken) 0))
+            ;; THE NAMES THE KNOWLEDGE BASE'S PROGRAM TOOK COME WITH THE HTTP
+            ;; BACKEND'S FIRST ANSWER (4.0.0, `owndue'), which is asked for
+            ;; here, G's own predicate's, before it is said whose G is:
+            ;; `lists:select(a, [a, b], S)', a process's first goal, ran the
+            ;; program's select/3 in the first cut
+            (if (and (-> st owndue) (not user))
+                (let ((size_t dpi . #'(coco_pred_find st nid n)))
+                  (if (< dpi (-> st npreds))
+                      (if (not (coco_pred_ensure st dpi))
+                          (block
+                            (set (-> e kcall) g)
+                            (set rc (coco_fetch_error e))
+                            (if (== rc 2) (return 1))
+                            (set (cof ret) rc)
+                            (return 2))))))
+            ;; OR OF THE MODULE THAT DEFINES G'S NAME IN SWIPL (4.0.0):
+            ;; `error:has_type(T, X)' is error's where the program has a
+            ;; has_type/2 of its own, whether or not a module of cocolog's is
+            ;; registered under that name
+            (if (and (not sys) (and (not user) (!= (-> st nown) 0)))
+                (set sys (coco_colon_home e mid nid n)))
+            (if (and sys (!= (-> st nown) 0) (== (coco_pred_owned st nid n) 2))
+                ;; A LIBRARY'S PREDICATE THE PROGRAM DEFINED FOR ITSELF, asked
+                ;; for by its module (4.0.0): the library's own, kept under
+                ;; `$system:NAME' (`coco_pred_keep_muted') -- a plain call of
+                ;; it, or under trace one whose ports say G as written
+                (let ((size_t kpi . #'(coco_pred_kept st m nid n)))
+                  (if (and (< kpi (-> st npreds)) (> (coco_pred_count st kpi) 0))
+                      (let ((size_t kg . #'(coco_meta_colon e (coco_kept_head m gl) mo)))
+                        (if (== (-> e trace) 0)
+                            (block (set (-> e frees) (+ (-> e frees) 1))
+                                   (set (-> e goals) (coco_k_push e kg b k))
+                                   (return 1)))
+                        (set gl (coco_kept_shown m kg))
+                        (set rc (coco_colon_run e gl k 1 ok ret (aof tport) (aof td)))
+                        (if (!= rc 3) (return rc))
+                        (return (coco_call_kept e gl k b kpi tport td ok ret))))
+                  ;; read by none yet, or no library's of cocolog's: M's
+                  ;; unknown procedure, where swipl would load it
+                  (set (-> e kcall) g)
+                  (set rc (coco_unknown_error_q e 1 mid nid n b k))
+                  (if (== rc 2) (return 1))
+                  (set (cof ret) rc)
+                  (return 2)))
+            (if (and sys (!= (+ (-> st ntaken) (-> st nown)) 0))
                 (block
                   (if (coco_pred_taken st nid n)
                       (if (coco_is_construct m nid)
@@ -1172,6 +1238,9 @@
             ;; M:G sets the module G is called in
             (set gl (coco_meta_colon e gl mo))
             (set (-> e frees) (+ (-> e frees) 1))
+            ;; and G's call, the next step, imports nothing into the module it
+            ;; is made in (4.0.0, `coco_call_import')
+            (if (not user) (set (-> m qcall) (+ (-> e steps) 1)))
             (set (-> e goals) (coco_k_push e gl b k))
             (return 1))))
 
@@ -1451,7 +1520,9 @@
               (set p (+ (cast size_t (coco-fid m "<meta-call>" 1)) 1)))
           (let ((u64 nid . #'($ (nth (- p 1) (-> m functors)) name))
                 (u32 n . #'($ (nth (- p 1) (-> m functors)) arity)))
-            (if (coco_frame_ctx m nid n (aof fc))
+            ;; (a system frame's word is never the program's: `coco_owner_ctx')
+            (if (and (or (coco-bar-sys ow) (not (coco_frame_own e nid n)))
+                     (coco_frame_ctx m nid n (aof fc)))
                 (let ((size_t pi . #'(coco_deref m (coco_arg m fc 0))))
                   (if (coco_is_compound2 m pi ":")
                       (let ((size_t mm . #'(coco_deref m (coco_arg m pi 0))))
@@ -1462,6 +1533,8 @@
                                   (return (coco_deref m (coco_arg m pi 1))))))))
                   (return pi)))
             (let ((const char * mod . #'(coco_frame_mod e nid n)))
+              ;; a library's kept under another name is said by its own (4.0.0)
+              (set nid (coco_kept_plain m nid))
               (if (!= mod nil)
                   (return (coco_make2 m ":" (coco_new_atom m mod)
                                       (coco_make2 m "/" (coco_new_atom_id m nid)
@@ -1684,7 +1757,12 @@
   ;;; bit alone, and `meta_predicate p(0)' carried the guard into p)
   (weak) (cold)
   (func coco_det_transparent ((coco_engine * e) (u64 nid) (u32 n) (size_t pi)) (out int)
-        (if (coco_det_transparent_name (coco_atom_name (-> e m) nid) n) (return 1))
+        ;; a library's kept under another name (4.0.0) by its own, and the
+        ;; program's of the name by what it declared -- a builtin's, asked
+        ;; with no predicate of the store, never the program's
+        (if (and (or (>= pi ($ (cof (-> e st)) npreds)) (not (coco_frame_own e nid n)))
+                 (coco_det_transparent_name (coco_atom_name (-> e m) (coco_kept_plain (-> e m) nid)) n))
+            (return 1))
         (if (< pi ($ (cof (-> e st)) npreds))
             (return (or (!= (bitand ($ (coco-pred-at ($ (cof (-> e st)) predp) pi) pattrs) 4) 0)
                         (coco_meta_spec_module ($ (coco-pred-at ($ (cof (-> e st)) predp) pi) pmeta)))))
@@ -1772,7 +1850,7 @@
         (if (or (not ($ (coco-pred-at ($ (cof (-> e st)) predp) pi) library))
                 ($ (coco-pred-at ($ (cof (-> e st)) predp) pi) own))
             (return 0))
-        (return (coco_det_foreign_name (coco_atom_name (-> e m) nid) n)))
+        (return (coco_det_foreign_name (coco_atom_name (-> e m) (coco_kept_plain (-> e m) nid)) n)))
 
   ;;; A CALL OF PREDICATE PI, goal G of name NID and arity N, whose
   ;;; continuation K is the innermost guarded frame's exit (`dgk' set):
@@ -3093,7 +3171,7 @@
           (if (or (not ($ (coco-pred-at ($ (cof st) predp) pi) library))
                   ($ (coco-pred-at ($ (cof st) predp) pi) own))
               (return 0))
-          (let ((const char * s . #'(coco_atom_name m nid)))
+          (let ((const char * s . #'(coco_atom_name m (coco_kept_plain m nid))))
             (if (== s nil) (return 0))
             (if (or (and (== n 5) (== 0 (strcmp s "$depth_limit_true")))
                     (and (== n 3) (== 0 (strcmp s "$inference_limit_true"))))
@@ -3814,6 +3892,31 @@
                      (cast u32 ($ (coco-pred-at ($ (cof (-> e st)) predp) (-> c pred)) nclauses))))))
         (set (-> e cunbound) 0))
 
+  ;;; WHAT IS DUE OF THE NAMES THE PROGRAM TOOK, BEFORE A GOAL RUNS (4.0.0,
+  ;;; the store's `sysdue'): the ones the knowledge base keeps asked for,
+  ;;; once a store (`owned'), and the libraries' clauses that call one by
+  ;;; its name made to call the library's own, or the builtin
+  ;;; (`coco_sys_library', one walk for every name since the last). A write
+  ;;; of the store, so a green world's other workers wait for it. 0 where
+  ;;; the knowledge base could not be read (`fetch_err'), asked again by the
+  ;;; next goal.
+  (weak) (cold)
+  (func coco_own_settle ((coco_engine * e)) (out int)
+        (let ((coco_store * st . #'(-> e st)) (int ok . 1))
+          (with-green-write e
+            (if (bitand (-> st sysdue) 2)
+                (block
+                  (set (-> st sysdue) (bitand (-> st sysdue) 1))
+                  (set (nth 0 (-> st fetch_err)) (cast char 0))
+                  (set (-> st fetch_oom) 0)
+                  (set (-> st fetch_pi) (-> st npreds))
+                  (if (!= (-> st owned) nil)
+                      (block
+                        (set ok ((-> st owned) st (-> st ctx)))
+                        (if (not ok) (set (-> st sysdue) (bitor (-> st sysdue) 2)))))))
+            (if (bitand (-> st sysdue) 1) (coco_sys_library st (-> e m))))
+          (return ok)))
+
   (func coco_engine_run ((coco_engine * e)) (out int)
         (let ((coco_machine * m . #'(-> e m))
               (coco_store * st . #'(-> e st)))
@@ -3858,6 +3961,15 @@
                                        (-> st load_err))
                            (snprintf (-> e err) 512 "a module's clauses would not load"))
                          (return -1)))))))
+          ;; THE NAMES THE PROGRAM TOOK FROM THE SYSTEM OR A LIBRARY (4.0.0,
+          ;; `coco_own_settle'), where any may be new: a read's since the
+          ;; last goal, or the knowledge base's
+          (if (and (!= st nil) (-> st sysdue))
+              (if (not (coco_own_settle e))
+                  (block (set (-> e kcall) (-> e query))
+                         (if (!= 2 (coco_fetch_error e)) (return -1))
+                         ;; caught: the recovery is the continuation
+                         (set (-> e resume) 0))))
           ;; and a thawed machine's calls bounded, now that the store holds
           ;; what they may try
           (if (-> e cunbound) (coco_frames_bound e))

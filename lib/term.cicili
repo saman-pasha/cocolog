@@ -1358,7 +1358,16 @@
     (member u64        dsplits)
     (member size_t     dnm)
     (member size_t     dcap)
-    (member coco_dmark * dms))
+    (member coco_dmark * dms)
+    ;; A MODULE'S TEXT ANOTHER STORE OF THE PROCESS READ BEFORE is being
+    ;; read (4.0.0, `coco_module_load'): a thread's, an isolated run's. What
+    ;; its text alone says -- a singleton variable, clauses not together, a
+    ;; local definition over a weak import -- was said by the first read.
+    ;; Appended.
+    (member int        lagain)
+    ;; THE STEP A QUALIFIED GOAL'S OWN CALL RUNS AT (4.0.0, `coco_colon'):
+    ;; `lists:append(A, B, C)' is the library's and imports nothing. Appended.
+    (member u64        qcall))
 
   ;;; A growable character buffer. The writer builds text in one, the state
   ;;; serialiser builds an encoded machine in one, and the Zigurat backends
@@ -1565,6 +1574,7 @@
   ;; an entry of the integer table holding V, and no cell (2.0.0): the
   ;; thaw's way to fill the table a frozen heap names
   (decl) (func coco_big_entry ((coco_machine * m) (i64 v)) (out size_t))
+  (decl) (func coco_str_entry ((coco_machine * m) (const char * p) (size_t n)) (out size_t))
   ;; opens a compound of ARITY and answers its header index; the caller then
   ;; pushes exactly ARITY argument cells
   (decl) (func coco_open_struct ((coco_machine * m) (const char * name) (u32 arity)) (out size_t))
@@ -3573,17 +3583,20 @@
              (if (>= (-> m tmade) (>> (-> m heap_len) 1)) (set (-> m gc_next) 0))
              (set (-> m treq) (+ (-> m tmade) (-> m tlimit))))))
 
-  ;;; A STRING CELL FROM BYTES. The bytes are COPIED: the caller's buffer is
-  ;;; usually a scratch array on a C stack frame that is about to go, and a
-  ;;; term that outlived its text would be the worst kind of bug to find.
-  (func coco_new_string ((coco_machine * m) (const char * p) (size_t n)) (out size_t)
+  ;;; AN ENTRY OF THE STRING TABLE holding the N bytes at P, a free one
+  ;;; first; (size_t) -1 where there is no memory for it. The thaw fills the
+  ;;; table this way, with no cell for each entry (4.0.0), as it asks
+  ;;; `coco_big_entry'. The bytes are COPIED: the caller's buffer is usually
+  ;;; a scratch array on a C stack frame that is about to go, and a term that
+  ;;; outlived its text would be the worst kind of bug to find.
+  (func coco_str_entry ((coco_machine * m) (const char * p) (size_t n)) (out size_t)
         (coco_tbl_begin m)
         (let ((char * copy) (size_t i))
           ;; ONE BYTE MORE THAN THE LENGTH, and it is not the length that uses
           ;; it: the extra NUL lets coco_string_text hand the bytes to C code
           ;; that wants a C string, for the strings that do not contain one.
           (set copy (cast (char *) (malloc (+ n 1))))
-          (if (== copy nil) (block (coco_oom m) (coco_tbl_end m) (return 0)))
+          (if (== copy nil) (block (coco_oom m) (coco_tbl_end m) (return (cast size_t -1))))
           (if (> n 0) (memcpy copy p n))
           (set (nth n copy) (cast char 0))
           (if (> (-> m nsfree) 0)
@@ -3594,13 +3607,19 @@
              (if (not (coco_tbl_grow m (cast (void **) (aof (-> m strings)))
                                (aof (-> m strings_cap)) (+ (-> m strings_len) 1)
                                (sizeof coco_str)))
-                 (block (free copy) (coco_tbl_end m) (return 0)))
+                 (block (free copy) (coco_tbl_end m) (return (cast size_t -1))))
              (set i (-> m strings_len))
              (set (-> m strings_len) (+ (-> m strings_len) 1))))
           (set ($ (nth i (-> m strings)) p) copy)
           (set ($ (nth i (-> m strings)) n) n)
           (coco_table_made m)
           (coco_tbl_end m)
+          (return i)))
+
+  ;;; A STRING CELL FROM BYTES
+  (func coco_new_string ((coco_machine * m) (const char * p) (size_t n)) (out size_t)
+        (let ((size_t i . #'(coco_str_entry m p n)))
+          (if (== i (cast size_t -1)) (return 0))
           (return (coco_push m (coco-cell STR i)))))
 
   (func coco_is_string ((coco_machine * m) (size_t t)) (out int)

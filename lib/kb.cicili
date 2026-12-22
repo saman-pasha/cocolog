@@ -112,6 +112,12 @@
      (set (-> m heap_len) mark)
      (return 0)))
 
+;;; WHETHER THE PREDICATE P, a `coco_pred', IS A LIBRARY'S AND NO PROGRAM'S
+;;; (4.0.0): its first clause a library's read, its name not taken. What a
+;;; definition of the program's asks first (`coco_assert_own')
+(DEFMACRO coco-lib-static (p)
+  `(and ($ ,p library) (and (not ($ ,p own)) (== ($ ,p taken) 0))))
+
 ;;; TERM'S MODULE QUALIFIERS OFF (3.64.8), as one namespace reads them:
 ;;; TERM, a variable of the caller's, stepped past each `M:' it begins with,
 ;;; MOD the innermost module and HASQ set where there was one. An assert
@@ -1244,6 +1250,12 @@
     ;; compiled-in module implements, and which is not ISO. The step then
     ;; calls the predicate, as swipl calls a user file's definition of a
     ;; system predicate (`coco_bix_fill', `coco_m_taken').
+    ;; AND 2 WHERE IT IS A LIBRARY'S NAME (4.0.0, `coco_pred_take_over'): a
+    ;; predicate a library of cocolog's writes as clauses -- append/3,
+    ;; member/2 -- which the program gave a definition of its own. The
+    ;; clauses here are the program's alone, as swipl's user:append/3 hides
+    ;; lists:append/3; the library's are kept under `$system:append', which
+    ;; the libraries' own calls name (`coco_sys_library').
     (member int      taken)
     ;; DECLARED BY discontiguous/1 (1) OR multifile/1 (2), the two bits
     ;; (3.1.0), a directive or a goal: the predicate is defined then, as
@@ -1276,7 +1288,16 @@
     ;; goal of the read put it there (`coco_consult_ssu_settle'), or it
     ;; stood at the read's first sight (`coco_ssu_note') -- so the read's
     ;; later rules go in before it and its end puts none; cleared at the
-    ;; read's end (`coco_consult_ssu_end')
+    ;; read's end (`coco_consult_ssu_end'); and (4.0.0) 8192 shared: a
+    ;; library declared it dynamic or multifile, or a clause of the
+    ;; program's named the library's module (`error:has_type(even, X)'), so
+    ;; the program's clauses join the library's (`coco_pred_shared'); and
+    ;; 16384 abolish/1 took the program's definition of a taken name
+    ;; away, whose call raises where one a reload dropped is the library's
+    ;; again (`coco_own_gone_step'); and 32768 the name is taken because the
+    ;; knowledge base said so, no read of this process having defined it:
+    ;; its first definition here is asked of what the read imports still
+    ;; (`coco_own_import')
     (member int      pattrs)
     ;; THE FIRST ARGUMENT'S SPEEDUP AS SWIPL ASSESSES IT (3.24.0), what
     ;; `coco_argix''s AVER and ASPD are to the others: asked by the JIT
@@ -1694,7 +1715,46 @@
     ;; library(thread) thread's, run_isolated/2's), whose halt ends the run
     ;; and not the process, and so runs no at_halt/1 hook -- a green task
     ;; of a world inside the run halts over this store too. Appended.
-    (member int          isolated))
+    (member int          isolated)
+    ;; THE LIBRARIES' NAMES THE PROGRAM DEFINED FOR ITSELF (4.0.0, `taken'
+    ;; 2, beside NTAKEN's builtins): how many; a bit for each name of
+    ;; either, by its atom's id, which a library's clause is asked before it
+    ;; is read (`coco_sys_library'); and what is due before the next goal
+    ;; runs (`coco_own_settle'), in bits: 1 a library's clause may still
+    ;; call one by its own name, the walk that renames the call; 2 the
+    ;; names the knowledge base keeps (OWNED) are not asked for yet.
+    ;; Appended.
+    (member size_t       nown)
+    (member u64          ownbits [4])
+    (member int          sysdue)
+    ;; THE MODULE THE LAST DEFINITION REFUSED IS IMPORTED FROM (4.0.0,
+    ;; `coco_assert_own', KIND_ERR 2): lists, of permission_error(modify,
+    ;; static_procedure, lists:member/2). Appended.
+    (member char         own_mod [128])
+    ;; THE QUALIFIER THE CLAUSE IN HAND WAS GIVEN UNDER (4.0.0,
+    ;; `coco_assert_from'), an atom's id plus one, 0 for none. Appended.
+    (member u64          aqual)
+    ;; THE LAST NAME A PROGRAM FILE'S CLAUSE WAS FOUND TO CLAIM NOTHING OF
+    ;; (4.0.0, `coco_assert_from'): its atom's id plus one, its arity, and
+    ;; the modules registered then. Appended.
+    (member u64          clnid)
+    (member u32          cln)
+    (member u64          clgen)
+    ;; THAT A DECLARATION OVERRIDES A WEAK IMPORT (4.0.0, `coco_decl_pi'),
+    ;; kept for its caller to say, as a clause's is (`ownw'). Appended.
+    (member char         own_warn [512])
+    ;; THE NAMES THE KNOWLEDGE BASE'S PROGRAM TOOK (4.0.0): OWN tells the
+    ;; backend of one, which keeps it as the declaration `$own:NAME'/N (ON
+    ;; 0 takes it away); OWNED asks it for all of them, once a store
+    ;; (`sysdue' 2) as its first query starts, so that a process that
+    ;; consulted nothing calls the program's last/2 and not the builtin.
+    ;; Each null for a backend that cannot. Appended.
+    (member func own ((coco_store * st) (void * ctx) (const char * name) (u32 arity) (int on)) (out int))
+    (member func owned ((coco_store * st) (void * ctx)) (out int))
+    ;; ...and 1 while they are to come with the backend's first answer (HTTP,
+    ;; `coco_zt_fetch') and none has come: a goal qualified by a module reads
+    ;; its predicate before it says whose it is (`coco_colon'). Appended.
+    (member int owndue))
 
   (decl) (func coco_store_init ((coco_store * st)))
   (decl) (func coco_store_free ((coco_store * st)))
@@ -2090,23 +2150,59 @@
   ;;; what a program file's clause for one does to the predicate PI and to
   ;;; the functor of HEAD.
   (decl) (func coco_iso_predicate ((const char * name) (u32 arity)) (out int))
+  (decl) (func coco_iso_absent ((const char * name) (u32 arity)) (out int))
   ;;; A meta_predicate spec checked as swipl's meta_predicate/1 checks it,
   ;;; the heads declared as the walk passes them with NOTE (3.46.0,
   ;;; lib/kb-pred.cicili)
   (decl) (func coco_pred_meta_check ((coco_store * st) (coco_machine * m) (size_t t) (int note)
                                      (size_t * bad)) (out int))
   (decl) (func coco_bix_fill ((coco_machine * m) (coco_store * st) (u64 nid) (u32 n)) (out u32))
-  (decl) (func coco_pred_take_over ((coco_store * st) (coco_machine * m) (size_t pi) (size_t head)
-                                    (u32 kattrs)))
+  (decl) (func coco_pred_take_over ((coco_store * st) (coco_machine * m) (size_t pi) (int kind)
+                                    (int now)))
   ;;; A library's own clauses of a name a program file took over, kept under
   ;;; a name of their own (3.58.1, lib/kb-consult.cicili): the kept name of
   ;;; NID, a head under it, the kept predicate of NID/N, and the take-over's
-  ;;; keep of PI's muted clauses
+  ;;; keep of PI's muted clauses with what the library said of it (4.0.0:
+  ;;; its attributes, its declarations, its module and its file)
   (decl) (func coco_kept_name ((coco_machine * m) (u64 nid)) (out u64))
   (decl) (func coco_kept_head ((coco_machine * m) (size_t head)) (out size_t))
+  (decl) (func coco_kept_shown ((coco_machine * m) (size_t g)) (out size_t))
   (decl) (func coco_pred_kept ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n)) (out size_t))
-  (decl) (func coco_pred_keep_muted ((coco_store * st) (coco_machine * m) (size_t pi) (u32 attrs))
+  (decl) (func coco_pred_keep_muted ((coco_store * st) (coco_machine * m) (size_t pi))
                (out int))
+  ;;; WHETHER NID/N IS A NAME THE PROGRAM TOOK FROM A BUILTIN (1) OR A
+  ;;; LIBRARY (2), 0 for neither (4.0.0); the plain name a kept one stands
+  ;;; for, NID itself for any other; what the program's definition of PI, a
+  ;;; library's predicate, meets, AT its line in the file PATH or 0
+  ;;; (`coco_assert_own'); the walk that names the kept predicates in the
+  ;;; libraries' clauses; the names the knowledge base says are taken; and
+  ;;; whether a definition of the program's joins PI's (`coco_pred_shared')
+  (decl) (func coco_pred_owned ((coco_store * st) (u64 name) (u32 arity)) (out int))
+  (decl) (func coco_kept_plain ((coco_machine * m) (u64 nid)) (out u64))
+  (decl) (func coco_assert_own ((coco_store * st) (coco_machine * m) (size_t pi) (int tk) (int kind)
+                                (char * warn) (size_t warnlen)) (out int))
+  (decl) (func coco_own_import ((coco_store * st) (coco_machine * m) (size_t pi) (int kind)
+                                (char * warn) (size_t warnlen)) (out int))
+  ;;; and the knowledge base told that the program took PI's name: 1, or 0
+  ;;; refused (`write_err'); and whether it holds a clause of P
+  (decl) (func coco_own_tell ((coco_store * st) (coco_machine * m) (size_t pi)) (out int))
+  (decl) (func coco_pred_kb ((coco_pred * p)) (out int))
+  (decl) (func coco_sys_library ((coco_store * st) (coco_machine * m)))
+  (decl) (func coco_own_learn ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n)))
+  (decl) (func coco_own_names ((coco_store * st) (coco_machine * m) (const char * names)))
+  (decl) (func coco_own_say ((coco_store * st) (coco_machine * m)))
+  (decl) (func coco_own_refuses ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n)) (out int))
+  (decl) (func coco_pred_shared ((coco_store * st) (coco_machine * m) (size_t pi) (int reading)) (out int))
+  ;;; and the predicate a call of PI's name runs: the kept one where the
+  ;;; program's definition of the name is gone, else PI itself
+  (decl) (func coco_pred_meant ((coco_store * st) (coco_machine * m) (size_t pi)) (out size_t))
+  ;;; and whether NAME is one a knowledge base holds for cocolog alone
+  ;;; (4.0.0): `$own:NAME' a name the program took, `$defs:HASH' what a file
+  ;;; defined -- no predicate of the program's to list or to name
+  (decl) (func coco_kb_private ((const char * name)) (out int))
+  ;;; and the predicate a library's declaration of PI is for: PI, or the
+  ;;; kept one where the program defines the name (4.0.0)
+  (decl) (func coco_lib_decl ((coco_store * st) (coco_machine * m) (size_t pi) (int shares)) (out size_t))
   ;;; The frame swipl names for NID/N (lib/solve.cicili's *frame-contexts*),
   ;;; which a single-sided rule's last clause names too (3.26.1)
   (decl) (func coco_frame_ctx ((coco_machine * m) (u64 nid) (u32 n) (size_t * out)) (out int))
@@ -2225,7 +2321,10 @@
     ;; THE NOT-TOGETHER WARNING A CLAUSE'S STORE MADE (3.92.3,
     ;; `coco_reload_for'), said by the read once the store is over
     ;; (`coco_consult_store'), empty when there is none. Appended.
-    (member char     ntw [512]))
+    (member char     ntw [512])
+    ;; AND THAT THE PROGRAM'S DEFINITION OVERRIDES A WEAK IMPORT (4.0.0,
+    ;; `coco_assert_own'), kept and said the same. Appended.
+    (member char     ownw [512]))
 
   ;;; `coco_assert' with a PROVENANCE. ORIGIN is the interned real path of
   ;;; the file the clause was read from plus one, 0 for none. With SEEN given and an
@@ -2515,7 +2614,7 @@
   (decl) (func coco_decl_kind ((int kind)) (out const char *))
   (decl) (func coco_decl_pi ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n) (int kind))
                (out int))
-  (decl) (func coco_decl_plain ((coco_machine * m) (size_t spec)) (out int))
+  (decl) (func coco_decl_plain ((coco_store * st) (coco_machine * m) (size_t spec)) (out int))
   ;;; THE PROCESS'S SOURCE FILES (3.78.0, source_file/1,2 and
   ;;; current_module/1; lib/kb-consult.cicili): a read of a program file
   ;;; begun and ended (its entry plus one, 0 for none; whether it defined
@@ -2698,9 +2797,11 @@
   ;;; builtins module (its `coco_b_call_import'): NAME/ARITY, which the
   ;;; program's code called first, is noted imported where it is a library
   ;;; export swipl's autoloader reaches, as swipl's first call of append/3
-  ;;; autoloads it into user. While it is null a call imports nothing, as
-  ;;; in the test binaries.
-  (decl) (func coco_callimp_install ((func h ((const char * name) (u32 arity)))))
+  ;;; autoloads it into user -- or into INTO, the module of the clause the
+  ;;; call is made in (4.0.0), null for user. While it is null a call
+  ;;; imports nothing, as in the test binaries.
+  (decl) (func coco_callimp_install
+               ((func h ((const char * name) (u32 arity) (const char * into)))))
 
   ;;; WHAT current_predicate/1 ANSWERS OF A PREDICATE THE SYSTEM OR A
   ;;; LIBRARY DEFINES (3.42.0), installed by the builtins module (its
@@ -2716,6 +2817,33 @@
   ;;; and of autoload/2's list, with the directive's goal.
   (decl) (func coco_import_install
                ((func h ((coco_store * st) (coco_machine * m) (size_t goal)))))
+
+  ;;; WHAT SWIPL'S TABLE SAYS OF A LIBRARY'S NAME (4.0.0), installed by the
+  ;;; builtins module (its `coco_b_lib_home' and `coco_b_lib_spec'): the
+  ;;; module that defines NAME/ARITY there -- lists, dcg_basics, error; user
+  ;;; for a hook -- or null for a name it has no row of; and, in IMPORTED,
+  ;;; how the module INTO (null user) imported it: 0 not, 1 with its whole
+  ;;; library (use_module/1), which a definition of the program's overrides
+  ;;; with a warning, 2 by name or by calling it, which refuses one, and 3
+  ;;; named by autoload/2, the same with no module to name. The second its
+  ;;; meta_predicate arguments, a character each, or null. While they are
+  ;;; null a name has no home, as in the test binaries.
+  (decl) (func coco_libhome_install
+               ((func h ((const char * name) (u32 arity) (const char * into) (int * imported))
+                      (out const char *))))
+  (decl) (func coco_libspec_install
+               ((func h ((const char * name) (u32 arity)) (out const char *))))
+  ;;; and whether a module of that name is registered and no program file's,
+  ;;; by lib/module.cicili; and whether a loaded object holds NAME/ARITY
+  ;;; (its `names'), by the same
+  (decl) (func coco_libmod_install
+               ((func h ((const char * name)) (out int))
+                (func f ((const char * name) (u32 arity)) (out int))))
+  ;;; WHETHER A MODULE OF COCOLOG'S HOLDS NAME/ARITY, loaded or not
+  ;;; (4.0.0): lib/autoload.cicili's table alone, no file looked for
+  (decl) (func coco_claims_moved ())
+  (decl) (func coco_heldname_install
+               ((func h ((const char * name) (u32 arity)) (out int))))
 
   ;;; Whether the store's NAME/ARITY is one a program file took over
   ;;; (`taken', 3.1.0): 0 at once while none is.
@@ -2806,9 +2934,9 @@
         (set coco_dwim_hook h))
 
   ;; and what a call of the program's imports, by the same module (3.91.0)
-  (static) (var func coco_callimp_hook ((const char * name) (u32 arity)))
+  (static) (var func coco_callimp_hook ((const char * name) (u32 arity) (const char * into)))
 
-  (func coco_callimp_install ((func h ((const char * name) (u32 arity))))
+  (func coco_callimp_install ((func h ((const char * name) (u32 arity) (const char * into))))
         (set coco_callimp_hook h))
 
   ;; and current_predicate/1's answer of the system's and a library's
@@ -2825,6 +2953,32 @@
   (func coco_autoload_has_install ((func h ((const char * name) (u32 arity)) (out int)))
         (set coco_autoload_has_hook h))
 
+  ;; and where a library's name lives in swipl, and how the program
+  ;; imported it (4.0.0), by the builtins module
+  (static) (var func coco_libhome_hook ((const char * name) (u32 arity) (const char * into)
+                                        (int * imported)) (out const char *))
+  (static) (var func coco_libspec_hook ((const char * name) (u32 arity)) (out const char *))
+
+  (func coco_libhome_install
+        ((func h ((const char * name) (u32 arity) (const char * into) (int * imported))
+               (out const char *)))
+        (set coco_libhome_hook h))
+  (func coco_libspec_install ((func h ((const char * name) (u32 arity)) (out const char *)))
+        (set coco_libspec_hook h))
+  (static) (var func coco_libmod_hook ((const char * name)) (out int))
+  (static) (var func coco_foreign_hook ((const char * name) (u32 arity)) (out int))
+  (func coco_libmod_install ((func h ((const char * name)) (out int))
+                             (func f ((const char * name) (u32 arity)) (out int)))
+        (set coco_libmod_hook h)
+        (set coco_foreign_hook f))
+  ;; moved on by whatever may change what a name claims: a module
+  ;; registered, a loaded object's names known (`clgen' on the store)
+  (static) (var u64 coco_claims_gen)
+  (func coco_claims_moved () (set coco_claims_gen (+ coco_claims_gen 1)))
+  (static) (var func coco_heldname_hook ((const char * name) (u32 arity)) (out int))
+  (func coco_heldname_install ((func h ((const char * name) (u32 arity)) (out int)))
+        (set coco_heldname_hook h))
+
   ;; and what a load directive imports (3.42.0), by the library loader
   (static) (var func coco_import_hook ((coco_store * st) (coco_machine * m) (size_t goal)))
 
@@ -2833,6 +2987,16 @@
 
   (func coco_pred_taken ((coco_store * st) (u64 name) (u32 arity)) (out int)
         (if (== (-> st ntaken) 0) (return 0))
+        (let ((size_t pi . #'(coco_pred_find st name arity)))
+          (if (>= pi (-> st npreds)) (return 0))
+          ;; a builtin's name alone (1): a library's (2) is no row of C's,
+          ;; so nothing that asks this for the dispatch wants it (4.0.0)
+          (return (? (== ($ (coco-pred-at (-> st predp) pi) taken) 1) 1 0))))
+
+  ;;; ...and one of either (4.0.0, `coco_pred_owned'): 1 a builtin's name, 2
+  ;;; a library's, 0 neither
+  (func coco_pred_owned ((coco_store * st) (u64 name) (u32 arity)) (out int)
+        (if (== (+ (-> st ntaken) (-> st nown)) 0) (return 0))
         (let ((size_t pi . #'(coco_pred_find st name arity)))
           (if (>= pi (-> st npreds)) (return 0))
           (return ($ (coco-pred-at (-> st predp) pi) taken))))
@@ -2848,6 +3012,14 @@
   ;;; predicate -- but not/1 and ignore/1, which swipl calls as the
   ;;; predicates they are there, are 1 (`coco_construct' passes a taken one
   ;;; by).
+  ;;; A NAME A MODULE OF COCOLOG'S HOLDS IS ONE OF COCOLOG'S TOO (4.0.0):
+  ;;; with_mutex/2, which the first call would load library(thread) for, a
+  ;;; loaded object's re_match/3, whose C name shadowed the program's
+  ;;; clauses of it once the object was loaded, and said nothing -- 1, and
+  ;;; so is one a library writes as clauses where it is ISO, 2 with the
+  ;;; rest: a program file's `atom_concat(a, b, c).' joined the library's
+  ;;; clauses through 3.93.3, and swipl refuses it. The ISO predicates
+  ;;; cocolog has not got (`coco_iso_absent') are a program's to define.
   (func coco_claim_kind ((coco_machine * m) (u64 nid) (u32 n)) (out int)
         ;; a fresh machine's first consult comes before its first step,
         ;; which is where the engine's names are interned otherwise
@@ -2859,7 +3031,12 @@
               (return 1))
           (if (and (< row 0) (!= coco_claims_hook nil))
               (set other (coco_claims_hook name n)))
-          (if (and (< row 0) (not other)) (return 0))
+          (if (and (< row 0) (not other))
+              (block
+                (if (coco_iso_predicate name n) (return (? (coco_iso_absent name n) 0 2)))
+                (if (and (!= coco_heldname_hook nil) (coco_heldname_hook name n)) (return 1))
+                (if (and (!= coco_foreign_hook nil) (coco_foreign_hook name n)) (return 1))
+                (return 0)))
           (if (coco_iso_predicate name n) (return 2))
           ;; a construct a program cannot take over: 0, as before
           (if (and (< row 0) (coco_is_construct m nid)) (return 0))
@@ -2905,6 +3082,10 @@
                         (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
                           (if (and (not (coco_pred_dead p i)) (== (nth i (-> p muted)) 0))
                               (return 1)))
+                        (set lib 1))
+                    ;; a library's name whose definition the program's reload
+                    ;; dropped is the library's again (4.0.0)
+                    (if (and (== (-> p taken) 2) (== (bitand (-> p pattrs) 16384) 0))
                         (set lib 1))))))
           ;; A NAME A MODULE OF COCOLOG'S HOLDS, THE MODULE NOT LOADED (3.66.0):
           ;; a call loads it (`lb_autoload'), so it is the system's or a
@@ -3305,7 +3486,7 @@
   (func coco_store_is_muted ((coco_store * st)) (out int) (return (? (> (-> st muted) 0) 1 0)))
 
   (func coco_store_reset ((coco_store * st))
-        (let ((void * ctx . #'(-> st ctx)))
+        (let ((void * ctx . #'(-> st ctx)) (int due . #'(-> st owndue)))
           ;; The hooks are copied out and back through locals of their own
           ;; declared type -- a `func' clause in type position is a function
           ;; pointer, which is how a variable holds one.
@@ -3328,7 +3509,11 @@
                 (func keep_tforget ((coco_store * s) (void * c) (const char * nm)) (out int)
                       . #'(-> st tensor_forget))
                 (func keep_halt ((coco_store * s) (void * c) (int cd) (int kp)) (out int)
-                      . #'(-> st on_halt)))
+                      . #'(-> st on_halt))
+                (func keep_own ((coco_store * s) (void * c) (const char * nm) (u32 a) (int on)) (out int)
+                      . #'(-> st own))
+                (func keep_owned ((coco_store * s) (void * c)) (out int)
+                      . #'(-> st owned)))
             (coco_store_free st)
             (coco_store_init st)
             (set (-> st ctx) ctx)
@@ -3340,7 +3525,12 @@
             (set (-> st tensor_put) keep_tput)
             (set (-> st tensor_row) keep_trow)
             (set (-> st tensor_forget) keep_tforget)
-            (set (-> st on_halt) keep_halt))))
+            (set (-> st on_halt) keep_halt)
+            (set (-> st own) keep_own)
+            (set (-> st owned) keep_owned)
+            (set (-> st owndue) due)
+            ;; asked again of the knowledge base: nothing is taken here now
+            (if (!= keep_owned nil) (set (-> st sysdue) 2)))))
 
   ;;; ONE CELL OF A PUT. Refused the room, it writes nothing and says so
   ;;; for the put's end to read (`memreq' 2, `coco_store_put_short': 3.62.3);

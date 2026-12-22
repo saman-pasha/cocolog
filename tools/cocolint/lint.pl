@@ -16,12 +16,11 @@
 %% no linter, because the interpreter already names it.
 %%
 %%     P1  the file does not read at all
-%%     N1  a head that collides with a clause-defined tier-1 name: the two sets
-%%         of clauses MERGE, and which is tried first depends on how the file
-%%         is run
-%%     N2  a head that collides with a C-registered name: dispatched before the
-%%         store, so the clauses are DEAD CODE
+%%     N1  a head that a library the file loads defines too, the library's file
+%%         no module (no module/2): the two sets of clauses are one predicate
 %%     N3  a head whose NAME is a control construct: no arity escapes it
+%%     N5  a head of a module/2 file, not exported, that swipl's libraries or
+%%         the engine define too: the module's own in swipl, every file's here
 %%     S1  a form this dialect refuses or silently reads differently
 %%     T1  a use_module for a tier-1 library, which is a no-op
 %%     Z1  a clause too big for a database page, or a term too big for the wire
@@ -99,7 +98,7 @@ cl_tier1(dcg_basics). cl_tier1(dcg_high_order).
 %% that the interpreter would itself have shouted about does not need to stop
 %% a build.
 cl_severity(p1, hard).  cl_severity(n1, hard).
-cl_severity(n2, hard).  cl_severity(n3, hard).  cl_severity(s1, hard).
+cl_severity(n3, hard).  cl_severity(s1, hard).  cl_severity(n5, warn).
 cl_severity(c2, hard).
 cl_severity(t1, warn).  cl_severity(z1, warn).  cl_severity(u1, warn).
 
@@ -163,7 +162,8 @@ cl_file(File, Imports0, Findings, NAck, Imports1, Incs) :-
     cl_kept(Incs, cl_includes(File, Pairs, Incs)),
     append(Imports0, Imports1, Imports),
     cl_kept(F2, cl_rule_t1(File, Pairs, F2)),
-    cl_kept(F3, cl_rule_n(File, Clauses, Imports, F3)),
+    cl_module_of(Pairs, Mod),
+    cl_kept(F3, cl_rule_n(File, Clauses, Imports, Mod, F3)),
     cl_kept(F4, cl_rule_s1(File, Codes, Regions, Imports, F4)),
     cl_kept(F6, cl_rule_z1(File, Regions, Pairs, F6)),
     append([F2, F3, F4, F6], All),
@@ -284,14 +284,24 @@ cl_rule_t1(File, Pairs, Findings) :-
                          'delete it', 'CLAUDE.md, the two tier-1 rows', F) ),
             Findings).
 
-%% ---- N1, N2, N3: the collisions --------------------------------------
+%% ---- N1, N3, N5: the collisions ----------------------------------------
 %%
-%% ORDER IS THE RULE. N3 before N2 before N1, and a head is reported ONCE,
-%% because they are three different fates and the earliest one wins: a control
-%% construct is matched before the builtin table, which is reached before the
-%% store. A head reported twice would be a linter that had not understood the
-%% dispatch it is warning about.
-cl_rule_n(File, Clauses, Imports, Findings) :-
+%% WHAT A PROGRAM'S DEFINITION OF A NAME THAT IS TAKEN MEETS, since 4.0.0, is
+%% swipl's rule, and it needs no linter: member/2, digit//1, format/2,
+%% library(async)'s go/1 or library(tcp)'s tcp_connect/2 defined by the
+%% program is the program's alone, the library's own calls keeping the
+%% library's; one the file imports by name, and an ISO one, is refused at
+%% load, loudly; one it imports with its whole library is the program's with
+%% a warning. Through 3.93.3 the clauses of a library's name merged (the old
+%% N1) and a loaded module's name was dead code (N2, gone).
+%%
+%% WHAT IS LEFT IS SILENT. A library file with no module/2 -- most of
+%% library/*.pl -- defines its predicates in the program's one namespace, as
+%% swipl loads such a file into user, so a program's clauses for one join it
+%% (N1); a construct's clauses are never called (N3); and a definition a
+%% module/2 file keeps to itself in swipl is every file's of the program here
+%% (N5). N3 before the others: a head is reported once.
+cl_rule_n(File, Clauses, Imports, Mod, Findings) :-
     findall(N/A-Span,
             ( member(cc_clause(Span, head(N, A), Kind), Clauses),
               Kind \= directive(_, _) ),
@@ -299,27 +309,29 @@ cl_rule_n(File, Clauses, Imports, Findings) :-
     cl_first_each(Pairs0, Pairs),
     findall(F,
             ( member(N/A-Span, Pairs),
-              \+ cl_own_definition(File, N, A),
               cl_dcg_note(Clauses, N, A, Note),
-              cl_collision(N, A, Imports, Note, Rule, Msg, Fix, Cite),
+              cl_collision(N, A, Imports, Mod, Note, Rule, Msg, Fix, Cite),
               cl_finding(File, Span, Rule, none, Msg, Fix, Cite, F) ),
             Findings).
 
-%% A PRELOADED LIBRARY'S OWN HEADS ARE ITS DEFINITION. library/async.pl and
-%% library/print_message.pl are tier 1 (build.pl reads lib/library.cicili's
-%% preload), so the blocklist names their heads as clause-defined there; the
-%% file that defines a name is not a program whose clauses join it.
-cl_own_definition(File, N, A) :-
-    cl_relative(File, Rel),
-    cl_t1p(N, A, Rel),
-    !.
+%% The file's module/2 as m(Name, Exports), or `none'
+cl_module_of(Pairs, m(M, Ex)) :-
+    member(cc_clause(_, _, directive(module, 2))-Text, Pairs),
+    atom_codes(A, Text),
+    catch(term_to_atom(T, A), _, fail),
+    nonvar(T), T = (:- D), nonvar(D), D = module(M, Ex),
+    atom(M), M \== user, is_list(Ex), !.
+cl_module_of(_, none).
+
+cl_exported(N, A, Ex) :- member(E, Ex), nonvar(E), E = N/A, !.
+cl_exported(N, A, Ex) :- member(E, Ex), nonvar(E), E = N//B, integer(B), A =:= B + 2, !.
 
 %% A DECLARED EXTENSION POINT IS A COLLISION THAT IS MEANT. library/httpd.pl's
 %% `httpd_page(_,_,_) :- fail.' exists so a program can add its own pages;
 %% blocking it would tell every httpd user to rename the one predicate they
 %% are supposed to write. The list comes from blocklist.pl, so the linter and
 %% the oracle excuse exactly the same names.
-cl_collision(N, A, _, _, _, _, _, _) :- cl_hook(N, A, _), !, fail.
+cl_collision(N, A, _, _, _, _, _, _, _) :- cl_hook(N, A, _), !, fail.
 
 %% N3 -- a control construct, at an arity the step runs it at
 %% (cl_construct_arity/2, tools/flow/tables.pl's; at every arity for the
@@ -331,7 +343,7 @@ cl_collision(N, A, _, _, _, _, _, _) :- cl_hook(N, A, _), !, fail.
 %% over as swipl lets one (lib/kb.cicili's coco_claim_kind), nor one at
 %% another arity, which is a predicate like any other (`once/2'). In
 %% blocklist.pl a construct is arity -1.
-cl_collision(N, A, _, _, n3, Msg, 'rename it',
+cl_collision(N, A, _, _, _, n3, Msg, 'rename it',
              'lib/solve.cicili:229-242, run in lib/solve-loop.cicili') :-
     cl_t1c(N, -1, _),
     cl_construct_runs(N, A),
@@ -341,39 +353,36 @@ cl_collision(N, A, _, _, n3, Msg, 'rename it',
     format(atom(Msg),
            "`~w/~w' is a CONTROL CONSTRUCT the engine runs in place, before the builtin table and the store: your clauses load, listing/1 shows them, and nothing calls them.", [N, A]).
 
-%% N2 -- a C name of a loaded module the file imports: its dispatcher answers
-%% before the knowledge base, so the clauses load, listing/1 shows them, and
-%% nothing calls them.
-%%
-%% NOT A NAME OF THE ENGINE'S OR A COMPILED-IN MODULE'S ANY MORE (3.1.0): a
-%% program file's clauses take such a name over, as swipl lets a user file
-%% define a system predicate, and an ISO one's are refused at load, loudly.
-%% A loadable module's names are not taken over (its seam is the module's,
-%% and swipl's foreign predicates live in their modules), so this is the
-%% part of the old rule that is still silent.
-%%
-%% THE ORACLE CANNOT SEE THIS ONE: the module answers a call, and the store's
-%% record says the clauses are the program's own.
-cl_collision(N, A, Imports, _, n2, Msg, 'rename it', Cite) :-
-    cl_c_dispatched(N, A, Imports, Where),
-    !,
+%% N1 -- defined by a library file the program loads that is no module: the
+%% two sets of clauses are one predicate, and the library's own calls run the
+%% program's too.
+cl_collision(N, A, Imports, _, Note, n1, Msg, Fix, Cite) :-
+    cl_joined(N, A, Imports, M),
     format(atom(Msg),
-           "`~w/~w' is a loaded module's, dispatched BEFORE the knowledge base. Your clauses are dead code -- they load, listing/1 shows them, and nothing calls them.", [N, A]),
-    format(atom(Cite), "lib/module.cicili, coco_module_call; defined in ~w", [Where]).
-
-%% N1 -- clause-defined in a library. Consult APPENDS, so the two sets merge.
-cl_collision(N, A, Imports, Note, n1, Msg, Fix, Cite) :-
-    cl_clause_defined(N, A, Imports, Where),
-    format(atom(Msg),
-           "`~w/~w' is already defined by ~w~w. Consult APPENDS, so the two sets of clauses merge and which is tried first depends on how the file is run (measured: `run' puts yours first, `-s' puts the library's).", [N, A, Where, Note]),
+           "`~w/~w' is library(~w)'s~w, whose file has no module/2: your clauses JOIN the library's in one predicate, after them where the file is loaded first, and the library's own calls run yours.", [N, A, M, Note]),
     format(atom(Fix),
-           "prefix it -- and `listing(~w/~w)' shows both sets of clauses in the order they will be tried, which is the one in-language diagnostic for this (listing/0 hides the predicate entirely)",
+           "prefix it -- and `listing(~w/~w)' shows both sets of clauses in the order they will be tried",
            [N, A]),
-    Cite = 'library/llm/DESIGN.md sections 6.3 and 16.1'.
+    Cite = 'lib/kb-consult.cicili, coco_pred_shared'.
 
-cl_c_dispatched(N, A, Imports, Where) :-
-    member(M, Imports), cl_t2c(M, N, A), !,
-    format(atom(Where), "library(~w)", [M]).
+%% N5 -- a name of swipl's libraries' or of the engine's that a file with
+%% module/2 defines and does not export: private to the module in swipl, and
+%% here the one definition every file of the program calls (the libraries
+%% keep theirs). Silent, and nothing at all where the file is the whole
+%% program or its definition is the usual one.
+cl_collision(N, A, _, m(M, Ex), Note, n5, Msg, Fix, Cite) :-
+    cl_reserved(N, A, Where),
+    \+ cl_exported(N, A, Ex),
+    format(atom(Msg),
+           "`~w/~w' is ~w's~w, and module ~w defines it for itself: cocolog has one namespace, so every other file of the program that calls it calls this one, where swipl keeps it to ~w.", [N, A, Where, Note, M, M]),
+    Fix = 'prefix it, or export it if the program is to call it',
+    Cite = 'COMPAT.md, the row on modules'.
+
+cl_reserved(N, A, Where) :- cl_t1p(N, A, Where), !.
+cl_reserved(N, A, Where) :- cl_t1c(N, A, Where), A >= 0, \+ cl_iso(N, A), !.
+
+%% The library file with no module/2 that defines N/A, of those imported
+cl_joined(N, A, Imports, M) :- member(M, Imports), cl_t2p(M, N, A), \+ cl_module(M), !.
 
 %% The arities the step runs construct N at; every arity where the table
 %% names none of N's (the engine's own markers).
@@ -385,13 +394,6 @@ cl_taken_construct(not, 1).
 cl_taken_construct(ignore, 1).
 cl_taken_construct(trace, 0).
 cl_taken_construct(notrace, 0).
-
-cl_clause_defined(N, A, _, Where) :-
-    findall(F, cl_t1p(N, A, F), Fs), Fs = [_|_], !,
-    cl_join(Fs, ', ', Where).
-cl_clause_defined(N, A, Imports, Where) :-
-    member(M, Imports), cl_t2p(M, N, A), !,
-    format(atom(Where), "library(~w)", [M]).
 
 %% A DCG HEAD OCCUPIES ARITY+2, and the message has to say so or the reader
 %% goes looking for a `digits/3' they never wrote.

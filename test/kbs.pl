@@ -51,6 +51,12 @@ two_bases :-
     written(( kb_run(kbs_case_a, assertz(unit(w, 'Two Words'))),
               kb_answer(kbs_case_a, ( unit(w, N), write(answer(N)), nl ), A2) ), A2, G2),
     check('a term goal carries its quoted atom whole', G2, 'answer(Two Words)'),
+    %% and its string, quotes and all (4.0.0): the shell ate a string's
+    %% quotes through 3.93.3, and what was left was read as something else
+    written(( atom_string('say "hi" to $HOME', S5),
+              kb_run(kbs_case_a, assertz(said(S5, [S5, 'it''s']))),
+              kb_answer(kbs_case_a, ( said(V5, [W5, U5]), string(V5), V5 == W5, atom(U5), writeq(answer(V5, U5)), nl ), A5) ), A5, G5),
+    check('a string in a goal arrives a string, and is kept one', G5, 'answer("say \\"hi\\" to $HOME",''it\\''s'')'),
     written(( ( kb_run(kbs_case_a, no_such_thing_here(1)) -> R3 = proved ; R3 = refused ),
               kb_answer(kbs_case_a, ( findall(X, color(X), Xs), write(answer(Xs)), nl ), A3) ), R3-A3, G3),
     check('a failing goal is a failing kb_run, and the base stands', G3, 'refused-answer([red,green])'),

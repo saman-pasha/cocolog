@@ -2719,12 +2719,13 @@
             (set x (cast (coco_engine *) (-> x outer))))
           (return 0)))
 
-  ;;; GOAL as `writeq' writes it, cut at 240 characters (not inside one)
+  ;;; GOAL as `writeq' writes it, cut at 240 characters (not inside one);
+  ;;; a library's of a name the program took, under its own (4.0.0)
   (static)
   (func coco_bt_text ((coco_machine * m) (coco_strbuf * b) (size_t g))
         (let ((coco_strbuf tb) (size_t n . 0))
           (coco_sb_init (aof tb))
-          (coco_write_term m (aof tb) g 1 0)
+          (coco_write_term m (aof tb) (coco_kept_shown m g) 1 0)
           (if (== ($ tb s) nil)
               (coco_sb_put b "?")
             (block
@@ -3798,6 +3799,14 @@
             (if (== ($ (coco-pred-at (-> st predp) i) pmod) 0) (return nil))
             (return (coco_atom_name (-> e m) (- ($ (coco-pred-at (-> st predp) i) pmod) 1))))))
 
+  ;;; WHETHER THE FRAME OF NID/N IS THE PROGRAM'S OWN DEFINITION of a name
+  ;;; the system or a library defines too (4.0.0): user:append/3, which no
+  ;;; row of swipl's table names
+  (weak) (cold)
+  (func coco_frame_own ((coco_engine * e) (u64 nid) (u32 n)) (out int)
+        (if (== (-> e st) nil) (return 0))
+        (return (!= (coco_pred_owned (-> e st) nid n) 0)))
+
   ;;; context(system:Name/Arity, _) for a frame of swipl's own,
   ;;; context(Name/Arity, _) for a clause's predicate, as swipl names a user
   ;;; predicate, and context(Module:Name/Arity, _) for one a module/2 read
@@ -3807,16 +3816,21 @@
         (let ((coco_machine * m . #'(-> e m))
               (size_t p . #'(cast size_t (coco-bar-pred b))))
           (if (or (== p 0) (> p (-> m functors_len))) (return (coco_new_var m)))
-          (let ((size_t fc . 0))
-            (if (coco_frame_ctx m ($ (nth (- p 1) (-> m functors)) name)
-                                ($ (nth (- p 1) (-> m functors)) arity) (aof fc))
-                (return fc)))
-          (let ((const char * mod . #'(coco_frame_mod e ($ (nth (- p 1) (-> m functors)) name)
-                                                      ($ (nth (- p 1) (-> m functors)) arity))))
-            (return (coco_ectx_pi m (? (!= mod nil) mod (? (coco-bar-sys b) "system" ""))
-                                  (coco_new_atom_id m ($ (nth (- p 1) (-> m functors)) name))
-                                  ($ (nth (- p 1) (-> m functors)) arity)
-                                  (coco_new_var m))))))
+          (let ((size_t fc . 0)
+                (u64 nid . #'($ (nth (- p 1) (-> m functors)) name))
+                (u32 n . #'($ (nth (- p 1) (-> m functors)) arity)))
+            ;; the program's own of a library's name is no frame of the
+            ;; library's (4.0.0) -- unless the word is a system frame's, as a
+            ;; builtin's that failed under a guard is: `system:nth0(_, [], _)'
+            ;; beside a nth0/3 of the program's is lists:nth0/3's
+            (if (and (or (coco-bar-sys b) (not (coco_frame_own e nid n)))
+                     (coco_frame_ctx m nid n (aof fc)))
+                (return fc))
+            (let ((const char * mod . #'(coco_frame_mod e nid n)))
+              (return (coco_ectx_pi m (? (!= mod nil) mod (? (coco-bar-sys b) "system" ""))
+                                    ;; and the library's is named by its own
+                                    (coco_new_atom_id m (coco_kept_plain m nid)) n
+                                    (coco_new_var m)))))))
 
   ;;; ---- A META-PREDICATE'S ARGUMENTS SAID OF A MODULE (3.45.0) ----------
   ;;;
@@ -3970,11 +3984,18 @@
   ;;; name (`coco_extern_resolve'), each once a functor: a predicate a
   ;;; library called first is not imported by a later call of the
   ;;; program's, which takes what the first call left on the functor.
+  ;;; INTO THE MODULE THE CALL IS MADE IN (4.0.0, `coco_meta_ctx'): a
+  ;;; module file's clause that calls append/3 imports it there and not into
+  ;;; user, whose own append/3 a file may still define
   (weak) (cold)
   (func coco_call_import ((coco_engine * e) (u64 nid) (u32 n) (size_t b))
         (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
               (size_t p . #'(cast size_t (coco-bar-pred b))))
           (if (== coco_callimp_hook nil) (return))
+          ;; `lists:append([a], [b], L)' is the library's own, as swipl's: no
+          ;; import. Through 3.93.3 it was one, and since 4.0.0 an import by a
+          ;; call refuses the program's own append/3 after it
+          (if (and (!= (-> m qcall) 0) (== (-> m qcall) (-> e steps))) (return))
           (if (and (!= p 0) (and (== (coco-bar-meta b) 0) (== (coco-bar-sys b) 0)))
               (if (and (<= p (-> m functors_len)) (!= st nil))
                   (let ((coco_functor * f . #'(aof (nth (- p 1) (-> m functors))))
@@ -3986,7 +4007,10 @@
                              (and ($ (coco-pred-at (-> st predp) i) library)
                                   (not ($ (coco-pred-at (-> st predp) i) own))))
                         (return)))))
-          (coco_callimp_hook (coco_atom_name m nid) n)))
+          (let ((u64 into . #'(? (== st nil) 0 (coco_meta_ctx e b))))
+            (coco_callimp_hook (coco_atom_name m nid) n
+                               (? (or (== st nil) (== 0 (strcmp (coco_atom_name m into) "user"))) nil
+                                  (coco_atom_name m into))))))
 
   ;;; THE PREDICATE OF THE STORE A GOAL G OF WORD B CALLS, looked up where
   ;;; the step meets its functor first for the store (`coco_pred_of'), and
@@ -4001,8 +4025,9 @@
         (let ((coco_store * st . #'(-> e st)) (size_t pi . #'(coco_pred_of st (-> e m) g)))
           ;; defined or not: a library cocolog loads at the first call
           ;; (lib/autoload.cicili's, library(sort)'s predsort/3) has no
-          ;; clause yet, and the call taken again keeps this lookup
-          (if (< pi (-> st npreds))
+          ;; clause yet, and the call taken again keeps this lookup. The
+          ;; program's own of such a name is no import (4.0.0)
+          (if (and (< pi (-> st npreds)) (== ($ (coco-pred-at (-> st predp) pi) taken) 0))
               (coco_call_import e ($ (coco-pred-at (-> st predp) pi) name)
                                 ($ (coco-pred-at (-> st predp) pi) arity) b))
           (return pi)))
@@ -4038,7 +4063,9 @@
              (return (coco_ectx_pi m "system" (coco_new_atom m "$c_call_prolog") 0 (coco_new_var m))))
             ((== k 5) (return (coco_ectx_pi m "system" (coco_new_atom m "catch") 3 (coco_new_var m))))
             ((== k 6)
-             (return (coco_ectx_pi m "system" (coco_new_atom m "$run_init_goal") 1 (coco_new_var m)))))
+             (return (coco_ectx_pi m "system" (coco_new_atom m "$run_init_goal") 1 (coco_new_var m))))
+            ((== k 7)
+             (return (coco_ectx_pi m "system" (coco_new_atom m "$eval_if") 1 (coco_new_var m)))))
           (return (coco_new_var m))))
 
   ;;; WHETHER THE GOAL THE STEP TOOK WAS A VARIABLE OF ITS CLAUSE: it came
@@ -4155,6 +4182,37 @@
           (set (-> e goals) (coco_k_push e g b k))
           (return 1)))
 
+  ;;; A NAME THE PROGRAM TOOK WHOSE DEFINITION IS GONE IS THE LIBRARY'S, OR
+  ;;; THE BUILTIN'S, AGAIN (4.0.0): its file read again no longer says it,
+  ;;; and swipl autoloads lists:append/3 where user's has no clause left. G
+  ;;; goes again as the kept predicate's call (`coco_pred_meant') -- as the
+  ;;; system's under trace, whose ports say G as written, and for a
+  ;;; builtin's name -- its step given back and its Call port not printed
+  ;;; twice, as `coco_autoload_step''s. Not one abolish/1 took away (`pattrs'
+  ;;; 16384), whose call raises.
+  (weak) (cold)
+  (func coco_own_gone_step ((coco_engine * e) (size_t pi) (size_t g) (size_t b) (size_t k)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
+              (coco_pred * p . nil) (size_t h . 0))
+          (if (or (>= pi (-> st npreds)) (== (+ (-> st ntaken) (-> st nown)) 0)) (return 0))
+          (set p (aof (coco-pred-at (-> st predp) pi)))
+          (if (or (or (== (-> p taken) 0) (!= (bitand (-> p pattrs) 16384) 0))
+                  (or (-> p dynamic) (or (!= (-> p declared) 0) (!= (coco_pred_live p) 0))))
+              (return 0))
+          (if (and (== (-> p taken) 2) (== (coco_pred_meant st m pi) pi)) (return 0))
+          (set h (? (and (== (-> p taken) 2) (== (-> e trace) 0))
+                    (coco_kept_head m g)
+                    (coco_make2 m ":" (coco_new_atom m "system") g)))
+          (if (== h 0) (return 0))
+          ;; swipl's call autoloads it into user: a definition of the name
+          ;; after it asks what that import says (`pattrs' 32768)
+          (coco_call_import e (-> p name) (-> p arity) b)
+          (set (-> p pattrs) (bitor (-> p pattrs) 32768))
+          (set (-> e tskip) (-> e steps))
+          (set (-> e steps) (- (-> e steps) 1))
+          (set (-> e goals) (coco_k_push e h b k))
+          (return 1)))
+
   ;;; THE STEP'S UNKNOWN PROCEDURE, its goal in flight (`kcall'): ONE A
   ;;; MODULE OF COCOLOG'S HOLDS IS LOADED FIRST (3.66.0,
   ;;; `coco_autoload_step'), the goal taken again and 2 answered, as for a
@@ -4166,7 +4224,8 @@
   (func coco_unknown_error ((coco_engine * e) (u64 nid) (u32 arity) (size_t b) (size_t k)) (out int)
         (let ((size_t g . #'(-> e kcall)))
           (if (== 1 (coco_autoload_step e (coco_pred_of (-> e st) (-> e m) g) nid arity g b k))
-              (return 2)))
+              (return 2))
+          (if (coco_own_gone_step e (coco_pred_of (-> e st) (-> e m) g) g b k) (return 2)))
         (return (coco_unknown_error_q e 0 0 nid arity b k)))
 
   ;;; A GOAL THAT IS NO GOAL, met by the step: named by the frame it ran in
@@ -4612,8 +4671,9 @@
   ;;; GOAL OF A SEARCH A CLAUSE STARTED (3.43.0), which swipl's clause
   ;;; meta-calls into a `'<meta-call>'/1': findall/3's and its kin's,
   ;;; forall/2's and aggregate_all/3's (`rootn' 1 to 3), a directive's and
-  ;;; `run FILE GOAL''s, which swipl runs under catch/3 (5), and an
-  ;;; initialization goal's (6) -- where it stands, as `coco_query_walk'
+  ;;; `run FILE GOAL''s, which swipl runs under catch/3 (5), an
+  ;;; initialization goal's (6) and a `:- if(G)''s (7) -- where it stands,
+  ;;; as `coco_query_walk'
   ;;; answers it, 2. Not the root itself, which swipl calls as call/N, a
   ;;; frame of its own, nor the argument of once/1 and its kin, each
   ;;; meta-called afresh; nor a query (0), as swipl's toplevel would not.
@@ -4633,7 +4693,7 @@
   (static) (inline)
   (func coco_root_part ((coco_engine * e) (size_t cg)) (out int)
         (let ((int k . #'(-> e rootn)) (coco_machine * m . #'(-> e m)))
-          (if (or (== cg (cast size_t -1)) (< k 1) (> k 6)) (return 0))
+          (if (or (== cg (cast size_t -1)) (< k 1) (> k 7)) (return 0))
           (set cg (coco_deref m cg))
           (if (and (== cg (>> (-> e rpg) 1)) (== (cast u32 (-> m gc_count)) (-> e rpc)))
               (return (cast int (bitand (-> e rpg) 1))))

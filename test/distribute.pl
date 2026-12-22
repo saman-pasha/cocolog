@@ -88,7 +88,18 @@ program(File) :-
               'limit(5).',
               'small(X) :- limit(L), between(1, 9, X), X =< L, spin(300).',
               ':- dynamic(queue/1).',
-              'odd(\'A b\', "it\'s", [1, 2|T], T).'
+              'odd(\'A b\', "it\'s", [1, 2|T], T).',
+              %% a library's name the program defines for itself (4.0.0),
+              %% beside a library predicate that calls the library's
+              'select(a, b, mine).',
+              'perm(P, S) :- permutation([1, 2, 3], P), select(a, b, S).',
+              %% strings, integers past 60 bits and rationals, on the heap of
+              %% the query and in the clauses its open call reads (4.0.0)
+              ':- set_prolog_flag(double_quotes, string).',
+              'tab("a b", 1152921504606846976, 1r3).',
+              'tab("", 1152921504606846977, 2r3).',
+              'tab("c\\nd", 1152921504606846978, 4r3).',
+              'tabs(S, B, Q, S1, B1, Q1) :- S = "x \\"y\\"", spin(4), B is 2305843009213693952 + 1, Q is 5r7 + 1, tab(S1, B1, Q1), spin(4).'
             ]).
 
 drop(Base, G) :-
@@ -327,7 +338,29 @@ embedded(D) :-
     squares_want(Want),
     answers_of(E, sq, Texts, Last),
     check('every answer once, in Prolog\'s order', Texts, Want),
-    check('the query done', Last, 'sq: 24 answer(s), finished').
+    check('the query done', Last, 'sq: 24 answer(s), finished'),
+    %% A QUERY STOPPED EVERY FEW INFERENCES ANSWERS WHAT ONE NEVER STOPPED
+    %% DOES (4.0.0), its strings, big integers and rationals what they were.
+    %% Through 3.93.3 a stop with a string on the heap ended the next turn in
+    %% a segmentation fault, and the numbers came back as others: an open
+    %% call's clauses, read as its frame was put back, took their entries
+    sh_join([E, ' start tb "tabs(S, B, Q, S1, B1, Q1)" >/dev/null 2>&1'], Start3), cocolog_run(Start3, _, _, 30000),
+    work_all(E, 5),
+    answers_of(E, tb, Texts3, Last3),
+    check('strings, big integers and rationals are what they were', Texts3,
+          ['tabs("x \\"y\\"",2305843009213693953,12r7,"a b",1152921504606846976,1r3)',
+           'tabs("x \\"y\\"",2305843009213693953,12r7,"",1152921504606846977,2r3)',
+           'tabs("x \\"y\\"",2305843009213693953,12r7,"c\\nd",1152921504606846978,4r3)']),
+    check('and that query done', Last3, 'tb: 3 answer(s), finished'),
+    %% the program's own select/3 stays the program's and permutation/2 goes
+    %% on calling the library's, in every turn's process
+    sh_join([E, ' start pm "perm(P, S)" >/dev/null 2>&1'], Start4), cocolog_run(Start4, _, _, 30000),
+    work_all(E, 7),
+    answers_of(E, pm, Texts4, Last4),
+    check('a library\'s name the program defined, across turns', Texts4,
+          ['perm([1,2,3],mine)', 'perm([1,3,2],mine)', 'perm([2,1,3],mine)',
+           'perm([2,3,1],mine)', 'perm([3,1,2],mine)', 'perm([3,2,1],mine)']),
+    check('and that query done too', Last4, 'pm: 6 answer(s), finished').
 
 %% ---- a copy is one moment of the knowledge base -----------------------------
 
@@ -387,6 +420,12 @@ library_server(Host, Port) :-
     dist_findall(odd(P, S, T, U), odd(P, S, T, U), L2, O),
     ( L2 = [odd(P2, S2, T2, U2)], T2 == [1, 2|U2] -> Shared = shared ; Shared = L2 ),
     check('an answer comes back as the term it was', P2-S2-Shared, 'A b'-"it's"-shared),
+    %% a string in the query and in its answers (4.0.0; a list of codes
+    %% through 3.93.3)
+    atom_string('a "q" string', Str),
+    dist_findall(V-Z, ( V = Str, string(V), member(Z, [Str, "codes"]) ), LS, O),
+    ( LS = [V1-Z1, _-Z2], string(V1), V1 == Str, string(Z1), Z1 == Str, Z2 == "codes" -> Strings = strings ; Strings = LS ),
+    check('a string in the query and in an answer is one', Strings, strings),
     %% THE SNAPSHOT: started at limit(5), the knowledge base changed under it
     dist_start(lib_q, small(_), O),
     ( dist_query((retract(limit(_)), assertz(limit(9))), O) -> Changed = yes ; Changed = no ),

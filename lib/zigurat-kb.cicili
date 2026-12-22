@@ -242,6 +242,11 @@
                                              (const char * name)) (out int))
   (static) (decl) (func coco_zg_mark_dirty ((coco_zg * z) (size_t pi)) (out int))
   (static) (decl) (func coco_zg_conn ((coco_store * st) (void * ctx)) (out void *))
+  (static) (decl) (func coco_zg_own ((coco_store * st) (void * ctx) (const char * name) (u32 arity)
+                                     (int on)) (out int))
+  (static) (decl) (func coco_zg_owned ((coco_store * st) (void * ctx)) (out int))
+  (static) (decl) (func coco_zg_fetch_fail ((coco_store * st) (coco_zg * z) (const char * what)
+                                            (int wire) (int oom)) (out int))
 
   (func coco_zg_attach ((coco_zg * z) (zg_conn * db) (coco_machine * m)
                       (coco_store * st) (const char * kb))
@@ -309,6 +314,11 @@
         (set (-> st on_retract) coco_zg_on_retract)
         (set (-> st warm) coco_zg_warm)
         (set (-> st on_dynamic) coco_zg_on_dynamic)
+        ;; and the names the program took of the system's and the
+        ;; libraries' (4.0.0), asked for as the first query starts
+        (set (-> st own) coco_zg_own)
+        (set (-> st owned) coco_zg_owned)
+        (set (-> st sysdue) (bitor (-> st sysdue) 2))
         ;; installed unconditionally because the backend CAN vacuum; whether
         ;; this run MAY is the operator's call, so the composition root
         ;; clears it again unless `--vacuum' was given -- see kb.cicili on
@@ -930,7 +940,8 @@
                      (block (set ok 0) break))
                  (if (not (zg_read_int (-> z db) (aof ar) nil)) (block (set ok 0) break))
                  (if (not (zg_read_long (-> z db) (aof ord) nil)) (block (set ok 0) break))
-                 (coco_pred_intern st (coco_intern m nm) (cast u32 ar))))
+                 (if (not (coco_kb_private nm))
+                     (coco_pred_intern st (coco_intern m nm) (cast u32 ar)))))
               ((== r ZG_RETURN_VALUE) (zg_skip_field (-> z db)))
               (#t (block))))
 
@@ -956,7 +967,7 @@
                      (block (set ok 0) break))
                  (if (not (zg_read_int (-> z db) (aof ar) nil)) (block (set ok 0) break))
                  (if (not (zg_read_int (-> z db) (aof dyn) nil)) (block (set ok 0) break))
-                 (if dyn
+                 (if (and dyn (not (coco_kb_private nm)))
                      ;; the flag is set straight on the store rather than through
                      ;; `coco_pred_dynamic', which would call `on_dynamic' and
                      ;; write back to the database the row it has just read
@@ -1020,6 +1031,116 @@
           ;; the load's commit runs on the owner's.
           (if (not (zg_owns (-> z db)))
               (if (not (zg_commit (-> z db))) (return (coco_zg_dynamic_fail st z "commit"))))
+          (return 1)))
+
+  ;;; ---- the names the program took (4.0.0) ------------------------------
+
+  ;;; THE NAMES THE PROCESS HAS SEEN TAKEN, for the stores it makes after its
+  ;;; first -- a thread's, an isolated run's, an httpd request's -- which
+  ;;; learn them here and ask the knowledge base nothing: a request paid a
+  ;;; call of the database else
+  (struct coco_zg_own_name
+    (member char * name)
+    (member u32 arity))
+  (static) (var coco_zg_own_name * zg_owns_tab)
+  (static) (var size_t zg_owns_n)
+  (static) (var size_t zg_owns_cap)
+  (static) (var int zg_owns_asked)
+  (static) (var pthread_mutex_t zg_owns_mx . PTHREAD_MUTEX_INITIALIZER)
+
+  ;; NAME/ARITY among them; a growth refused keeps it out, and the next
+  ;; store asks (ASKED 0)
+  (static)
+  (func coco_zg_own_keep ((const char * name) (u32 arity))
+        (pthread_mutex_lock (aof zg_owns_mx))
+        (let ((int there . 0))
+          (for ((size_t i . 0)) (and (not there) (< i zg_owns_n)) ((++ i))
+            (if (and (== ($ (nth i zg_owns_tab) arity) arity) (== 0 (strcmp ($ (nth i zg_owns_tab) name) name)))
+                (set there 1)))
+          (if (not there)
+              (block
+                (if (>= zg_owns_n zg_owns_cap)
+                    (let ((size_t cap . #'(? (== zg_owns_cap 0) 16 (* zg_owns_cap 2)))
+                          (coco_zg_own_name * grown . #'(cast (coco_zg_own_name *)
+                                                          (realloc zg_owns_tab (* cap (sizeof coco_zg_own_name))))))
+                      (if (!= grown nil) (block (set zg_owns_tab grown) (set zg_owns_cap cap)))))
+                (let ((char * nm . #'(strdup name)))
+                  (if (or (== nm nil) (>= zg_owns_n zg_owns_cap))
+                      (block (free nm) (set zg_owns_asked 0))
+                    (block (set ($ (nth zg_owns_n zg_owns_tab) name) nm)
+                           (set ($ (nth zg_owns_n zg_owns_tab) arity) arity)
+                           (set zg_owns_n (+ zg_owns_n 1))))))))
+        (pthread_mutex_unlock (aof zg_owns_mx)))
+
+  ;; ...and every one of them ST's from here on (`coco_own_learn')
+  (static)
+  (func coco_zg_own_learn ((coco_store * st) (coco_machine * m))
+        (pthread_mutex_lock (aof zg_owns_mx))
+        (for ((size_t i . 0)) (< i zg_owns_n) ((++ i))
+          (coco_own_learn st m (coco_intern m ($ (nth i zg_owns_tab) name)) ($ (nth i zg_owns_tab) arity)))
+        (pthread_mutex_unlock (aof zg_owns_mx)))
+
+  ;;; THE PROGRAM TOOK NAME/ARITY from the system or a library (ON 1), or its
+  ;;; definition was abolished (0): kept as the declaration `$own:NAME'/N,
+  ;;; beside dynamic/1's (`cocolog::declare_dynamic'), one row a name, so
+  ;;; two processes that take two names keep both
+  (static)
+  (func coco_zg_own ((coco_store * st) (void * ctx) (const char * name) (u32 arity) (int on)) (out int)
+        (let ((coco_zg * z . #'(cast (coco_zg *) ctx)) (i64 wrote . 0) (char nm [512])
+              (const char * proc . "cocolog::declare_dynamic") (const char * what . "declare_dynamic"))
+          (if (not (-> z write_through)) (return 1))
+          ;; no library's name is as long as a row's column
+          (if (> (strlen name) 240) (return 1))
+          (snprintf nm (sizeof nm) "$own:%s" name)
+          (if (not on) (block (set proc "cocolog::forget") (set what "forget")))
+          (if (not (zg_call (-> z db) proc)) (return (coco_zg_dynamic_fail st z what)))
+          (if (not (zg_write_string (-> z db) (-> z kb))) (return (coco_zg_dynamic_fail st z "kb")))
+          (if (not (zg_write_string (-> z db) nm)) (return (coco_zg_dynamic_fail st z "name")))
+          (if (not (zg_write_int (-> z db) (cast i32 arity))) (return (coco_zg_dynamic_fail st z "arity")))
+          (if (not (coco_zg_finish z (aof wrote))) (return (coco_zg_dynamic_fail st z what)))
+          ;; a thread that is not the store's commits its own write, as a
+          ;; declaration's (`coco_zg_on_dynamic')
+          (if (not (zg_owns (-> z db)))
+              (if (not (zg_commit (-> z db))) (return (coco_zg_dynamic_fail st z "commit"))))
+          (if on (coco_zg_own_keep name arity))
+          (return 1)))
+
+  ;;; THE NAMES THE KNOWLEDGE BASE'S PROGRAM TOOK, as a store's first query
+  ;;; starts: each `$own:NAME'/N of its declarations learned
+  ;;; (`coco_own_learn'), once the answer is read to its end -- or, for a
+  ;;; store a run of its own has (`isolated'), what the process knows of them
+  (static)
+  (func coco_zg_owned ((coco_store * st) (void * ctx)) (out int)
+        (let ((coco_zg * z . #'(cast (coco_zg *) ctx)) (coco_machine * m . #'(-> z m))
+              (int ok . 1) (zg_result_t r) (char cols [256]) (int asked . 0))
+          (pthread_mutex_lock (aof zg_owns_mx))
+          (set asked (and zg_owns_asked (-> st isolated)))
+          (pthread_mutex_unlock (aof zg_owns_mx))
+          (if (not asked)
+              (block
+                (if (not (zg_call (-> z db) "cocolog::props_of"))
+                    (return (coco_zg_fetch_fail st z "props_of" 1 0)))
+                (if (not (zg_write_string (-> z db) (-> z kb)))
+                    (return (coco_zg_fetch_fail st z "kb" 1 0)))
+                (while ok
+                  (if (not (zg_result (-> z db) (aof r))) (block (set ok 0) break))
+                  (if (== r ZG_SUCCESSFUL_DONE) break)
+                  (cond
+                    ((== r ZG_CURSOR_OPEN)
+                     (if (not (zg_columns (-> z db) cols 256)) (set ok 0)))
+                    ((== r ZG_CURSOR_FETCH)
+                     (let ((char nm [256]) (i32 ar . 0) (i32 dyn . 0))
+                       (if (not (zg_read_string (-> z db) nm (sizeof nm) nil)) (block (set ok 0) break))
+                       (if (not (zg_read_int (-> z db) (aof ar) nil)) (block (set ok 0) break))
+                       (if (not (zg_read_int (-> z db) (aof dyn) nil)) (block (set ok 0) break))
+                       (if (== 0 (strncmp nm "$own:" 5)) (coco_zg_own_keep (+ nm 5) (cast u32 ar)))))
+                    ((== r ZG_RETURN_VALUE) (zg_skip_field (-> z db)))
+                    (#t (block))))
+                (if (not ok) (return (coco_zg_fetch_fail st z "props_of" 1 0)))
+                (pthread_mutex_lock (aof zg_owns_mx))
+                (set zg_owns_asked 1)
+                (pthread_mutex_unlock (aof zg_owns_mx))))
+          (coco_zg_own_learn st m)
           (return 1)))
 
   ;;; The reclaim pass, `cocolog::vacuum' on the other end: TRUNCATE over the

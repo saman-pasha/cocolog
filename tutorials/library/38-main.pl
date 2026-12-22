@@ -68,10 +68,10 @@ opt_meta(out, 'FILE').
 %% THE ENTRY POINT IS main/1, WHICH IS THE POINT. library(main) supplies
 %% main/0; you supply main/1. `run FILE main' proves main/0, which is the
 %% library's, which strips the executable off the argv flag and calls this.
-%% DEFINING main/0 HERE INSTEAD WOULD COLLIDE: cocolog has one namespace and
-%% consult APPENDS, so there would be two main/0 and the answer would depend
-%% on which was tried first. That is the N1 trap, and this is how to not
-%% meet it -- define the arity the library asks you for.
+%% A main/0 DEFINED HERE INSTEAD WOULD BE THIS PROGRAM'S ALONE, and the
+%% library's would not run: nobody would take the arguments apart. So define
+%% the arity the library asks you for. (Through 3.93.3 the two main/0 joined,
+%% and which ran depended on how the file was started.)
 main(_Argv) :-
     format("~n-- 1. the argv flag ------------------------------------~n"),
     s1,

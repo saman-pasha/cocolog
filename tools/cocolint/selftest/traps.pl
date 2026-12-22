@@ -22,17 +22,16 @@
 %% nor once/2, a predicate like any other, which this line used to be)
 '*->'(_, _) :- true.   % cocolint: N3 -- walked into on purpose
 
-%% ---- N2: a loaded module answers first, so these clauses are dead code --
-%% (not a name of the engine's any more: since 3.1.0 a program file's
-%% memberchk/2, which this line used to be, takes the builtin over)
-:- use_module(library(tcp)).
-tcp_connect(_, _).   % cocolint: N2 -- walked into on purpose
+%% ---- N2 AND N4 ARE GONE, and this is where they were ------------------
+%% A program's definition of a loaded module's name was dead code (N2), and
+%% one of a library's joined the library's clauses -- digit//1, digit/3 in the
+%% store, dcg_basics' (N4). Since 4.0.0 each is the program's alone, as
+%% swipl's is, and the rows are retired.
 
-%% ---- N1: a clause-defined tier-1 name; consult APPENDS ----------------
-subtract([], _, []).   % cocolint: N1 -- walked into on purpose
-
-%% ---- N4: a DCG head occupies arity+2, so this is digit/3 --------------
-digit(D) --> [D].   % cocolint: N1 -- walked into on purpose
+%% ---- N1: a name of a library file that is no module: the clauses join --
+:- use_module(library(json)).
+json_parse(_, _).   % cocolint: N1 -- walked into on purpose
+json_ws --> [].   % cocolint: N1 -- walked into on purpose, a DCG head at arity+2
 
 selftest_main :-
 

@@ -24,7 +24,7 @@
 
 :- use_module(xm).
 
-% cocolint: N1 -- the program's hook, which joins yall's clause of it as swipl's multifile user:goal_expansion/2 does
+% the program's hook, which joins yall's clause of it as swipl's multifile user:goal_expansion/2 does
 goal_expansion(ufoo(X), ubar(X)).
 
 ubar(X) :- format("ubar ~w~n", [X]).

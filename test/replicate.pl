@@ -113,7 +113,9 @@ round_trip(D) :-
     %% bytes (11 chunks of 4000) to some 44 400 (12), its heap and every other
     %% section the same; a checkout's path moves it some 20 bytes a character
     has('dump says what it carried',
-        ': 6 predicate(s), 6 clause(s), 2 declaration(s), 3 machine(s), 36 chunk(s), 3 answer row(s), 0 tensor piece(s), 0 outbox row(s)', O1),
+        %% the program's six, and since 4.0.0 what its file defined, a
+        %% predicate of five facts (`$defs:...')
+        ': 7 predicate(s), 11 clause(s), 2 declaration(s), 3 machine(s), 36 chunk(s), 3 answer row(s), 0 tensor piece(s), 0 outbox row(s)', O1),
     sh_join([B, ' restore \'', F1, '\' 2>&1'], Restore), cocolog_run(Restore, O2, R2, 30000),
     check('restore exits 0', R2, 0),
     rep_counts(O1, "dumped ", C1),
@@ -286,7 +288,7 @@ library_embedded(D) :-
     To = [embed(FDir)],
     rep_sync(From, To, [dir(D)], Counts),
     check('rep_sync/4 says what it carried', Counts,
-          [predicates(6), clauses(6), declarations(2), machines(3), chunks(36),
+          [predicates(7), clauses(11), declarations(2), machines(3), chunks(36),
            answer_rows(3), tensor_pieces(0), outbox_rows(0), carried(whole)]),
     ( rep_same(From, To) -> S1 = same ; S1 = different ),
     check('rep_same/2: the two hold one state', S1, same),

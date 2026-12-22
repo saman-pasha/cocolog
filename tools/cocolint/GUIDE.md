@@ -143,9 +143,9 @@ and so is one with no reason.
 | rule | severity | fires on | fix |
 |---|---|---|---|
 | **P1** | HARD | the file does not read at all | the syntax error the reader names |
-| **N1** | HARD | a head that collides with a clause-defined tier-1 name; the two sets of clauses MERGE, and which is tried first depends on how the file is run | prefix the head with the program's own name — a DCG head too (row N4): `digit//1` is `digit/3` in the store |
-| **N2** | HARD | a head that collides with a C name of a module the file loads (`tcp_connect/2` after `use_module(library(tcp))`); its dispatcher answers before the store, so the clauses are DEAD CODE and `listing/1` will still show them. Not a name of the engine's or a compiled-in module's since 3.1.0: a program file's clauses take a non-ISO one over, as swipl's do, and the load refuses an ISO one's, loudly | prefix the head |
+| **N1** | HARD | a head that a library file the program loads defines too, that file having no `module/2` (`json_parse/2` after `use_module(library(json))`): the two sets of clauses are ONE predicate, and the library's own calls run the program's. Not a name of swipl's libraries, of the engine's, of a library loaded at start-up or of a loaded object's: since 4.0.0 a program's definition of one is the program's alone, as swipl's is | prefix the head with the program's own name; a DCG head counts two more arguments |
 | **N3** | HARD | a head that is a control construct the step runs in place, at an arity it runs it at (`*->/2`, the engine's `$` markers at any): its clauses load and nothing calls them. Not an ISO one (`once/1`, `call/N`, `catch/3`: refused at load since 3.1.0), not `not/1`, `ignore/1`, `trace/0` or `notrace/0` (a program file takes them over), not another arity (`once/2` is anybody's) | prefix the head |
+| **N5** | WARN | a head of a file with `module/2` that swipl's libraries or the engine define too and the module does not export (`append/3` in `:- module(shop, [total/2])`): the module's own in swipl, and here, in one namespace, what every file of the program calls. The libraries keep theirs | prefix it, or export it |
 | **S1** | HARD | one of the six banned forms below, matched as a term with comments and quotes masked | the row's own fix |
 | **T1** | WARN | `use_module` of a tier-1 library, compiled in or preloaded; the directive succeeds and does nothing | delete it |
 | **Z1** | WARN | a clause over 7,800 bytes stored (a row must fit a page; the store's own budget is `page - 190 - len(kb) - len(name)` and it refuses there with `resource_error(clause_length)`; this warns a little below the budget of an 8192-byte page, the default before 1.10.0 and the page every store made before it keeps, on purpose), or a term over 65,535 bytes (the wire refuses it) | chunk it |
@@ -206,26 +206,24 @@ line per predicate the files DECLARE:
 ```
 own       main/0
 hook      httpd_page/3 -- a declared extension point (H :- fail.) in a library.
-COLLIDED  step/4 -- the store folded it into a library's record, so it is
-          invisible to current_predicate/1 and its clauses merged.
+COLLIDED  atom_length/2 -- not the program's own: the load refused its clauses (an
+          ISO name, or one the file imports by name), or they joined a
+          library file's that has no module/2.
 ```
 
 Exit **0** with nothing collided, **1** with a collision, **2** when the
 files did not consult (the reader's message is printed, and its byte offset
 is the highest-value repair signal there is).
 
-What it sees and what it cannot: a name a vendored library already defined
-is ABSENT from the store's answer and comes back COLLIDED, which is exactly
-rule N1's finding asked of the binary instead of a table. A name a loaded
-module's C half owns is VISIBLE, because its record has no library flag,
-while the clauses are dead — that is the blind spot rule N2 covers, and a
-construct's (N3) is the same. Neither mechanism is sound alone, which is
-why `verify.sh` runs both. A name of the engine's own is no blind spot
-since 3.1.0: a program file's clauses take a non-ISO one over, so `own` is
-the truth, and the load refuses an ISO one's, which then comes back
-COLLIDED (absent) with the load's error printed above it. The oracle's
-own calls are `system:` qualified, so a candidate that takes `format/2`
-over cannot answer for it.
+What it sees and what it cannot: a name the load refused is ABSENT from the
+store's answer and comes back COLLIDED, with the load's error printed above
+it, and so does one that joined a library file with no `module/2` (rule N1's
+finding, asked of the binary instead of a table). A name of swipl's
+libraries, of the engine's or of a loaded module's is `own`, which is the
+truth: since 4.0.0 a program's definition of one is the program's alone. A
+construct's (N3) is VISIBLE while its clauses are dead: that is the blind
+spot, and why `verify.sh` runs both. The oracle's own calls are `system:`
+qualified, so a candidate that takes `format/2` over cannot answer for it.
 
 It is `--local` only, on purpose: under `--kb` or `--embed` the store is
 warmed before enumerating, so every predicate any other process wrote to
@@ -301,14 +299,14 @@ collision.
 
 ### `card` — the dialect card
 
-`traps.jsonl` is the card as data: thirty rows of `{id, severity, rule,
+`traps.jsonl` is the card as data: twenty-one rows of `{id, severity, rule,
 swi, cocolog, why, cite, fix, pattern}`. Each `cite` is a `path:A-B` line
 range with an `anchor`, a literal substring that must appear inside it.
 
 `--check` verifies every anchor and answers one of three ways:
 
 ```
-traps: 30 rows, 41 cites all anchored, 11 S1 pattern terms
+traps: 21 rows, 30 cites all anchored, 5 S1 pattern terms
 traps: T1: lib/library.cicili:537-537 moved to lib/library.cicili:585 (unique anchor, accepted)
 traps: N1: anchor is not in lib/library.cicili:500-509 and appears 2 times (lines 63, 548) -- the range is what picks the site, so which one this row means is yours to say
 ```

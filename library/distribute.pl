@@ -177,7 +177,7 @@ dist_query(Goal, Options) :-
     dist_kb(Options, KB),
     term_to_atom(( Goal -> write(dist_proved), nl ; write(dist_refused), nl ), GA),
     dist_q(GA, QG),
-    atom_concat('query ', QG, Verb),
+    atom_concat('--canonical query ', QG, Verb),
     catch(dist_do(Verb, KB, Options, Out), _, fail),
     atom_codes(Out, Cs),
     dist_lines(Cs, Lines),
@@ -215,7 +215,7 @@ dist_start(Name, Goal, Options) :-
     term_to_atom(Goal, GA),
     dist_q(Name, QN),
     dist_q(GA, QG),
-    atomic_list_concat(['start ', QN, ' ', QG], Verb),
+    atomic_list_concat(['--canonical start ', QN, ' ', QG], Verb),
     dist_do(Verb, QKB, Options, _).
 
 %% THE POOL. Against a server, a process a worker, each `work' with no
@@ -311,11 +311,19 @@ dist_rows([L|Ls], As, Err) :-
     ->  atom_codes(Err, Text), As = []
     ;   append("  ", Rest, L), dist_numbered(Rest, Text)
     ->  atom_codes(TA, Text),
-        term_to_atom(T, TA),
+        dist_term(T, TA),
         As = [T|As1],
         dist_rows(Ls, As1, Err)
     ;   dist_rows(Ls, As, Err)
     ).
+
+%% an answer's text is one the engine wrote: a "..." in it is a string,
+%% whatever the program's double_quotes says (4.0.0)
+dist_term(T, TA) :-
+    current_prolog_flag(double_quotes, DQ),
+    setup_call_cleanup(set_prolog_flag(double_quotes, string),
+                       term_to_atom(T, TA),
+                       set_prolog_flag(double_quotes, DQ)).
 
 dist_numbered([D|Cs], Text) :-
     code_type(D, digit),

@@ -14,7 +14,7 @@
 
 :- multifile prolog:message//1.
 :- discontiguous prolog:message//1.
-prolog:message(mh_hello(X)) --> [ 'hello ~w'-[X] ].   % cocolint: N1 -- a clause of the multifile hook prolog:message, which library(random) adds to as well: no message/3 of user's
+prolog:message(mh_hello(X)) --> [ 'hello ~w'-[X] ].   % a clause of the multifile hook prolog:message, which library(random) adds to as well: no message/3 of user's
 :- dynamic prolog:error_message//1.
 prolog:message(mh_two) --> [ two ].
 

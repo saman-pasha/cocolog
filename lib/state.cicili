@@ -132,6 +132,28 @@
             (coco_sb_put b tmp)))
         (return 1))
 
+  ;;; Section `S'. The entries the heap names are found first, in one walk of
+  ;;; its cells: a table is swept only once the machine has made 65 536
+  ;;; entries (`coco_tables_reclaim'), so it may hold as many dead ones, and
+  ;;; each is two bytes here. With no memory for the marks every entry goes.
+  (static)
+  (func coco_freeze_strings ((coco_machine * m) (coco_strbuf * b))
+        (let ((size_t ns . #'(-> m strings_len)) (char * live . nil))
+          (set live (cast (char *) (calloc (+ ns 1) 1)))
+          (if (!= live nil)
+              (for ((size_t i . 0)) (< i (-> m heap_len)) ((++ i))
+                (if (coco-tag-is STR (nth i (-> m heap)))
+                    (let ((size_t k . #'(cast size_t (coco-payload (nth i (-> m heap))))))
+                      (if (< k ns) (set (nth k live) (cast char 1)))))))
+          (coco_sb_put b "S ") (coco_sb_put_sz b ns) (coco_sb_putc b (cast char 10))
+          (for ((size_t i . 0)) (< i ns) ((++ i))
+            (if (and (!= ($ (nth i (-> m strings)) p) nil)
+                     (or (== live nil) (!= (nth i live) (cast char 0))))
+                (coco_sb_put_name b ($ (nth i (-> m strings)) p) ($ (nth i (-> m strings)) n))
+              (coco_sb_put b "0 "))
+            (coco_sb_putc b (cast char 10)))
+          (free live)))
+
   (static)
   (func coco_freeze_image ((coco_engine * e) (coco_strbuf * b)) (out int)
         (let ((coco_machine * m . #'(-> e m)))
@@ -335,6 +357,21 @@
             (coco_sb_put_name b ($ (nth i (-> m dms)) below) (strlen ($ (nth i (-> m dms)) below)))
             (coco_sb_putc b (cast char 10)))
 
+          ;; THE STRINGS (4.0.0): the table a STR cell names, every entry in
+          ;; order, its length and its bytes in hex, so the heap's cells name
+          ;; what they named -- an entry no cell of the heap names, free or
+          ;; dead, as the empty string. Through 3.93.3 no section carried
+          ;; them: a suspended proof that held a string came back naming a
+          ;; table that was not there, and resuming it was a segmentation
+          ;; fault, or another string's text. Last, as `P' is.
+          (coco_freeze_strings m b)
+
+          ;; WHAT "..." READS AS (4.0.0), a program's own set_prolog_flag/2 of
+          ;; it: a text read after the turn is read as one before it. Last, as
+          ;; `S' is.
+          (coco_sb_put b "Q ")
+          (coco_sb_put_sz b (cast size_t (-> m double_quotes))) (coco_sb_putc b (cast char 10))
+
           (return (? (== ($ (cof b) s) nil) 0 1))))
 
   ;;; THE IMAGE IS WRITTEN FROM A MACHINE THAT REACHES NO ENVIRONMENT
@@ -479,8 +516,26 @@
             (set (nth i (-> m heap)) nw)))
         (return 1))
 
+  ;;; Whether each cell of the thawed heap names an entry the blob brought:
+  ;;; 1; 0 for a cell of a table that has no such entry, a blob cut short or
+  ;;; written wrong; -1 for a string with no strings in the blob at all, one
+  ;;; frozen by a cocolog through 3.93.3, which wrote none (4.0.0). Asked
+  ;;; before anything reads the heap: such a cell was a segmentation fault.
+  (static)
+  (func coco_thaw_named ((coco_machine * m)) (out int)
+        (for ((size_t i . 0)) (< i (-> m heap_len)) ((++ i))
+          (let ((u64 w . #'(nth i (-> m heap))) (size_t k . #'(cast size_t (coco-payload w))))
+            (cond
+              ((coco-tag-is STR w)
+               (if (>= k (-> m strings_len)) (return (? (== (-> m strings_len) 0) -1 0))))
+              ((coco-tag-is FLT w) (if (>= k (-> m floats_len)) (return 0)))
+              ((coco-tag-is BIG w) (if (>= k (-> m bigs_len)) (return 0)))
+              ((coco-tag-is RAT w) (if (>= k (-> m rats_len)) (return 0))))))
+        (return 1))
+
   (func coco_thaw ((coco_engine * e) (coco_machine * m) (coco_store * st) (const char * text)) (out int)
-        (let ((coco_scan z) (coco_strbuf nm) (int ok . 1) (int ver . 0))
+        (let ((coco_scan z) (coco_strbuf nm) (int ok . 1) (int ver . 0)
+              (size_t nc . 0) (size_t cpos . 0) (size_t lpos . 0))
           (memset (aof z) 0 (sizeof coco_scan))
           (set ($ z s) text)
           (set ($ z len) (strlen text))
@@ -570,22 +625,23 @@
           (set (-> e resume)    (cast int (coco_scan_u64 (aof z) 10)))
           (set (-> e halted)    (cast int (coco_scan_u64 (aof z) 10)))
 
-          ;; ---- the choice points ----
+          ;; ---- the choice points, PASSED OVER HERE and put back last ----
+          ;;
+          ;; A FRAME PUT BACK READS ITS PREDICATE FROM THE KNOWLEDGE BASE
+          ;; (`coco_choice_restore'), and the clauses it reads make entries of
+          ;; the machine's tables, so every table the heap names is read
+          ;; first (4.0.0). Through 3.93.3 the frames were put back here, a
+          ;; big integer or a rational in a clause of an open call took entry
+          ;; 0 of its table, and the blob's own were appended after it: every
+          ;; one on the heap named another, `q(X, Y) :- X is 2 ** 61 + 1,
+          ;; big(Y)' over three big facts answering another X at each turn's
+          ;; end, with no error.
           (if ok (coco_scan_word (aof z) "C"))
-          (let ((size_t nc . #'(cast size_t (coco_scan_u64 (aof z) 10))))
-            (for ((size_t i . 0)) (and ok (< i nc)) ((++ i))
-              (let ((int kind . #'(cast int (coco_scan_u64 (aof z) 10)))
-                    (size_t goals . #'(cast size_t (coco_scan_u64 (aof z) 10)))
-                    (size_t tmark . #'(cast size_t (coco_scan_u64 (aof z) 10)))
-                    (size_t hmark . #'(cast size_t (coco_scan_u64 (aof z) 10)))
-                    (size_t call . #'(cast size_t (coco_scan_u64 (aof z) 10)))
-                    (size_t cix . #'(cast size_t (coco_scan_u64 (aof z) 10)))
-                    (size_t barrier . #'(cast size_t (coco_scan_u64 (aof z) 10)))
-                    (u32 parity . #'(cast u32 (coco_scan_u64 (aof z) 10))))
-                (if (not (coco_scan_name (aof z) (aof nm))) (block (set ok 0) break))
-                (if (not (coco_choice_restore e kind goals tmark hmark call cix barrier
-                                            (? (== ($ nm s) nil) "" ($ nm s)) parity))
-                    (block (set ok 0) break)))))
+          (set nc (cast size_t (coco_scan_u64 (aof z) 10)))
+          (set cpos ($ z pos))
+          (for ((size_t i . 0)) (and ok (< i nc)) ((++ i))
+            (for ((int k . 0)) (< k 8) ((++ k)) (coco_scan_u64 (aof z) 10))
+            (if (not (coco_scan_name (aof z) (aof nm))) (set ok 0)))
 
           ;; ---- the operators, if this blob carries any ------------------
           ;;
@@ -656,21 +712,15 @@
                (if (coco_scan_section (aof z) 78)          ; `N'
                    (set (-> m fflags) (bitand (cast int (coco_scan_u64 (aof z) 10)) 15)))))
 
-          ;; ---- how far each open call may go (the logical update view), if
-          ;; it says: the end among the clauses the knowledge base will hold.
-          ;; A frame it does not settle keeps the mark `coco_choice_restore'
-          ;; left, and is given what that knowledge base holds when the run
-          ;; starts (`coco_frames_bound'), as a blob from before has each ----
+          ;; ---- how far each open call may go, if it says: passed over here
+          ;; as the frames are ----
           (if (and ok (not ($ z bad)))
               (if (coco_scan_section (aof z) 76)          ; `L'
-                  (let ((size_t nl . #'(cast size_t (coco_scan_u64 (aof z) 10))))
-                    (for ((size_t i . 0)) (and ok (< i nl)) ((++ i))
-                      (let ((u64 v . #'(coco_scan_u64 (aof z) 10)))
-                        (if (and (< i (-> e nchoices))
-                                 (or (== ($ (nth i (-> e choices)) kind) COCO_CH_CLAUSE)
-                                     (== ($ (nth i (-> e choices)) kind) COCO_CH_DB))
-                                 (< v 4294967295))
-                            (set ($ (nth i (-> e choices)) cend) (cast u32 v))))))))
+                  (let ((size_t nl . 0))
+                    (set lpos ($ z pos))
+                    (set nl (cast size_t (coco_scan_u64 (aof z) 10)))
+                    (for ((size_t i . 0)) (and (< i nl) (not ($ z bad))) ((++ i))
+                      (coco_scan_u64 (aof z) 10)))))
 
           ;; ---- the raise limit (3.73.0), if it has one; none before, which
           ;; no call_with_inference_limit/3 could have armed ----
@@ -711,7 +761,7 @@
                          (set (-> m dsplits) (coco_scan_u64 (aof z) 10))
                          (set nm2 (cast size_t (coco_scan_u64 (aof z) 10)))
                          ;; a count no image this reads could have written
-                         (if (> nm2 (-> e nchoices)) (set ok 0))
+                         (if (> nm2 nc) (set ok 0))
                          (if (and ok (> nm2 0))
                              (block
                               (set (-> m dms) (cast (coco_dmark *) (calloc nm2 (sizeof coco_dmark))))
@@ -726,6 +776,69 @@
                                   (strdup (? (== ($ nm s) nil) "r" ($ nm s))))
                              (if (== ($ (nth i (-> m dms)) below) nil) (block (set ok 0) break))
                              (set (-> m dnm) (+ i 1)))))))))
+
+          ;; ---- the strings (4.0.0), if it has them: appended in order to
+          ;; the table `coco_machine_init' left empty, as `B' is ----
+          (if (and ok (not ($ z bad)))
+              (if (coco_scan_section (aof z) 83)           ; `S'
+                  (let ((size_t ns . #'(cast size_t (coco_scan_u64 (aof z) 10))))
+                    (for ((size_t i . 0)) (and ok (< i ns)) ((++ i))
+                      (if (not (coco_scan_name (aof z) (aof nm))) (set ok 0))
+                      (if ok
+                          (if (== (coco_str_entry m (? (== ($ nm s) nil) "" ($ nm s)) ($ nm len))
+                                  (cast size_t -1))
+                              (set ok 0)))))))
+
+          ;; ---- what "..." reads as (4.0.0), if it says; this process's
+          ;; default before ----
+          (if (and ok (not ($ z bad)))
+              (if (coco_scan_section (aof z) 81)           ; `Q'
+                  (set (-> m double_quotes) (bitand (cast int (coco_scan_u64 (aof z) 10)) 3))))
+
+          (if (and ok (not ($ z bad)))
+              (let ((int named . #'(coco_thaw_named m)))
+                (if (< named 0)
+                    (block (coco_sb_free (aof nm))
+                           (snprintf (-> e err) 192 "%s"
+                                     "the frozen machine holds a string, and cocolog through 3.93.3 stored none: start its query again")
+                           (return 0)))
+                (if (== named 0) (set ok 0))))
+
+          ;; ---- and the choice points put back, every table in place ----
+          (if (and ok (not ($ z bad)))
+              (let ((size_t end . #'($ z pos)))
+                (set ($ z pos) cpos)
+                (for ((size_t i . 0)) (and ok (< i nc)) ((++ i))
+                  (let ((int kind . #'(cast int (coco_scan_u64 (aof z) 10)))
+                        (size_t goals . #'(cast size_t (coco_scan_u64 (aof z) 10)))
+                        (size_t tmark . #'(cast size_t (coco_scan_u64 (aof z) 10)))
+                        (size_t hmark . #'(cast size_t (coco_scan_u64 (aof z) 10)))
+                        (size_t call . #'(cast size_t (coco_scan_u64 (aof z) 10)))
+                        (size_t cix . #'(cast size_t (coco_scan_u64 (aof z) 10)))
+                        (size_t barrier . #'(cast size_t (coco_scan_u64 (aof z) 10)))
+                        (u32 parity . #'(cast u32 (coco_scan_u64 (aof z) 10))))
+                    (if (not (coco_scan_name (aof z) (aof nm))) (block (set ok 0) break))
+                    (if (not (coco_choice_restore e kind goals tmark hmark call cix barrier
+                                                  (? (== ($ nm s) nil) "" ($ nm s)) parity))
+                        (block (set ok 0) break))))
+                ;; HOW FAR EACH OPEN CALL MAY GO (the logical update view):
+                ;; the end among the clauses the knowledge base will hold. A
+                ;; frame it does not settle keeps the mark
+                ;; `coco_choice_restore' left, and is given what that
+                ;; knowledge base holds when the run starts
+                ;; (`coco_frames_bound'), as a blob from before has each
+                (if (and ok (> lpos 0))
+                    (let ((size_t nl . 0))
+                      (set ($ z pos) lpos)
+                      (set nl (cast size_t (coco_scan_u64 (aof z) 10)))
+                      (for ((size_t i . 0)) (and (< i nl) (not ($ z bad))) ((++ i))
+                        (let ((u64 v . #'(coco_scan_u64 (aof z) 10)))
+                          (if (and (< i (-> e nchoices))
+                                   (or (== ($ (nth i (-> e choices)) kind) COCO_CH_CLAUSE)
+                                       (== ($ (nth i (-> e choices)) kind) COCO_CH_DB))
+                                   (< v 4294967295))
+                              (set ($ (nth i (-> e choices)) cend) (cast u32 v)))))))
+                (if ok (set ($ z pos) end))))
 
           (coco_sb_free (aof nm))
           ;; AN OPEN CALL WHOSE PREDICATE COULD NOT BE READ BACK (2.11.1):

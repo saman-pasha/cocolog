@@ -189,8 +189,11 @@ END
 --
 -- TRUNCATE frees only rows that are committed as deleted and that no running
 -- transaction can still be entitled to. Live rows are untouched, which is why
--- this is safe to run against a knowledge base in use and is a vacuum rather
--- than an emptying. It is NOT per knowledge base, and cannot be: a dead row
+-- it is a vacuum rather than an emptying. NOT SAFE BESIDE OTHER SESSIONS,
+-- though this said it was through 3.93.3: each index is dropped and rebuilt,
+-- and the rebuilt entries reach it at this transaction's commit, so until
+-- then every other session's read through one finds nothing (NOTDONE.md).
+-- It is NOT per knowledge base, and cannot be: a dead row
 -- has no kb to belong to any more. And it spends the store's point-in-time
 -- reads -- the reclaimed versions are what SNAPSHOT and
 -- rollback_transaction_to read from -- which is why reaching it from Prolog

@@ -80,7 +80,7 @@ unseen :-
     ( current_predicate(before/2) -> out(before/2-current) ; out(before/2-none) ).
 
 %% library(ugraphs)'s helper's name, the program's own
-before(uv, x).   % cocolint: N1 -- a library's own name the program defines, which the case asks of
+before(uv, x).   % a library's own name the program defines, which the case asks of
 
 %% the hooks swipl declares in user: dynamic, multifile, current from the
 %% start, their clauses the program's

@@ -10,7 +10,7 @@
 :- use_module(library(andpar)).
 
 main :-
-    operator, independent, shared, failing, world, errors,
+    operator, independent, shared, strings, failing, world, errors,
     checks_done.
 
 operator :-
@@ -31,6 +31,21 @@ shared :-
     section('a shared variable falls back to (A, B)'),
     written(findall(X, ( member(X, [1,2,3]) & X > 1 ), L1), L1, G1),
     check('B sees A''s binding', G1, '[2,3]').
+
+%% B's answers come back from its task as text: a string stays a string
+%% (4.0.0; through 3.93.3 a list of codes, where the plain (A, B) gave the
+%% string)
+strings :-
+    section('a string B answers is a string'),
+    written(( atom_string(b, S0), ( X1 = S0 & Y1 = S0 ),
+              ( string(X1), X1 == S0, string(Y1), Y1 == S0 -> R1 = strings ; R1 = X1-Y1 ) ), R1, G1),
+    check('A''s and B''s, outside a world', G1, strings),
+    written(( findall(Y2, ( member(_, [1,2]) & ( member(X2, [a,b]), atom_string(X2, Y2) ) ), L2),
+              ( forall(member(E2, L2), string(E2)), length(L2, 4) -> R2 = strings ; R2 = L2 ) ), R2, G2),
+    check('each of B''s answers', G2, strings),
+    written(( async_run(findall(Y3, ( member(_, [1]) & ( member(X3, [a,b]), atom_string(X3, Y3) ) ), _), findall(_, _, L3)),
+              ( forall(member(E3, L3), string(E3)), length(L3, 2) -> R3 = strings ; R3 = L3 ) ), R3, G3),
+    check('and inside a world', G3, strings).
 
 failing :-
     section('a failing B cuts the conjunction'),

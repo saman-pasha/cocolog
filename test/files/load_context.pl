@@ -92,7 +92,7 @@ lc_eo(Tag) :-
 lc_names([], []).
 lc_names([N = _|Bs], [N|Ns]) :- lc_names(Bs, Ns).
 
-% cocolint: N1 -- the program's hook, which joins yall's clause of it as swipl's multifile user:goal_expansion/2 does
+% the program's hook, which joins yall's clause of it as swipl's multifile user:goal_expansion/2 does
 goal_expansion(gprobe(N), true) :- lc_report_g(N).
 
 lines(lc_a, [ ":- include(lc_i).",

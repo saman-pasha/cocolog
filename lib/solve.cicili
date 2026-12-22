@@ -883,6 +883,9 @@
 
 (DEFMACRO coco-emit-frame-ctx ()
   `(func coco_frame_ctx ((coco_machine * m) (u64 nid) (u32 n) (size_t * out)) (out int)
+     ;; a library's predicate kept under another name (4.0.0) is the one its
+     ;; row names
+     (set nid (coco_kept_plain m nid))
      (let ((const char * s . #'(coco_atom_name m nid)))
        ,@(LOOP FOR row IN *frame-contexts*
                COLLECT `(if (and (== n ,(SECOND row)) (== 0 (strcmp s ,(FIRST row))))
@@ -957,15 +960,30 @@
     ("thread_peek_message" 2) ("thread_property" 2) ("thread_self" 1)
     ("thread_send_message" 2) ("thread_signal" 2) ("with_mutex" 2)))
 
-(DEFMACRO coco-emit-iso-predicate ()
-  (LET ((arities (SORT (REMOVE-DUPLICATES (MAPCAR #'SECOND *iso-predicates*)) #'<)))
-    `(func coco_iso_predicate ((const char * name) (u32 arity)) (out int)
+;;; THE ISO PREDICATES COCOLOG HAS NOT GOT (4.0.0): the ones of the 158 that
+;;; no row of C, no construct and no library of cocolog's defines. A program
+;;; may define one for itself -- thread_send_message/2 over library(thread)'s
+;;; channels -- where swipl refuses it (`coco_claim_kind'; test/files.pl
+;;; asks each of the others of a file)
+(DEFPARAMETER *iso-absent*
+  '(("initialization" 1) ("char_conversion" 2) ("current_char_conversion" 2)
+    ("message_queue_create" 2) ("message_queue_destroy" 1)
+    ("message_queue_property" 2) ("mutex_create" 2) ("mutex_property" 2)
+    ("thread_get_message" 1) ("thread_get_message" 2) ("thread_get_message" 3)
+    ("thread_peek_message" 1) ("thread_peek_message" 2) ("thread_property" 2)
+    ("thread_self" 1) ("thread_send_message" 2) ("thread_signal" 2)))
+
+(DEFMACRO coco-emit-iso-predicate (&OPTIONAL (fname 'coco_iso_predicate)
+                                             (table '*iso-predicates*))
+  (LET* ((rows (SYMBOL-VALUE table))
+         (arities (SORT (REMOVE-DUPLICATES (MAPCAR #'SECOND rows)) #'<)))
+    `(func ,fname ((const char * name) (u32 arity)) (out int)
        (cond
          ,@(MAPCAR
             (LAMBDA (n)
               `((== arity ,n)
                 (cond
-                  ,@(LOOP FOR row IN *iso-predicates*
+                  ,@(LOOP FOR row IN rows
                           WHEN (= (SECOND row) n)
                           COLLECT `((== 0 (strcmp name ,(FIRST row))) (return 1)))
                   (#t (return 0)))))
@@ -1305,8 +1323,9 @@
     ;; '$apply':forall/2, 3 aggregate_all/3's aggregate:aggregate_all/3,
     ;; 4 with_output_to/2's system:'$c_call_prolog'/0, and since 3.1.0 5
     ;; system:catch/3 -- a directive's goal, `run FILE GOAL''s and an `-s'
-    ;; file's main, which swipl runs under catch/3 -- and 6
-    ;; system:'$run_init_goal'/1, an initialization/1 goal's
+    ;; file's main, which swipl runs under catch/3 -- 6
+    ;; system:'$run_init_goal'/1, an initialization/1 goal's, and since
+    ;; 4.0.0 7 system:'$eval_if'/1, a `:- if(G)''s and a `:- elif(G)''s
     (member int         rootn)
     ;; THE MODULE ANSWERING THE GOAL IN FLIGHT (3.0.2): its index in the
     ;; registry plus one, set by the seam before each dispatcher it calls
@@ -1714,6 +1733,9 @@
   ;;; Done with an engine whose goal succeeded: every frame it left is cut,
   ;;; a setup_call_cleanup/3 frame's cleanup run with `!' (3.1.0)
   (decl) (func coco_engine_cut ((coco_engine * e)))
+  ;;; what is due of the names the program took, before a goal runs (4.0.0,
+  ;;; lib/solve-loop.cicili): 1, or 0 where the knowledge base would not say
+  (decl) (func coco_own_settle ((coco_engine * e)) (out int))
 
   ;;; A HALT IN A SEARCH SOMETHING STARTED IS THE PROCESS'S (3.57.0), as
   ;;; swipl's halt/1 ends the process from whatever C called Prolog: SUB,
@@ -1848,6 +1870,8 @@
   ;;; arity N, takes the guard on: the continuation its body runs on to, -1
   ;;; with no memory (`coco_det_pcall'; the `:' construct's kept call too,
   ;;; `coco_call_kept')
+  (decl) (func coco_det_bfail ((coco_engine * e) (size_t g) (size_t k) (u64 nid) (u32 n)
+                               (const char * what)) (out int))
   (decl) (func coco_det_pcall ((coco_engine * e) (size_t g) (size_t k) (u64 nid) (u32 n) (size_t pi))
                (out size_t))
 
@@ -3196,7 +3220,9 @@
              (return (coco_ectx_pi m "system" (coco_new_atom m "catch") 3 (coco_new_var m))))
             ((and (== r 1) (== k 6))
              (return (coco_ectx_pi m "system" (coco_new_atom m "$run_init_goal") 1
-                                   (coco_new_var m)))))
+                                   (coco_new_var m))))
+            ((and (== r 1) (== k 7))
+             (return (coco_ectx_pi m "system" (coco_new_atom m "$eval_if") 1 (coco_new_var m)))))
           (return (coco_new_var m))))
 
   ;;; `existence_error(procedure, Name/Arity)', the one a call to a predicate

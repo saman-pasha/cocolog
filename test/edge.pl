@@ -22,9 +22,8 @@
 %% to revisit.
 %%
 %% main/1 AND NOT main/0, so `-s' works: library(main) supplies main/0, takes
-%% the executable off the argv flag and calls this with the rest. Defining
-%% main/0 here as well would be the N1 collision -- two of them in one
-%% namespace, and which runs depends on how the file was loaded.
+%% the executable off the argv flag and calls this with the rest. A main/0
+%% defined here would be this file's alone, and the library's would not run.
 %%
 %% IT PRINTS `edge up' OR `CANNOT BIND' AND FLUSHES. wait_edge greps for one
 %% of the two and the flush is not decoration: cocolog writes to the literal

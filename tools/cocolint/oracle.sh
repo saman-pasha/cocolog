@@ -1,6 +1,7 @@
 #!/bin/sh
 # G2+G3 -- consult the candidate and ask the store which of its predicates it
-# calls its own. A name that collided with a tier-1 library is ABSENT.
+# calls its own. A name whose clauses the load refused, or that joined a
+# library file with no module/2, is ABSENT.
 #
 #     sh tools/cocolint/oracle.sh myprogram.pl
 #
@@ -83,8 +84,9 @@ for k in $DECLARED; do
     echo "hook      $k -- a declared extension point (H :- fail.) in a library."
     echo "          The clauses merge on purpose; that is what the hook is for."
   else
-    echo "COLLIDED  $k -- the store folded it into a library's record, so it is"
-    echo "          invisible to current_predicate/1 and its clauses merged."
+    echo "COLLIDED  $k -- not the program's own: the load refused its clauses (an"
+    echo "          ISO name, or one the file imports by name), or they joined a"
+    echo "          library file's that has no module/2."
     bad=1
   fi
 done

@@ -204,9 +204,10 @@ ports were printed (`'$member_'/3`, `'$nth_gen'/5`, `'$between_n'/3`).
   flag is true again; the file's end puts the flag back, so the next file
   read is the program's again. A predicate's first clause decides, as
   swipl's `assert_term` decides it, and a later clause of it with the
-  flag true does not undo it. A program's clause for a library's
-  predicate (one namespace: `member(z, [z]).` joins lists' member/2) makes
-  it the program's, and what it calls is shown.
+  flag true does not undo it. A program's own definition of a library's
+  name (`member(z, [z]).`) is the program's (4.0.0), and what it calls is
+  shown; the library's, which the libraries go on calling, is as hidden as
+  it was.
 * **A Redo inside a library call is the call's.** A retry of a helper's
   choice point is printed as the `Redo` of the library call the program
   made, once that call has exited — `Redo: member(_G0,[a,b])` above —

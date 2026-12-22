@@ -1008,8 +1008,8 @@
               (for ((size_t i . n)) (> i 0) ((-- i))
                 (let ((coco_ahook * c . #'(aof (nth (- i 1) cp))) (size_t gt . 0) (size_t sr . 0)
                       (size_t a [3]))
-                  (if (or (not (coco_read_term_from m (-> c goal) (aof gt)))
-                          (not (coco_read_term_from m (-> c src) (aof sr))))
+                  (if (or (not (coco_read_canonical m (-> c goal) (aof gt)))
+                          (not (coco_read_canonical m (-> c src) (aof sr))))
                       (block (set bad 1) break))
                   (set (nth 0 a) (coco_new_int m (cast i64 (-> c id))))
                   (set (nth 1 a) gt)
@@ -1628,8 +1628,9 @@
               (size_t * v . nil) (size_t n . 0) (size_t cap . 0) (size_t out))
           (coco_store_warm st)
           (for ((size_t i . 0)) (< i ($ (cof st) npreds)) ((++ i))
-            (if (and (or (not ($ (coco-pred-at ($ (cof st) predp) i) library))
-                         ($ (coco-pred-at ($ (cof st) predp) i) own))
+            (if (and (and (or (not ($ (coco-pred-at ($ (cof st) predp) i) library))
+                              ($ (coco-pred-at ($ (cof st) predp) i) own))
+                          (not (coco_kb_private (coco_atom_name m ($ (coco-pred-at ($ (cof st) predp) i) name)))))
                      (or (> (coco_pred_live (aof (coco-pred-at ($ (cof st) predp) i))) 0)
                          ($ (coco-pred-at ($ (cof st) predp) i) dynamic)
                          ($ (coco-pred-at ($ (cof st) predp) i) declared)))
@@ -2300,6 +2301,9 @@
             (let ((size_t pi . #'(coco_pred_intern st nid ar)))
               (if (>= pi ($ (cof st) npreds)) (return 0))
               (if (not (coco_pred_ensure st pi)) (return (coco_fetch_error e)))
+              ;; the library's of a name whose definition the program's file
+              ;; no longer gives (4.0.0)
+              (set pi (coco_pred_meant st m pi))
               (set p (aof (coco-pred-at ($ (cof st) predp) pi)))
               ;; A HEAD NOTHING DEFINES THAT A MODULE OF COCOLOG'S HOLDS is
               ;; loaded first (3.66.0), as swipl's define_or_generate/1
@@ -2420,6 +2424,7 @@
                 (if (< pi ($ (cof st) npreds))
                     (block
                       (if (not (coco_pred_ensure st pi)) (return (coco_fetch_error e)))
+                      (set pi (coco_pred_meant st m pi))
                       (let ((coco_pred * p . #'(aof (coco-pred-at ($ (cof st) predp) pi))))
                         (if (or (> (coco_pred_live p) 0) (or (-> p dynamic) (-> p declared)))
                             (block (set pm (-> p pmod))
@@ -3354,12 +3359,19 @@
   ;;; group lists (2), a name so listed (3). Noted before the load, as the
   ;;; goal is read nowhere after it. Process-wide, as swipl's module user
   ;;; is, and as the module registry is.
+  ;;;
+  ;;; AND A DEFINITION OF THE PROGRAM'S ASKS HOW (4.0.0, `coco_b_lib_home'):
+  ;;; each row says the module that imported it, null for user, and a name
+  ;;; autoload/2's list gave is a kind of its own (4), as swipl imports it
+  ;;; only as it is called. The first row that names it decides, as swipl's
+  ;;; first import does.
   (struct coco_imp
     (member char * mod)
     (member char * name)
     (member u32 arity)
     (member int kind)
-    (member size_t grp))
+    (member size_t grp)
+    (member char * into))
 
   (static) (var coco_imp * cp_imps)
   (static) (var size_t cp_nimps)
@@ -3376,17 +3388,34 @@
   ;; a row added; a growth refused adds none -- one import fewer, never a
   ;; wrong one
   (static)
-  (func coco_imp_add ((const char * mod) (const char * name) (u32 arity) (int kind) (size_t grp))
+  (func coco_imp_same ((const char * a) (const char * b)) (out int)
+        (if (or (== a nil) (== b nil)) (return (== a b)))
+        (return (== 0 (strcmp a b))))
+
+  ;; a row that is there already adds none (4.0.0): each store of the
+  ;; process reads its modules again, and their imports with them
+  (static)
+  (func coco_imp_add ((const char * mod) (const char * name) (u32 arity) (int kind) (size_t grp)
+                      (const char * into))
+        (if (or (== kind 0) (or (== kind 1) (== kind 4)))
+            (for ((size_t i . 0)) (< i cp_nimps) ((++ i))
+              (let ((coco_imp * r . #'(aof (nth i cp_imps))))
+                (if (and (== (-> r kind) kind) (and (== (-> r arity) arity)
+                         (and (== 0 (strcmp (-> r mod) mod))
+                              (and (coco_imp_same (-> r name) name) (coco_imp_same (-> r into) into)))))
+                    (return)))))
         (if (>= cp_nimps cp_capimps)
             (let ((size_t cap . #'(? (== cp_capimps 0) 16 (* cp_capimps 2)))
                   (coco_imp * grown . #'(cast (coco_imp *) (realloc cp_imps (* cap (sizeof coco_imp))))))
               (if (== grown nil) (return))
               (set cp_imps grown)
               (set cp_capimps cap)))
-        (let ((char * md . #'(strdup mod)) (char * nm . nil))
+        (let ((char * md . #'(strdup mod)) (char * nm . nil) (char * in . nil))
           (if (!= name nil) (set nm (strdup name)))
-          (if (or (== md nil) (and (!= name nil) (== nm nil)))
-              (block (free md) (free nm) (return)))
+          (if (!= into nil) (set in (strdup into)))
+          (if (or (== md nil) (or (and (!= name nil) (== nm nil)) (and (!= into nil) (== in nil))))
+              (block (free md) (free nm) (free in) (return)))
+          (set ($ (nth cp_nimps cp_imps) into) in)
           (set ($ (nth cp_nimps cp_imps) mod) md)
           (set ($ (nth cp_nimps cp_imps) name) nm)
           (set ($ (nth cp_nimps cp_imps) arity) arity)
@@ -3416,10 +3445,73 @@
           (coco_sb_free (aof b))
           (return ok)))
 
-  ;; each Name/Arity and Name//Arity of the list L, a row of KIND; what is
-  ;; no indicator -- `PI as Name', which cocolog cannot rename -- none
+  ;; WHETHER INTO, a module of the program's (null user), HAS A DEFINITION
+  ;; OF ITS OWN OF PI, a name the system or a library defines (4.0.0): a
+  ;; clause or a declaration this process gave it
   (static)
-  (func coco_imp_pis ((coco_machine * m) (const char * mod) (size_t l) (int kind) (size_t grp))
+  (func coco_imp_own ((coco_store * st) (coco_machine * m) (size_t pi) (const char * into)) (out int)
+        (if (>= pi (-> st npreds)) (return 0))
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (const char * mod . nil))
+          (if (or (== (-> p taken) 0) (!= 0 (bitand (-> p pattrs) 49152))) (return 0))
+          (if (and (== (coco_pred_live p) 0) (and (not (-> p dynamic)) (== (-> p declared) 0)))
+              (return 0))
+          (if (!= (-> p pmod) 0) (set mod (coco_atom_name m (- (-> p pmod) 1))))
+          (if (and (!= mod nil) (== 0 (strcmp mod "user"))) (set mod nil))
+          (return (coco_imp_same mod into))))
+
+  ;; a report of an import's, at the directive's place while a load runs it
+  (static)
+  (func coco_imp_say ((coco_machine * m) (const char * tag) (const char * text))
+        (if (!= (-> m sloc_file) nil)
+            (coco_load_message tag (-> m sloc_file) (-> m sloc_line) text)
+          (coco_load_note tag nil 0 text)))
+
+  ;; whether the list L of indicators names NAME/ARITY
+  (static)
+  (func coco_imp_listed ((coco_machine * m) (size_t l) (const char * name) (u32 arity)) (out int)
+        (set l (coco_deref m l))
+        (while (coco_is_cons m l)
+          (let ((size_t x . #'(coco_deref m (coco_arg m l 0))))
+            (if (or (coco_is_compound2 m x "/") (coco_is_compound2 m x "//"))
+                (let ((size_t nm . #'(coco_deref m (coco_arg m x 0)))
+                      (size_t ar . #'(coco_deref m (coco_arg m x 1))))
+                  (if (and (coco-tag-is ATOM (nth nm (-> m heap))) (coco-is-int (nth ar (-> m heap))))
+                      (if (and (== (coco_int_val m (nth ar (-> m heap)))
+                                   (- (cast i64 arity) (? (coco_is_compound2 m x "//") 2 0)))
+                               (== 0 (strcmp name (coco_atom_name m (coco_name_of m nm)))))
+                          (return 1)))))
+            (set l (coco_deref m (coco_arg m l 1)))))
+        (return 0))
+
+  ;; WHAT THE PROGRAM DEFINED BEFORE A WHOLE LIBRARY IS IMPORTED STAYS ITS
+  ;; OWN, and swipl says so of each (4.0.0): MOD's exports that INTO has a
+  ;; definition of, but for the ones EXCEPT lists (0 none)
+  (static)
+  (func coco_imp_overridden ((coco_store * st) (coco_machine * m) (const char * mod) (const char * into)
+                             (size_t except))
+        (if (or (-> m lagain) (== (+ (-> st ntaken) (-> st nown)) 0)) (return))
+        (for ((size_t i . 0)) (< i (-> st npreds)) ((++ i))
+          (if (coco_imp_own st m i into)
+              (let ((const char * name . #'(coco_atom_name m ($ (coco-pred-at (-> st predp) i) name)))
+                    (u32 n . #'($ (coco-pred-at (-> st predp) i) arity))
+                    (const char * imp . "") (const char * impl . "") (const char * spec . "")
+                    (int sw . #'(coco_swipl_props name n (aof imp) (aof impl) (aof spec))) (char text [512]))
+                (if (and sw (and (== 0 (strcmp imp mod))
+                                 (or (== except 0) (not (coco_imp_listed m except name n)))))
+                    (block
+                      (snprintf text (sizeof text)
+                                "Local definition of %s:%s/%u overrides weak import from %s"
+                                (? (== into nil) "user" into) name (cast unsigned n) mod)
+                      (coco_imp_say m "Warning" text)))))))
+
+  ;; each Name/Arity and Name//Arity of the list L, a row of KIND; what is
+  ;; no indicator -- `PI as Name', which cocolog cannot rename -- none. One
+  ;; INTO defined for itself is not imported by name (KIND 1), and swipl
+  ;; says that (4.0.0): its row names the module and no predicate
+  (static)
+  (func coco_imp_pis ((coco_store * st) (coco_machine * m) (const char * mod) (size_t l) (int kind)
+                      (size_t grp) (const char * into))
         (set l (coco_deref m l))
         (while (coco_is_cons m l)
           (let ((size_t x . #'(coco_deref m (coco_arg m l 0))))
@@ -3430,26 +3522,44 @@
                       (let ((i64 a . #'(coco_int_val m (nth ar (-> m heap)))))
                         (if (coco_is_compound2 m x "//") (set a (+ a 2)))
                         (if (and (>= a 0) (<= a 2147483647))
-                            (coco_imp_add mod (coco_atom_name m (coco_name_of m nm)) (cast u32 a) kind grp))))))
+                            (let ((int k . kind) (const char * name . #'(coco_atom_name m (coco_name_of m nm))))
+                              (if (and (== kind 1)
+                                       (coco_imp_own st m (coco_pred_find st (coco_name_of m nm) (cast u32 a)) into))
+                                  (let ((char text [512]))
+                                    (set k 3)
+                                    (snprintf text (sizeof text)
+                                              "import/1: No permission to import %s:%s/%u into %s (name clash)"
+                                              mod name (cast unsigned a) (? (== into nil) "user" into))
+                                    (coco_imp_say m "ERROR" text)))
+                              (pthread_mutex_lock (aof cp_imp_mx))
+                              (coco_imp_add mod name (cast u32 a) k grp into)
+                              (pthread_mutex_unlock (aof cp_imp_mx))))))))
             (set l (coco_deref m (coco_arg m l 1))))))
 
-  (func coco_imp_note ((coco_machine * m) (size_t spec) (size_t imports) (int kind))
-        (let ((char mod [256]) (size_t grp . 0))
+  ;; the lock is held for the table alone, and no report is said under it
+  (func coco_imp_note ((coco_store * st) (coco_machine * m) (size_t spec) (size_t imports) (int kind))
+        (let ((char mod [256]) (size_t grp . 0) (int all . 0) (size_t except . 0)
+              (const char * into . #'(? (and (> (-> m lreads) 0) (!= (-> m ssu_mod) 0))
+                                        (coco_atom_name m (- (-> m ssu_mod) 1)) nil)))
+          (if (and (!= into nil) (== 0 (strcmp into "user"))) (set into nil))
           (if (coco_imp_module m spec mod (sizeof mod))
               (block
-                (pthread_mutex_lock (aof cp_imp_mx))
-                (set cp_grps (+ cp_grps 1))
-                (set grp cp_grps)
                 (set imports (coco_deref m imports))
                 (cond
-                  ((== kind 0) (coco_imp_add mod nil 0 0 grp))
+                  ((== kind 0) (set all 1))
                   ;; except(List): all of it but those
                   ((and (== kind 1) (coco_is_callable m imports) (== (coco_arity m imports) 1)
                         (== 0 (strcmp (coco_atom_name m (coco_name_of m imports)) "except")))
-                   (block (coco_imp_add mod nil 0 2 grp)
-                          (coco_imp_pis m mod (coco_arg m imports 0) 3 grp)))
-                  (#t (coco_imp_pis m mod imports 1 grp)))
-                (pthread_mutex_unlock (aof cp_imp_mx))))))
+                   (block (set all 2) (set except (coco_arg m imports 0))))
+                  (#t (block)))
+                (pthread_mutex_lock (aof cp_imp_mx))
+                (set cp_grps (+ cp_grps 1))
+                (set grp cp_grps)
+                (if (!= all 0) (coco_imp_add mod nil 0 (? (== all 1) 0 2) grp into))
+                (pthread_mutex_unlock (aof cp_imp_mx))
+                (if (== all 2) (coco_imp_pis st m mod except 3 grp into))
+                (if (== all 0) (coco_imp_pis st m mod imports (? (== kind 2) 4 1) grp into))
+                (if (!= all 0) (coco_imp_overridden st m mod into except))))))
 
   ;; whether NAME/ARITY is in the list group GRP excepted
   (static)
@@ -3468,12 +3578,58 @@
             (if (== 0 (strcmp (-> r mod) mod))
                 (cond
                   ((== (-> r kind) 0) (return 1))
-                  ((== (-> r kind) 1)
+                  ((or (== (-> r kind) 1) (== (-> r kind) 4))
                    (if (and (== (-> r arity) arity) (== 0 (strcmp (-> r name) name))) (return 1)))
                   ((== (-> r kind) 2)
                    (if (not (coco_imp_excepted (-> r grp) name arity)) (return 1)))
                   (#t (block))))))
         (return 0))
+
+  ;; HOW INTO IMPORTED NAME/ARITY OF MOD (4.0.0), the lock held around it: 0
+  ;; not, 1 with its whole library, 2 by name or by a call of it, 3 named by
+  ;; autoload/2's list and not called yet. The first import decides
+  (static)
+  (func coco_imp_how ((const char * mod) (const char * name) (u32 arity) (const char * into)) (out int)
+        (let ((int listed . 0))
+          (for ((size_t i . 0)) (< i cp_nimps) ((++ i))
+            (let ((coco_imp * r . #'(aof (nth i cp_imps))))
+              (if (and (== 0 (strcmp (-> r mod) mod)) (coco_imp_same (-> r into) into))
+                  (cond
+                    ((== (-> r kind) 0) (return 1))
+                    ((== (-> r kind) 2)
+                     (if (not (coco_imp_excepted (-> r grp) name arity)) (return 1)))
+                    ((or (== (-> r kind) 1) (== (-> r kind) 4))
+                     (if (and (== (-> r arity) arity) (== 0 (strcmp (-> r name) name)))
+                         (if (== (-> r kind) 1) (return 2) (set listed 3))))
+                    (#t (block))))))
+          (return listed)))
+
+  ;;; THE MODULE THAT DEFINES NAME/ARITY IN SWIPL (4.0.0, the store's
+  ;;; `coco_libhome_hook'): lists, error, system, or user for a hook swipl
+  ;;; declares there; null for a name its table has no row of. IMPORTED is
+  ;;; how the module INTO (null user) imported it (`coco_imp_how') -- never
+  ;;; a system predicate, which user inherits, nor a library's helper, which
+  ;;; no import brings
+  (func coco_b_lib_home ((const char * name) (u32 arity) (const char * into) (int * imported))
+        (out const char *)
+        (let ((const char * imp . "") (const char * impl . "") (const char * spec . "")
+              (int sw . #'(coco_swipl_props name arity (aof imp) (aof impl) (aof spec))))
+          (set (cof imported) 0)
+          (if (not sw) (return nil))
+          (if (== (nth 0 impl) (cast char 0)) (return "system"))
+          (if (or (== (nth 0 imp) (cast char 0))
+                  (or (== 0 (strcmp impl "system")) (== (nth 0 impl) (cast char 36))))
+              (return impl))
+          (pthread_mutex_lock (aof cp_imp_mx))
+          (set (cof imported) (coco_imp_how impl name arity into))
+          (pthread_mutex_unlock (aof cp_imp_mx))
+          (return impl)))
+
+  ;;; and its meta_predicate arguments, a character each; null for none
+  (func coco_b_lib_spec ((const char * name) (u32 arity)) (out const char *)
+        (let ((const char * imp . "") (const char * impl . "") (const char * spec . "")
+              (int sw . #'(coco_swipl_props name arity (aof imp) (aof impl) (aof spec))))
+          (return (? sw spec nil))))
 
   ;; the same, the table's lock held around it: predicate_property/2's
   (static)
@@ -3570,7 +3726,7 @@
                                  (== 0 (strcmp (coco_atom_name m (coco_name_of m md)) "system")))))
               (set h (coco_deref m (coco_arg m h 1)))))
           (if (and ours (coco_is_callable m h))
-              (coco_b_call_import (coco_atom_name m (coco_name_of m h)) (coco_arity m h)))
+              (coco_b_call_import (coco_atom_name m (coco_name_of m h)) (coco_arity m h) nil))
           (return 1)))
 
   ;;; NAME/AR AUTOLOADED INTO USER, where it is a library module's export
@@ -3580,16 +3736,18 @@
   ;;; as swipl's first call of append/3 from user autoloads it -- so an
   ;;; unknown procedure's near names offer it, current_predicate/1 names it
   ;;; and current_module/1 its library
-  (func coco_b_call_import ((const char * name) (u32 ar))
+  ;;; (4.0.0: into INTO, the module the call is made in, null for user)
+  (func coco_b_call_import ((const char * name) (u32 ar) (const char * into))
         (let ((const char * imp . "") (const char * impl . "") (const char * spec . "")
               (int sw . #'(coco_swipl_props name ar (aof imp) (aof impl) (aof spec))))
           ;; once: a loop of predicate_property/2 adds no row
           (if (and sw (not (bitand (- sw 1) 12288))
                    (!= 0 (strcmp impl "system")) (!= (nth 0 impl) (cast char 36)))
               (block (pthread_mutex_lock (aof cp_imp_mx))
-                     (if (not (coco_imp_has impl name ar))
-                         (block (set cp_grps (+ cp_grps 1))
-                                (coco_imp_add impl name ar 1 cp_grps)))
+                     (let ((int how . #'(coco_imp_how impl name ar into)))
+                       (if (or (== how 0) (== how 3))
+                           (block (set cp_grps (+ cp_grps 1))
+                                  (coco_imp_add impl name ar 1 cp_grps into))))
                      (pthread_mutex_unlock (aof cp_imp_mx))))))
 
   ;;; '$ops'(P, T, N, L): THE OPERATORS current_op(P, T, N) CAN ANSWER, as

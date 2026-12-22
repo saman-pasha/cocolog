@@ -21,7 +21,7 @@
 
 main :-
     scratch(D),
-    the_flag(D), unguided(D), main0(D), a_tool(D), dash_s(D), the_halt(D), the_version,
+    the_flag(D), canonical_goal(D), unguided(D), main0(D), a_tool(D), dash_s(D), the_halt(D), the_version,
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -57,6 +57,24 @@ the_flag(D) :-
     sh_join([F, ' os -- a b'], A7), ran(A7, G7),
     check('os_argv is the whole command line', G7, '8').
 
+%% A GOAL A PROGRAM WROTE (4.0.0): `--canonical' reads the command line's
+%% goal as the text an engine writes a term in, where "..." is a string; a
+%% goal typed is read as a program's text is, "..." a list of codes, and the
+%% flag that says otherwise is a file's. library(distribute) and
+%% library(kbs) send theirs so: through 3.93.3 a string in one came out a
+%% list of codes on the other side.
+canonical_goal(D) :-
+    section('a goal a program wrote, --canonical'),
+    Goal = '''X = "ab", ( string(X) -> write(string) ; write(X) ), nl''',
+    sh_join(['--local query ', Goal, ' 2>&1 | head -1'], A1), cocolog_run(A1, G1, _),
+    check('a goal typed: a list of codes', G1, '[97,98]'),
+    sh_join(['--local --canonical query ', Goal, ' 2>&1 | head -1'], A2), cocolog_run(A2, G2, _),
+    check('--canonical: a string', G2, string),
+    atom_concat(D, '/canon.pl', F),
+    fixture(F, ['s("cd").', 'k(X) :- ( string(X) -> write(string) ; write(X) ), nl.']),
+    sh_join(['--local --canonical run ', F, ' ''s(X), k(X), k("ef")'' 2>&1'], A3), cocolog_run(A3, G3, _),
+    check('the goal''s alone: the file''s text is read as ever', G3, '[99,100]\nstring').
+
 unguided(D) :-
     section('library(main), unguided'),
     %% NO opt_type/3 IN THIS FILE, which is the whole point of it: tutorial
@@ -74,7 +92,17 @@ main0(D) :-
     atom_concat(D, '/m0.pl', F),
     fixture(F, [':- use_module(library(main)).', 'main(Argv) :- write(Argv), nl.']),
     sh_join([F, ' main -- one two'], A), ran(A, G),
-    check('main/0 hands main/1 the tail, not the executable', G, '[one,two]').
+    check('main/0 hands main/1 the tail, not the executable', G, '[one,two]'),
+    %% A main/0 OF THE PROGRAM'S OWN IS THE ONE THAT RUNS, however it is
+    %% started, as in swipl (4.0.0). Through 3.93.3 library(main) was no
+    %% module, its clause and the program's joined, and the library's ran
+    %% first: `Unknown procedure: main/1'
+    atom_concat(D, '/m1.pl', F1),
+    fixture(F1, [':- use_module(library(main)).', 'main :- write(own), nl.']),
+    sh_join([F1, ' main -- one two'], A1), ran(A1, G1),
+    check('a main/0 of the program''s own is the program''s, under run', G1, own),
+    sh_join(['-s ', F1, ' -- one two 2>&1'], A2), cocolog_run(A2, G2, _),
+    check('and under -s', G2, own).
 
 a_tool(D) :-
     section('a program that ACTS on its arguments'),
@@ -106,10 +134,6 @@ dash_s(D) :-
     %% source in the database. This is the case that says so, and it needs a
     %% store to say it -- --embed, so no server is required.
     %%
-    %% It is also why `-s' is the right form for library(main) in particular:
-    %% loading the file as a module puts the LIBRARY's main/0 ahead of the
-    %% file's own clauses, which is the one that strips the executable and
-    %% calls main/1.
     atom_concat(D, '/tool.pl', Tool),
     sh_join(['-s ', Tool, ' -- -v -n 5 a.pl b.pl c.pl 2>&1'], A1), cocolog_run(A1, G1, _),
     check('-s runs a program and gives it argv', G1, '3 files, n=5, loud'),

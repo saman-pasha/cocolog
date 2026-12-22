@@ -160,6 +160,7 @@
   (static) (decl) (func coco_zt_fetch ((coco_store * st) (void * ctx)
                                      (u64 name) (u32 arity)) (out int))
   (static) (decl) (func coco_zt_warm ((coco_store * st) (void * ctx)) (out int))
+  (static) (decl) (func coco_zt_owned ((coco_store * st) (void * ctx)) (out int))
   (static) (decl) (func coco_zt_tensor_row ((coco_store * st) (void * ctx)
                                           (const char * name) (i64 seq)
                                           (double * out) (u32 cap)
@@ -184,6 +185,13 @@
         (set (-> st on_assert) nil)
         (set (-> st on_retract) nil)
         (set (-> st on_dynamic) nil)
+        ;; THE NAMES THE KNOWLEDGE BASE'S PROGRAM TOOK (4.0.0) come with the
+        ;; first fetch's answer (`coco_zt_fetch'), and a store the process
+        ;; makes after it -- a thread's, a request's -- is given them before
+        ;; its first goal (`coco_zt_owned'), asking nothing
+        (set (-> st owndue) 1)
+        (set (-> st owned) coco_zt_owned)
+        (set (-> st sysdue) (bitor (-> st sysdue) 2))
         ;; Reading a tensor is a READ too, off the tensor page, so model_load
         ;; works over HTTP -- weights and all. Writing one is not, so the put
         ;; and forget hooks stay null with the other writers.
@@ -232,10 +240,14 @@
                            (set (nth 0 sp) (cast char 0))
                            (let ((long ar . #'(strtol (+ sp 1) nil 10)))
                              (zt_unescape cur)
-                             (let ((size_t pi . #'(coco_pred_intern st (coco_intern m cur)
-                                                                  (cast u32 ar))))
-                               (if (and declared (< pi (-> st npreds)))
-                                   (set ($ (coco-pred-at (-> st predp) pi) dynamic) 1))))
+                             ;; the names the program took and what each
+                             ;; file defined (4.0.0) are cocolog's own rows,
+                             ;; no predicate's; the first come with a fetch
+                             (if (not (coco_kb_private cur))
+                               (let ((size_t pi . #'(coco_pred_intern st (coco_intern m cur)
+                                                                    (cast u32 ar))))
+                                 (if (and declared (< pi (-> st npreds)))
+                                     (set ($ (coco-pred-at (-> st predp) pi) dynamic) 1)))))
                            (set (nth 0 sp) (cast char 32))))))
                 (if (== eol nil) break)
                 (set (nth 0 eol) (cast char 10))
@@ -258,11 +270,32 @@
         (if oom (set (-> st fetch_oom) 1))
         (return 0))
 
+  ;;; THE NAMES THE KNOWLEDGE BASE'S PROGRAM TOOK, for a store as its first
+  ;;; goal starts (4.0.0, the store's `owned'): the ones the process knows,
+  ;;; asked of nobody -- none in its first store, whose first fetch brings
+  ;;; them
+  (func coco_zt_owned ((coco_store * st) (void * ctx)) (out int)
+        (let ((coco_zt * z . #'(cast (coco_zt *) ctx)))
+          (coco_zg_own_learn st (-> z m))
+          (return 1)))
+
   ;;; The page answers
   ;;;
   ;;;   COCOLOG 1
+  ;;;   O <name> <arity>
   ;;;   C <arity> <ordinal> <clause>
   ;;;   END
+  ;;;
+  ;;; AN O LINE IS A NAME THE PROGRAM TOOK from a library or the system
+  ;;; (4.0.0, `$own:NAME'), every one of the knowledge base's in every
+  ;;; answer, before its clauses. The first answer's are learned, and the
+  ;;; libraries' calls of them made their own at once: no clause of a
+  ;;; library's has run yet, as a library's predicate is fetched as any is
+  ;;; before its first call, so no call of one is in hand -- where a name
+  ;;; learned from the rows of the call that asked, the first cut's, ran the
+  ;;; program's select/3 for the library's permutation/2. A page compiled
+  ;;; before it (`make schema') says none, and there the program's clauses
+  ;;; join the library's, as through 3.93.3.
   ;;;
   ;;; with every arity of the name, because a query string cannot be compared
   ;;; against an Int column on the far side -- so the arity is filtered here,
@@ -282,7 +315,7 @@
               (char * body . nil)
               (coco_zt_row * rows . nil)
               (size_t n . 0) (size_t cap . 0)
-              (int ok . 1) (int oom . 0) (int ended . 0)
+              (int ok . 1) (int oom . 0) (int ended . 0) (int told . 0)
               (char why [192]))
           (set m (-> z m))
           (set (nth 0 why) (cast char 0))
@@ -303,6 +336,17 @@
               (let ((char * eol . #'(strchr p 10)))
                 (if (!= eol nil) (set (nth 0 eol) (cast char 0)))
                 (if (== 0 (strcmp p "END")) (set ended 1))
+                ;; "O <name> <arity>" (79), the name to the last space
+                (if (and (-> st owndue)
+                         (and (== (nth 0 p) (cast char 79)) (== (nth 1 p) (cast char 32))))
+                    (let ((char * cur . #'(+ p 2)) (char * sp . #'(strrchr (+ p 2) 32)))
+                      (if (!= sp nil)
+                          (let ((long ar . #'(strtol (+ sp 1) nil 10)))
+                            (set (nth 0 sp) (cast char 0))
+                            (zt_unescape cur)
+                            (if (== 0 (strncmp cur "$own:" 5))
+                                (block (coco_zg_own_keep (+ cur 5) (cast u32 ar))
+                                       (set told 1)))))))
                 ;; a record is "C <arity> <ordinal> <text>"
                 (if (and (== (nth 0 p) (cast char 67)) (== (nth 1 p) (cast char 32)))
                     (let ((char * cur . #'(+ p 2))
@@ -340,6 +384,15 @@
           (if (and ok (not ended))
               (block (snprintf why 192 "%s" "the answer ends before its END line")
                      (set ok 0)))
+          ;; the names, before the rows: this predicate's may be one, and
+          ;; the library's clauses of it are out of the way then
+          (if (and ok (-> st owndue))
+              (block
+                (set (-> st owndue) 0)
+                (if told
+                    (block
+                      (coco_zg_own_learn st m)
+                      (if (bitand (-> st sysdue) 1) (coco_sys_library st m))))))
 
           (if ok
               (block

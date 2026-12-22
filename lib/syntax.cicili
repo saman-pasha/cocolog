@@ -1267,6 +1267,16 @@
   ;;; database, and what the REPL uses on a line typed at it.
   (decl) (func coco_read_term_from ((coco_machine * m) (const char * src) (size_t * out)) (out int))
 
+  ;;; ...AND ONE THE ENGINE WROTE ITSELF (4.0.0): a row of a knowledge base, a
+  ;;; channel's message, a thread's and a green task's goal and answer, a
+  ;;; journal's line, an at_halt/1 hook's. The writer writes `"..."' for a
+  ;;; string and for nothing else, so it reads back as the string it was
+  ;;; whatever the program's double_quotes says. Through 3.93.3 the rows, the
+  ;;; messages and the goals were read under the flag, `codes' by default:
+  ;;; `assertz(name("Ada"))' into a knowledge base was name([65, 100, 97]) in
+  ;;; the next process, and a string sent to a thread arrived a list
+  (decl) (func coco_read_canonical ((coco_machine * m) (const char * src) (size_t * out)) (out int))
+
   ;;; Reads a NUMBER and nothing else, for number_codes/2, number_chars/2
   ;;; and atom_number/2 (2.5.0): leading layout and a sign written against
   ;;; the digits are allowed, and anything after the number -- even a space
@@ -3769,6 +3779,13 @@
           (set coco_refuse_m was)
           (return rc)))
 
+  (func coco_read_canonical ((coco_machine * m) (const char * src) (size_t * out)) (out int)
+        (let ((int dq . #'(-> m double_quotes)) (int ok . 0))
+          (set (-> m double_quotes) 3)
+          (set ok (coco_read_term_from m src out))
+          (set (-> m double_quotes) dq)
+          (return ok)))
+
   ;;; A NUMBER AND NOTHING ELSE (2.5.0), for number_codes/2 and its kin.
   ;;; A sign is written against the digits, and the number must end the
   ;;; text -- a trailing space, a newline or a `.` is SWI's illegal_number,
@@ -5032,6 +5049,14 @@
                             ((== ch (cast char 92))
                              (coco_sb_putc b (cast char 92))
                              (coco_sb_putc b (cast char 92)))
+                            ;; A NUL BY ITS CODE WHATEVER THE MODE (4.0.0):
+                            ;; the text is a C string wherever it goes -- a
+                            ;; row, a channel's message, a thread's goal, the
+                            ;; atom term_to_atom/2 makes -- and through 3.93.3
+                            ;; it ended there: one fact with such a string
+                            ;; left every row of its predicate unread (`the
+                            ;; row at ordinal 0 does not read as a clause')
+                            ((== ch (cast char 0)) (coco_write_escape b 0 (bitand mode 64)))
                             ;; as they are under 256 (3.15.1), as in an atom
                             ((and (!= 0 (bitand mode 256))
                                   (or (== ch (cast char 10)) (== ch (cast char 9))))

@@ -127,6 +127,9 @@ fixtures(library_reload, Sandbox) :- !,
 %% list of lines (`ro/2')
 fixtures(reload_order, Sandbox) :- !,
     forall(ro(F, Lines), ( atomic_list_concat([Sandbox, '/', F], P), fixture(P, Lines) )).
+%% the versions the case renames in f.pl's place (`ow/2')
+fixtures(own_reload, Sandbox) :- !,
+    forall(ow(F, Lines), ( atomic_list_concat([Sandbox, '/', F], P), fixture(P, Lines) )).
 %% the md5 fixture (below) in the sandbox's library/, which cocolog searches
 %% after $COCOLOG_LIBRARY and swipl does not search at all: swipl's
 %% use_module(library(md5)) takes its own
@@ -349,6 +352,12 @@ fixtures(ssu_read, Sandbox) :- !,
 fixtures(ssu_reread, Sandbox) :- !,
     forall(sr(F, Lines), ( atomic_list_concat([Sandbox, '/', F], P), fixture(P, Lines) )).
 fixtures(_, _).
+
+ow('ld.pl', ['select(mine, x, y).']).
+ow('v1.pl', ['append(own, own, [k]).', 'last(_, own).', 'nextto(own, _, _).', 'q(1).']).
+ow('v2.pl', ['q(2).', 'last(_, own2).']).
+ow('v3.pl', ['append(own3, own3, [k]).', 'last(_, own3).', 'nextto(own3, _, _).', 'q(3).']).
+ow('v4.pl', ['q(4).']).
 
 %% ssu_reread's files (3.78.13): a rule asserted between two reads, a rule
 %% the second read places past every clause it holds, and a module file's

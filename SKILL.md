@@ -113,7 +113,7 @@ SWI-Prolog programmer expects. The first four are the ones that bite a port.
 
 | you write | what happens here | write instead |
 |---|---|---|
-| a predicate with a library's name: `append/3`, `step/4`, a grammar `digit//1` | **one namespace.** `:- module/2` is read and import lists are accepted, but every clause is in one store, so yours JOIN the library's clauses | prefix what you define: `shop_total/2`, `shop_digit//1`. A grammar head counts two more arguments. cocolint finds each one (N1) |
+| a predicate named like one of a library file you load that has no `module/2`: `json_parse/2` after `use_module(library(json))` | **one namespace for such files**, as for a second file of your own: your clauses JOIN the library's. (`append/3`, `digit//1`, `format/2`, `go/1`, `tcp_connect/2` are your own alone when you define them, as in swipl, since 4.0.0) | prefix what you define: `shop_parse/2`. cocolint finds each one (N1) |
 | `"text"` | a list of codes, ISO's default | `'text'` for an atom; `:- set_prolog_flag(double_quotes, string).` (or `atom`, `chars`) at the file's head for strings. `sub_atom/5`, `atom_concat/3`, `string_concat/3` and `sub_string/5` refuse a code list |
 | an integer past 64 bits | `evaluation_error(int_overflow)` | `library(bigint)`; rationals (`1r3`) are 64-bit too |
 | `K == dynamic -> A ; B`, `X = table, G`, `Op = - ^ Y` | a syntax error, as in swipl: a prefix operator's atom before an infix operator | brackets: `(dynamic)`, `(table)`, `(-)`. The atoms: `dynamic discontiguous initialization meta_predicate module_transparent multifile public table thread_initialization thread_local volatile`, `\+`, `-`, `+`, `\` |
@@ -123,7 +123,6 @@ SWI-Prolog programmer expects. The first four are the ones that bite a port.
 | `call_with_inference_limit/3` | swipl's since 3.73.0: raises inside the goal, once, and keeps its choice points; what it counts is cocolog's count (an `is/2` and a meta-called control construct are inferences here) | give the limit room. `call_limited(G, Limit, R)` stops the goal's own search instead and commits to the first solution, R `true` or `inference_limit_exceeded`; `call_metered(G, Limit, Used, R)` also says what G spent |
 | `current_prolog_flag(F, V)` of any flag | fails: twenty flags answer, and `exit_status` once a halt has begun. `set_prolog_flag/2` of an unknown flag is `existence_error(prolog_flag, F)` | keep state with `nb_setval/2`, or swipl's `flag/3`; do not branch on flags |
 | `functor(T, '[\|]', 2)` | the list cell is `'.'/2` | `T = [_\|_]`. (`[]` is not `'[]'`, as in SWI 7.) |
-| a string asserted into a database store, or sent down a channel | comes back a code list: both carry canonical text | store atoms; convert at the edge |
 | `catch(G, error(T, context(_, _)), R)` | misses a loader's error, whose context is unbound, and a refusal, `error(cocolog_error(Text), _)` | `error(T, _)` |
 | `current_predicate(N/A)` to probe a library | answers for the program's and the system's predicates, not for a loadable module's | call inside `catch/3` and catch `existence_error` |
 | bytes from a socket as text | `library(tcp)` and `library(tls)` read and write BYTES whatever the program counts | cross with `string_bytes(Text, Bytes, utf8)`, as `library(http)` does |
@@ -290,7 +289,8 @@ process and who else can see it.
   predicates steer it from inside: `zigurat_begin/0`, `zigurat_commit/0`,
   `zigurat_rollback/0`, `zigurat_isolation/1`. Under `--local` they raise.
 - A writing process rewrites the whole predicate and the old rows stay dead
-  until `vacuum`. A store that has grown slow wants a vacuum.
+  until `vacuum`. A store that has grown slow wants a vacuum, run while nobody
+  else uses the server: until it commits, other sessions' reads find nothing.
 - The first call of a predicate fetches all its clauses. A predicate the store
   cannot read raises `resource_error(knowledge_base)`, and so does a write it
   refuses, in `assertz/1`, `retract/1` and `retractall/1`, the program left
@@ -692,7 +692,7 @@ make lint FILES=FILE.pl
 ```
 
 ```
-port.pl:3:1 HARD N1 `append/3' is already defined by lib/lists.cicili. Consult APPENDS, so the two sets of clauses merge ...
+port.pl:3:1 HARD N1 `json_parse/2' is library(json)'s, whose file has no module/2: your clauses JOIN the library's in one predicate ...
     fix: prefix it ...
 port.pl:5:9 HARD S1 [X3] Deliberately absent so ported code errors instead of silently differing ...
 cocolint: 2 HARD, 1 WARN over 1 file(s)
@@ -700,7 +700,8 @@ cocolint: 2 HARD, 1 WARN over 1 file(s)
 
 | rule | fires on |
 |---|---|
-| N1, N2, N3 | a head that collides with a library's clauses; with a loaded module's C name (dead code); with a control construct |
+| N1, N3 | a head that joins the clauses of a library file with no `module/2`; a head that is a control construct |
+| N5 | a library's name defined in a file with `module/2` that does not export it (`append/3`): the module's own in swipl, every file's here |
 | S1 | a banned form of the dialect card: `:- table`, `error(T, context(_, _))`, `'[\|]'`, `freeze/2` and its kin, a flag that does not answer |
 | T1, Z1 | `use_module` of a tier-1 library; a clause too long for a page |
 | U1 | an acknowledgement that excuses nothing |
@@ -1100,7 +1101,7 @@ function**: each bullet is there because its fact has already cost a day.
 | a clause seems missing | the load's stderr (§3): a syntax error drops one clause and goes on |
 | an answer differs from swipl's | `COMPAT.md`, then the case in `test/files/` that pins it |
 | a goal fails and you do not know where | `tools/flow/debug.pl` with `txt=true` and the whole run recorded (§9) |
-| a predicate's clauses are doubled, or some never run | one namespace (§2): `listing(Name/Arity)` shows both sets in the order tried |
+| a predicate's clauses are doubled, or some never run | another of your files defines it, or a library file with no `module/2` (one namespace, §2): `listing(Name/Arity)` shows both sets in the order tried |
 | a thread or a pool cannot see the program | it was consulted: load it with `-s` or `use_module` (§6) |
 | a green task hangs, or a write stalls | `lib/green.cicili`, `test/async.pl`, the barrier (§17) |
 | nothing persists, or a second process sees nothing | `--local` is the default (§5); `-s` writes no clause |

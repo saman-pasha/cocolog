@@ -69,16 +69,18 @@
 %% is where it comes off, so a program written against SWI's example reads
 %% the same list here.
 %%
-%% AND main/0 IS A NAME YOUR PROGRAM PROBABLY ALSO USES. cocolog has one
-%% namespace and consult APPENDS, so a file that also defines main/0 ends up
-%% with two, and which is tried first depends on HOW IT WAS RUN: `run' puts
-%% the file's clauses first, `-s' puts the library's. That is the N1 trap in
-%% the dialect card, seen from the inside.
+%% AND main/0 IS A NAME YOUR PROGRAM PROBABLY ALSO USES. This file is a
+%% module, as swipl's library(main) is, so a program that defines main/0 for
+%% itself has its own alone, however it is run (4.0.0). Through 3.93.3 it was
+%% none, the two main/0 joined, and which was tried first depended on HOW IT
+%% WAS RUN: `run' put the file's clauses first, `-s' this one.
 %%
-%% THE ANSWER IS TO DEFINE main/1 AND NOT main/0, which is what SWI asks of
-%% you anyway. Then there is only ever one main/0 -- this one -- and both
-%% spellings do the same thing. `listing(main/0)' shows what is there when
-%% you want to check.
+%% DEFINE main/1 AND NOT main/0 all the same, which is what SWI asks of you:
+%% a main/0 of your own is not handed its arguments. `listing(main/0)' shows
+%% which one is there when you want to check.
+:- module(prolog_main, [main/0, main_arguments/2, cli_arguments/1,
+                        argv_options/3, argv_usage/1]).
+
 main :-
     current_prolog_flag(argv, Argv),
     main_arguments(Argv, Args),

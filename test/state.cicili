@@ -121,6 +121,16 @@
             "r(1). r(2). r(3). r(4). k(X, Y) :- ( r(X), X > 2 -> Y = big(X) ; Y = small ). d(X) :- ( X = a ; X = b ; X = c ). n(X) :- \\+ X = 2. o(X) :- once(r(X)). w(X, Y) :- ( X > 0, Y = le ; Y = gt ). p(N, R) :- N > 0, M is N * 2, k(X, B), ( d(C), C == c -> true ; C = none ), o(O), n(O), w(O, W), R = f(M, X, B, C, O, W). q(1). q(2). q(3). q(4). q(5). q(6). t(X, Y) :- Y is X * 10. add1(A, B) :- B is A + 1. id(A, A). v(Y, Z) :- add1(Y, Z0), id(Z0, Z). pq(X, Z) :- q(X), t(X, Y), ( v(Y, Z) -> true ; Z = 0 ), Z > 15."
             nil err (sizeof err)))))
 
+  ;; What a machine keeps in tables beside its heap: strings, integers past
+  ;; 60 bits and rationals, on the heap and in the clauses of the call it is
+  ;; stopped in (4.0.0). `tok/6' says the answer is the one a run never
+  ;; stopped gives, from the second of `tb/3''s three.
+  (func load_tab ((coco_store * st) (coco_machine * m)) (out int)
+        (let ((char err [256]))
+          (return (coco_consult st m
+            ":- set_prolog_flag(double_quotes, string). tb(\"ab\", 1152921504606846976, 1r3). tb(\"cd\", 1152921504606846977, 2r3). tb(\"\", 1152921504606846978, 4r3). tl(0) :- !. tl(N) :- N1 is N - 1, tl(N1). tq(S, B, Q, S1, B1, Q1) :- tl(5), S = \"x \\\\ y\", B is 2305843009213693952 + 1, Q is 5r7 + 1, tl(5), tb(S1, B1, Q1), tl(10). tok(S, B, Q, S1, B1, Q1) :- S == \"x \\\\ y\", B =:= 2305843009213693953, Q =:= 12r7, S1 == \"cd\", B1 =:= 1152921504606846977, Q1 =:= 2r3."
+            nil err (sizeof err)))))
+
   ;; Writes the current binding of the query's first variable into OUT.
   (func binding_of ((coco_engine * e) (size_t cell) (char * out) (size_t cap))
         (let ((coco_strbuf b))
@@ -424,6 +434,49 @@
         (check "each stop with environments live, frozen and finished elsewhere, came out right"
                (cast llong right) 60)
         (check "and each machine that froze finished right itself" (cast llong kept) 60))
+
+      ;; ---- the same with strings, big integers and rationals (4.0.0) --
+      ;;
+      ;; Each is a cell naming an entry of a table beside the heap. Through
+      ;; 3.93.3 no section carried the strings: resuming a proof that held
+      ;; one was a segmentation fault, or another string's text.
+      (let ((int stopped . 0) (int right . 0))
+        (for ((int lim . 1)) (<= lim 60) ((++ lim))
+          (let ((coco_machine ma) (coco_store sa) (coco_engine ea) (coco_strbuf fa)
+                (char * blobn . nil) (int rca . 0))
+            (coco_machine_init (aof ma))
+            (coco_store_init (aof sa))
+            (coco_engine_init (aof ea) (aof ma) (aof sa))
+            (load_tab (aof sa) (aof ma))
+            (set ($ ea max_steps) (cast u64 lim))
+            (coco_engine_ask_text (aof ea) "tq(S, B, Q, S1, B1, Q1), tok(S, B, Q, S1, B1, Q1)")
+            (set rca (coco_engine_next (aof ea)))
+            (if (== rca 1) (set right (+ right 1)))
+            (if (== rca -1)
+                (block (set stopped (+ stopped 1))
+                       (coco_sb_init (aof fa))
+                       (if (coco_freeze (aof ea) (aof fa)) (set blobn (strdup ($ fa s))))
+                       (coco_sb_free (aof fa))))
+            (coco_engine_free (aof ea))
+            (coco_store_free (aof sa))
+            (coco_machine_free (aof ma))
+            (if (!= blobn nil)
+                (let ((coco_machine mb) (coco_store sb) (coco_engine eb))
+                  (coco_machine_init (aof mb))
+                  (coco_store_init (aof sb))
+                  (coco_engine_init (aof eb) (aof mb) (aof sb))
+                  (if (coco_thaw (aof eb) (aof mb) (aof sb) blobn)
+                      (block (load_tab (aof sb) (aof mb))
+                             (set ($ eb max_steps) 100000)
+                             (if (== (coco_engine_next (aof eb)) 1) (set right (+ right 1)))))
+                  (coco_engine_free (aof eb))
+                  (coco_store_free (aof sb))
+                  (coco_machine_free (aof mb))
+                  (free blobn)))))
+        (check "a proof holding strings and big numbers was stopped inside, again and again"
+               (cast llong (> stopped 30)) 1)
+        (check "each stop, its strings and numbers what they were, came out right"
+               (cast llong right) 60))
 
       (printf "\n%s: %d failure(s)\n" (? (== failures 0) "GREEN" "RED") failures)
       (return (? (== failures 0) 0 1)))))

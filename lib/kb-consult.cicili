@@ -873,6 +873,15 @@
         (if (not (coco_store_grow st (cast (void **) (aof (-> s lines)))
                                 (aof (-> s lcap)) (+ (-> s n) 1) (sizeof size_t)))
             (return 0))
+        ;; A NAME THE KNOWLEDGE BASE SAYS THE PROGRAM TOOK IS ASKED OF WHAT
+        ;; THIS READ IMPORTS all the same (4.0.0, `coco_own_import', `pattrs'
+        ;; 32768): swipl reads the file into a process that knows none of it
+        (if (and (!= 0 (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 32768))
+                 (or (not (coco_store_is_muted st)) (-> st ownload)))
+            (block
+              (if (not (coco_own_import st m pi 0 (-> s ownw) (sizeof (-> s ownw)))) (return 0))
+              (set ($ (coco-pred-at (-> st predp) pi) pattrs)
+                   (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) -32769))))
         (let ((coco_reload * r . nil) (int mute . #'(coco_store_is_muted st)))
           (if (or (-> s again) (coco_pred_holds st pi origin mute))
               (set r (coco_reload_begin st m pi origin mute)))
@@ -1009,6 +1018,17 @@
   ;;; assert where it is read after (a module's half at a query's start),
   ;;; and a declined `system:G' runs them (`coco_call_kept').
 
+  ;;; A LIBRARY'S PREDICATE IS KEPT SO TOO (4.0.0), where the program gives
+  ;;; its name a definition: append/3 and member/2, which cocolog's
+  ;;; libraries write as clauses. swipl's user:append/3 is no
+  ;;; lists:append/3: the program calls its own, and library(lists) goes on
+  ;;; calling lists'. Through 3.93.3 the two sets of clauses were one
+  ;;; predicate -- `findall(X, member(X, [1,2,3]), L)' over a program's own
+  ;;; two clauses of member/2 answered nine times, in one order under `run'
+  ;;; and another under `-s', and nothing said so. A kept predicate of the
+  ;;; second kind is called by its kept name (`coco_sys_library'), where a
+  ;;; builtin's half is reached through `system:G'.
+
   ;;; THE KEPT NAME OF NID: the atom `$system:NAME', 0 for no memory
   (func coco_kept_name ((coco_machine * m) (u64 nid)) (out u64)
         (let ((coco_strbuf b) (u64 kn . 0))
@@ -1019,6 +1039,31 @@
           (set kn (coco_intern m ($ b s)))
           (coco_sb_free (aof b))
           (return kn)))
+
+  ;;; ...AND THE NAME A KEPT ONE STANDS FOR (4.0.0): what an error's
+  ;;; context, a determinism error and a backtrace call it by, as swipl
+  ;;; calls lists:append/3 so whatever user:append/3 is; any other name
+  ;;; itself
+  (func coco_kept_plain ((coco_machine * m) (u64 nid)) (out u64)
+        (let ((const char * s . #'(coco_atom_name m nid)))
+          ;; 36 is `$'
+          (if (or (!= (cast int (nth 0 s)) 36) (!= 0 (strncmp s "$system:" 8))) (return nid))
+          (return (coco_intern m (+ s 8)))))
+
+  ;;; G, A GOAL OF A KEPT NAME, UNDER THE NAME IT STANDS FOR (4.0.0), its
+  ;;; arguments G's: what a program is shown of it -- a backtrace's line --
+  ;;; and what a call of it under trace prints; any other G itself
+  (func coco_kept_shown ((coco_machine * m) (size_t g)) (out size_t)
+        (set g (coco_deref m g))
+        (if (not (coco_is_callable m g)) (return g))
+        (let ((u64 nid . #'(coco_name_of m g)) (u64 pn . #'(coco_kept_plain m (coco_name_of m g)))
+              (u32 n . #'(coco_arity m g)) (size_t h . 0))
+          (if (== pn nid) (return g))
+          (if (== n 0) (return (coco_new_atom_id m pn)))
+          (set h (coco_push m (coco-cell FUN (coco_functor_id m pn n))))
+          (for ((u32 i . 0)) (< i n) ((++ i))
+            (coco_push m (coco-cell REF (coco_deref m (coco_arg m g i)))))
+          (return h)))
 
   ;;; HEAD under its kept name, its arguments HEAD's; 0 for no memory
   (func coco_kept_head ((coco_machine * m) (size_t head)) (out size_t)
@@ -1040,147 +1085,296 @@
 
   ;;; PI's LIVE MUTED CLAUSES KEPT, as the take-over is about to forget them:
   ;;; each added to the kept predicate, muted, its origin as it was, its
-  ;;; head under the kept name -- a library's predicate, hiding its children
-  ;;; as PI's did before the program's clause (ATTRS, `pattrs' 32 and 64:
-  ;;; the clause that takes PI over decides PI's own again first), and read,
-  ;;; as no row of it is ever in the knowledge base (`loaded'). Read onto
-  ;;; the heap a clause at a time, the heap wound back after each. Answers
-  ;;; how many were kept.
-  (func coco_pred_keep_muted ((coco_store * st) (coco_machine * m) (size_t pi) (u32 attrs)) (out int)
+  ;;; head under the kept name -- a library's predicate, and read, as no row
+  ;;; of it is ever in the knowledge base (`loaded'). Read onto the heap a
+  ;;; clause at a time, the heap wound back after each. WITH WHAT THE
+  ;;; LIBRARY SAID OF IT (4.0.0): whether its children are hidden, whether
+  ;;; its clauses are rules, its meta_predicate spec as declared and as its
+  ;;; calls are qualified by, its declarations, its module and its file --
+  ;;; all of which are PI's no more (`coco_pred_strip_lib'). Through 3.93.3
+  ;;; the two bits of the tracer alone went, and a program's own last/2 kept
+  ;;; the library's for the rest. Answers how many clauses were kept.
+  (func coco_pred_keep_muted ((coco_store * st) (coco_machine * m) (size_t pi)) (out int)
         (if (>= pi (-> st npreds)) (return 0))
-        (let ((int kept . 0))
+        (let ((int kept . 0) (size_t kpi . 0)
+              (u64 kn . #'(coco_kept_name m ($ (coco-pred-at (-> st predp) pi) name))))
+          (if (== kn 0) (return 0))
+          (set kpi (coco_pred_make st kn ($ (coco-pred-at (-> st predp) pi) arity)))
+          (if (>= kpi (-> st npreds)) (return 0))
           (for ((size_t i . 0)) (< i ($ (coco-pred-at (-> st predp) pi) nclauses)) ((++ i))
             (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
               (if (and (!= (nth i (-> p muted)) 0) (not (coco_pred_dead p i)))
                   (let ((size_t mark . #'(-> m heap_len))
                         (u64 origin . #'(nth i (-> p origins)))
                         (size_t c . #'(coco_store_get m st (nth i (-> p clauses))))
-                        (size_t h . 0) (size_t bd . 0) (size_t kh . 0) (size_t kpi . 0)
+                        (size_t h . 0) (size_t bd . 0) (size_t kh . 0)
                         (size_t stored . 0))
                     (coco_clause_parts m c (aof h) (aof bd))
                     (set kh (coco_kept_head m h))
                     (if (!= kh 0)
                         (block
-                          ;; the table may move: PI's own entry is not read again here
-                          (set kpi (coco_pred_make st (coco_name_of m kh) (coco_arity m kh)))
-                          (if (< kpi (-> st npreds))
-                              (block
-                                (set stored (coco_store_put st m (? (== bd 0) kh (coco_make2 m ":-" kh bd))))
-                                (if (coco_pred_add_clause st m kpi stored 1 (coco_arg_key m kh) origin 1)
-                                    (block
-                                      (set kept (+ kept 1))
-                                      (set ($ (coco-pred-at (-> st predp) kpi) library) 1)
-                                      (set ($ (coco-pred-at (-> st predp) kpi) own) 0)
-                                      (set ($ (coco-pred-at (-> st predp) kpi) loaded) 1)
-                                      (set ($ (coco-pred-at (-> st predp) kpi) pattrs)
-                                           (bitor ($ (coco-pred-at (-> st predp) kpi) pattrs) attrs))))))))
+                          (set stored (coco_store_put st m (? (== bd 0) kh (coco_make2 m ":-" kh bd))))
+                          (if (coco_pred_add_clause st m kpi stored 1 (coco_arg_key m kh) origin 1)
+                              (set kept (+ kept 1)))))
                     (set (-> m heap_len) mark)))))
+          (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+                (coco_pred * k . #'(aof (coco-pred-at (-> st predp) kpi))))
+            (set (-> k library) 1)
+            (set (-> k own) 0)
+            (set (-> k loaded) 1)
+            ;; 1, 2, 4, 16, 32, 64, 128, 512, 1024 and 4096
+            (set (-> k pattrs) (bitor (-> k pattrs) (bitand (-> p pattrs) 5879)))
+            (set (-> k dynamic) (-> p dynamic))
+            (set (-> k declared) (-> p declared))
+            (set (-> k pmod) (-> p pmod))
+            (set (-> k pfile) (-> p pfile))
+            (set (-> k pline) (-> p pline))
+            (if (== (-> k pmeta) nil) (block (set (-> k pmeta) (-> p pmeta)) (set (-> p pmeta) nil)))
+            (if (== (-> k pmq) nil) (block (set (-> k pmq) (-> p pmq)) (set (-> p pmq) nil))))
           (return kept)))
 
+  ;;; ...AND PI A PREDICATE NOTHING WAS SAID OF (4.0.0), the program's to
+  ;;; say it of: no library's, static, undeclared, its spec and its file gone
+  (func coco_pred_strip_lib ((coco_store * st) (size_t pi))
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
+          (set (-> p library) 0)
+          (set (-> p own) 0)
+          (set (-> p dynamic) 0)
+          (set (-> p declared) 0)
+          (set (-> p pattrs) 0)
+          (set (-> p pmod) 0)
+          (set (-> p pfile) 0)
+          (set (-> p pline) 0)
+          (free (-> p pmeta))
+          (set (-> p pmeta) nil)
+          (free (-> p pmq))
+          (set (-> p pmq) nil)))
+
+  ;;; ---- a library's call of a name the program took -----------------------
+  ;;;
   ;;; A LIBRARY'S CALL OF A NAME A PROGRAM FILE TOOK OVER IS THE SYSTEM'S
-  ;;; (3.1.0): G with each goal in it that calls a taken name made
-  ;;; `system:G' (`coco_colon'), as swipl's library modules call system's
-  ;;; predicate where a user file defined one of its name -- the vendored
-  ;;; aggregate.pl's succ/2 among them. A goal is looked for in a control
-  ;;; structure (`,', `;', `->', `*->', the bar, `\+', not/1, once/1,
-  ;;; ignore/1, call/1) and in the goal arguments of the builtins that run one
-  ;;; (catch/3, findall/3,4, forall/2, aggregate_all/3, bagof/3 and setof/3
-  ;;; past their `^', with_output_to/2 and the three cleanups). G itself
-  ;;; where nothing in it is taken; a goal already qualified is left as it
-  ;;; was written, and so are a variable and a closure (call/N's,
-  ;;; maplist/N's), which the program gives. A goal that runs goals and is
-  ;;; taken itself (forall/2, findall/4, not/1, ignore/1) is made the
-  ;;; system's whole, its goals as well; and an atom goal as any other.
-  ;;; Built on the machine's heap, 256 deep at most.
+  ;;; (3.1.0), as swipl's library modules call system's predicate where a
+  ;;; user file defined one of its name -- the vendored aggregate.pl's
+  ;;; succ/2 among them: made `system:G' (`coco_colon') for a builtin's
+  ;;; name, and G under its kept name for a library's (4.0.0), which is a
+  ;;; plain call. A goal is looked for in a control structure and in every
+  ;;; argument a meta_predicate spec calls a goal (0) or a goal past its
+  ;;; `^'; A CLOSURE OR A GRAMMAR BODY A LIBRARY'S CLAUSE GIVES IS NAMED THE
+  ;;; SAME (4.0.0), the arguments its caller adds counted in -- the
+  ;;; `atom_concat(X)' of a library's maplist/3, the non-terminal of its
+  ;;; phrase/2 -- where through 3.93.3 it was the program's predicate of
+  ;;; the name that was called. The spec is the table's of swipl's
+  ;;; (`coco_libspec_hook'), else the library's own declaration. A goal
+  ;;; already qualified is left as it was written, and so is a variable,
+  ;;; which the caller gives. A builtin's name that runs goals (forall/2,
+  ;;; findall/4, not/1, ignore/1) is made the system's whole, its goals as
+  ;;; well; and an atom goal as any other. Built on the machine's heap, 256
+  ;;; deep at most.
+
+  ;;; T, an atom or a compound whose caller adds K arguments, named as a
+  ;;; library calls it: itself where the name with them is no one's
+  (static)
+  (func coco_sys_name ((coco_machine * m) (coco_store * st) (size_t t) (u32 k)) (out size_t)
+        (let ((u64 nid . #'(coco_name_of m t))
+              (int kind . #'(coco_pred_owned st nid (+ (coco_arity m t) k))))
+          (if (== kind 0) (return t))
+          (if (== kind 1) (return (coco_make2 m ":" (coco_new_atom m "system") t)))
+          (let ((size_t h . #'(coco_kept_head m t)))
+            (return (? (== h 0) t h)))))
+
+  (decl) (func coco_sys_goal ((coco_machine * m) (coco_store * st) (size_t g) (int depth)) (out size_t))
+
+  ;;; argument I of the compound T replaced by A: T itself where A is what
+  ;;; stands there
+  (static)
+  (func coco_sys_arg ((coco_machine * m) (size_t t) (u32 i) (size_t a)) (out size_t)
+        (if (== a (coco_deref m (coco_arg m t i))) (return t))
+        (let ((u32 n . #'(coco_arity m t))
+              (size_t h . #'(coco_push m (nth t (-> m heap)))))
+          (for ((u32 j . 0)) (< j n) ((++ j))
+            (coco_push m (coco-cell REF (? (== j i) a (coco_deref m (coco_arg m t j))))))
+          (return h)))
+
+  ;;; a closure K arguments are added to: a lambda's body, the arguments
+  ;;; its parameters take left out of the count, or a name
+  (static)
+  (func coco_sys_closure ((coco_machine * m) (coco_store * st) (size_t c) (u32 k) (int depth))
+        (out size_t)
+        (set c (coco_deref m c))
+        (if (or (> depth 256) (not (coco_is_callable m c))) (return c))
+        (if (coco_is_compound2 m c ":") (return c))
+        (if (coco_is_compound2 m c "/")
+            (return (coco_sys_arg m c 1 (coco_sys_closure m st (coco_arg m c 1) k (+ depth 1)))))
+        (if (coco_is_compound2 m c ">>")
+            (let ((size_t p . #'(coco_deref m (coco_arg m c 0))) (u32 left . k))
+              (if (coco_is_compound2 m p "/") (set p (coco_deref m (coco_arg m p 1))))
+              (while (and (> left 0) (coco_is_cons m p))
+                (set left (- left 1))
+                (set p (coco_deref m (coco_arg m p 1))))
+              (return (coco_sys_arg m c 1
+                                    (? (== left 0)
+                                       (coco_sys_goal m st (coco_arg m c 1) (+ depth 1))
+                                       (coco_sys_closure m st (coco_arg m c 1) left (+ depth 1)))))))
+        (return (coco_sys_name m st c k)))
+
+  ;;; a grammar body: its control structures walked, a `{}' its goal, a
+  ;;; call//N its closure with the two lists, a list, a string and a
+  ;;; variable as they are, and anything else a non-terminal of two more
+  ;;; arguments
+  (static)
+  (func coco_sys_body ((coco_machine * m) (coco_store * st) (size_t b) (int depth)) (out size_t)
+        (set b (coco_deref m b))
+        (if (or (> depth 256) (not (coco_is_callable m b))) (return b))
+        (if (or (coco_is_nil m b) (coco_is_cons m b)) (return b))
+        (let ((const char * nm . #'(coco_atom_name m (coco_name_of m b)))
+              (u32 n . #'(coco_arity m b)))
+          (if (and (== n 0) (== 0 (strcmp nm "!"))) (return b))
+          (if (and (== n 2) (or (== 0 (strcmp nm ",")) (== 0 (strcmp nm ";")) (== 0 (strcmp nm "|"))
+                                (== 0 (strcmp nm "->")) (== 0 (strcmp nm "*->"))))
+              (block
+                (set b (coco_sys_arg m b 0 (coco_sys_body m st (coco_arg m b 0) (+ depth 1))))
+                (return (coco_sys_arg m b 1 (coco_sys_body m st (coco_arg m b 1) (+ depth 1))))))
+          (if (and (== n 1) (== 0 (strcmp nm "\\+")))
+              (return (coco_sys_arg m b 0 (coco_sys_body m st (coco_arg m b 0) (+ depth 1)))))
+          (if (and (== n 1) (== 0 (strcmp nm "{}")))
+              (return (coco_sys_arg m b 0 (coco_sys_goal m st (coco_arg m b 0) (+ depth 1)))))
+          (if (and (>= n 1) (== 0 (strcmp nm "call")))
+              (return (coco_sys_arg m b 0 (coco_sys_closure m st (coco_arg m b 0) (+ n 1) (+ depth 1)))))
+          (if (== 0 (strcmp nm ":")) (return b))
+          (return (coco_sys_name m st b 2))))
+
+  ;;; the meta_predicate arguments of NID/N, a character each as
+  ;;; lib/swipl-props.cicili writes them: swipl's, else what the library
+  ;;; declared of the predicate, or of the one kept for it; null for none
+  (static)
+  (func coco_sys_spec ((coco_machine * m) (coco_store * st) (u64 nid) (u32 n)) (out const char *)
+        (let ((const char * s . nil) (size_t pi . 0))
+          (if (!= coco_libspec_hook nil) (set s (coco_libspec_hook (coco_atom_name m nid) n)))
+          (if (and (!= s nil) (!= (nth 0 s) (cast char 0))) (return s))
+          (set pi (coco_pred_find st nid n))
+          (if (< pi (-> st npreds))
+              (block
+                (if (== ($ (coco-pred-at (-> st predp) pi) taken) 2) (set pi (coco_pred_kept st m nid n)))
+                (if (< pi (-> st npreds)) (return ($ (coco-pred-at (-> st predp) pi) pmeta)))))
+          (return nil)))
+
   (func coco_sys_goal ((coco_machine * m) (coco_store * st) (size_t g) (int depth)) (out size_t)
         (set g (coco_deref m g))
         (if (> depth 256) (return g))
-        (if (coco-tag-is ATOM (nth g (-> m heap)))
-            (return (? (coco_pred_taken st (coco_name_of m g) 0)
-                       (coco_make2 m ":" (coco_new_atom m "system") g)
-                       g)))
+        (if (coco-tag-is ATOM (nth g (-> m heap))) (return (coco_sys_name m st g 0)))
         (if (not (coco-tag-is FUN (nth g (-> m heap)))) (return g))
         (let ((u64 nid . #'(coco_name_of m g))
               (u32 n . #'(coco_arity m g))
               (const char * nm . #'(coco_atom_name m (coco_name_of m g)))
-              ;; bit I for each argument I that is a goal; CARET when
-              ;; bagof/3's and setof/3's goal is reached past its `^'
-              (u32 mask . 0) (int caret . 0))
+              ;; an argument's character each: `0' a goal, `^' one past its
+              ;; `^', a digit a closure, `/' a grammar body
+              (const char * spec . nil) (int kind . 0))
           (cond
-            ((== n 1)
-             (if (or (== 0 (strcmp nm "\\+")) (== 0 (strcmp nm "not"))
-                     (== 0 (strcmp nm "once")) (== 0 (strcmp nm "ignore"))
-                     (== 0 (strcmp nm "call")))
-                 (set mask 1)))
-            ((== n 2)
-             (cond
-               ((== 0 (strcmp nm ":")) (return g))
-               ((or (== 0 (strcmp nm ",")) (== 0 (strcmp nm ";"))
-                    (== 0 (strcmp nm "->")) (== 0 (strcmp nm "*->"))
-                    (== 0 (strcmp nm "|"))
-                    (== 0 (strcmp nm "forall")) (== 0 (strcmp nm "call_cleanup")))
-                (set mask 3))
-               ((== 0 (strcmp nm "with_output_to")) (set mask 2))))
-            ((== n 3)
-             (cond
-               ((== 0 (strcmp nm "catch")) (set mask 5))
-               ((or (== 0 (strcmp nm "findall")) (== 0 (strcmp nm "aggregate_all"))) (set mask 2))
-               ((or (== 0 (strcmp nm "bagof")) (== 0 (strcmp nm "setof")))
-                (block (set mask 2) (set caret 1)))
-               ((== 0 (strcmp nm "setup_call_cleanup")) (set mask 7))))
-            ((== n 4)
-             (cond
-               ((== 0 (strcmp nm "findall")) (set mask 2))
-               ((== 0 (strcmp nm "setup_call_catcher_cleanup")) (set mask 11)))))
-          (if (== mask 0)
-              (if (coco_pred_taken st nid n)
-                  (return (coco_make2 m ":" (coco_new_atom m "system") g))
-                  (return g)))
-          ;; the goal arguments; the term is made again only where one changed
-          (let ((size_t args [4]) (int changed . 0))
-            (for ((u32 i . 0)) (< i n) ((++ i))
-              (set (nth i args) (coco_deref m (coco_arg m g i)))
-              (if (!= 0 (bitand mask (<< (cast u32 1) i)))
-                  (let ((size_t a . #'(nth i args)) (size_t r . 0))
-                    (if caret
-                        ;; V^G: the goal past every `^'
-                        (let ((size_t vs [64]) (u32 nv . 0))
-                          (while (and (< nv 64) (coco_is_compound2 m a "^"))
-                            (set (nth nv vs) (coco_deref m (coco_arg m a 0)))
-                            (set nv (+ nv 1))
-                            (set a (coco_deref m (coco_arg m a 1))))
-                          (set r (coco_sys_goal m st a (+ depth 1)))
-                          (if (!= r a)
-                              (block
-                                (while (> nv 0)
-                                  (set nv (- nv 1))
-                                  (set r (coco_make2 m "^" (nth nv vs) r)))
-                                (set (nth i args) r)
-                                (set changed 1))))
-                        (block
-                          (set r (coco_sys_goal m st a (+ depth 1)))
-                          (if (!= r a) (block (set (nth i args) r) (set changed 1))))))))
-            (let ((size_t r . #'(? changed (coco_make m nm n args) g)))
-              (if (coco_pred_taken st nid n)
-                  (return (coco_make2 m ":" (coco_new_atom m "system") r)))
-              (return r)))))
+            ((and (== n 2) (== 0 (strcmp nm ":"))) (return g))
+            ((and (== n 2) (or (== 0 (strcmp nm ",")) (== 0 (strcmp nm ";")) (== 0 (strcmp nm "->"))
+                               (== 0 (strcmp nm "*->")) (== 0 (strcmp nm "|"))
+                               (== 0 (strcmp nm "forall")) (== 0 (strcmp nm "call_cleanup"))))
+             (set spec "00"))
+            ((and (== n 1) (or (== 0 (strcmp nm "\\+")) (== 0 (strcmp nm "not"))
+                               (== 0 (strcmp nm "once")) (== 0 (strcmp nm "ignore"))
+                               (== 0 (strcmp nm "call"))))
+             (set spec "0"))
+            ((and (== n 3) (== 0 (strcmp nm "catch"))) (set spec "0?0"))
+            ((and (== n 3) (or (== 0 (strcmp nm "findall")) (== 0 (strcmp nm "aggregate_all"))))
+             (set spec "?0?"))
+            ((and (== n 3) (or (== 0 (strcmp nm "bagof")) (== 0 (strcmp nm "setof")))) (set spec "?^?"))
+            ((and (== n 2) (== 0 (strcmp nm "with_output_to"))) (set spec "?0"))
+            ((and (== n 3) (== 0 (strcmp nm "setup_call_cleanup"))) (set spec "000"))
+            ((and (== n 4) (== 0 (strcmp nm "findall"))) (set spec "?0??"))
+            ((and (== n 4) (== 0 (strcmp nm "setup_call_catcher_cleanup"))) (set spec "00?0"))
+            ;; the head clause/2 asks for, library(error)'s own of the types
+            ;; it knows (4.0.0)
+            ((and (== n 2) (== 0 (strcmp nm "clause")))
+             (let ((size_t hd . #'(coco_deref m (coco_arg m g 0))))
+               (if (and (coco_is_callable m hd) (not (coco_is_compound2 m hd ":"))
+                        (== (coco_pred_owned st (coco_name_of m hd) (coco_arity m hd)) 2))
+                   (set g (coco_sys_arg m g 0 (coco_sys_name m st hd 0))))))
+            (#t (set spec (coco_sys_spec m st nid n))))
+          ;; the arguments that run; the term is made again only where one
+          ;; changed
+          (if (!= spec nil)
+              (for ((u32 i . 0)) (and (< i n) (!= (nth i spec) (cast char 0))) ((++ i))
+                (let ((int ch . #'(cast int (nth i spec)))
+                      (size_t a . #'(coco_deref m (coco_arg m g i))))
+                  (cond
+                    ;; 48 is `0', 49 to 57 `1' to `9', 94 `^' and 47 `/'
+                    ((== ch 48) (set g (coco_sys_arg m g i (coco_sys_goal m st a (+ depth 1)))))
+                    ((and (>= ch 49) (<= ch 57))
+                     (set g (coco_sys_arg m g i (coco_sys_closure m st a (cast u32 (- ch 48)) (+ depth 1)))))
+                    ((== ch 47) (set g (coco_sys_arg m g i (coco_sys_body m st a (+ depth 1)))))
+                    ((== ch 94)
+                     ;; V^G: the goal past every `^'
+                     (let ((size_t vs [64]) (u32 nv . 0) (size_t r . 0) (size_t g0 . 0))
+                       (while (and (< nv 64) (coco_is_compound2 m a "^"))
+                         (set (nth nv vs) (coco_deref m (coco_arg m a 0)))
+                         (set nv (+ nv 1))
+                         (set a (coco_deref m (coco_arg m a 1))))
+                       (set g0 a)
+                       (set r (coco_sys_goal m st a (+ depth 1)))
+                       (if (!= r g0)
+                           (block
+                             (while (> nv 0)
+                               (set nv (- nv 1))
+                               (set r (coco_make2 m "^" (nth nv vs) r)))
+                             (set g (coco_sys_arg m g i r))))))
+                    (#t (block))))))
+          (set kind (coco_pred_owned st nid n))
+          (if (== kind 0) (return g))
+          (return (coco_sys_name m st g 0))))
+
+  ;;; WHETHER THE STORED TERM AT C NAMES ONE THE PROGRAM TOOK (4.0.0): an
+  ;;; atom or a functor whose name's bit is set (`ownbits'), read where it
+  ;;; lies. A clause that names none needs no reading onto the heap, and
+  ;;; nearly every one names none
+  (static)
+  (func coco_sys_mentions ((coco_store * st) (coco_machine * m) (size_t c) (int depth)) (out int)
+        (while 1
+          (set c (coco_store_deref st c))
+          (let ((u64 w . #'(nth c (-> st cells))) (u64 nid . 0) (u32 n . 0))
+            (cond
+              ((coco-tag-is ATOM w) (set nid (coco-payload w)))
+              ((coco-tag-is FUN w)
+               (set nid ($ (nth (cast size_t (coco-payload w)) (-> m functors)) name))
+               (set n ($ (nth (cast size_t (coco-payload w)) (-> m functors)) arity)))
+              (#t (return 0)))
+            (if (!= 0 (bitand (nth (bitand (>> nid 6) 3) (-> st ownbits))
+                              (<< (cast u64 1) (bitand nid 63))))
+                (return 1))
+            (if (== n 0) (return 0))
+            (if (> depth 200) (return 1))
+            (for ((u32 i . 1)) (< i n) ((++ i))
+              (if (coco_sys_mentions st m (+ c (cast size_t i)) (+ depth 1)) (return 1)))
+            (set c (+ c (cast size_t n)))))
+        (return 0))
 
   ;;; EVERY LIBRARY CLAUSE'S CALLS OF A TAKEN NAME MADE THE SYSTEM'S (3.1.0,
   ;;; `coco_pred_take_over'): each clause a library's load made -- muted,
-  ;;; of a predicate no program file defines -- whose body `coco_sys_goal'
-  ;;; changes is put again with that body in its place, its key, origin and
-  ;;; mute as they were and its program dropped (a body part way through
-  ;;; it goes on, as a retracted clause's does). A clause read later is made
-  ;;; so as it is added (`coco_assert_from'). The clauses are read onto the
-  ;;; heap one at a time, and the heap wound back after each.
+  ;;; of a predicate no program file defines, a kept one too -- whose body
+  ;;; `coco_sys_goal' changes is put again with that body in its place, its
+  ;;; key, origin and mute as they were and its program dropped (a body part
+  ;;; way through it goes on, as a retracted clause's does). The clauses are
+  ;;; read onto the heap one at a time, and the heap wound back after each.
+  ;;; ONE WALK FOR ALL THE NAMES TAKEN SINCE THE LAST (4.0.0, `sysdue'),
+  ;;; before the next goal runs, and only the clauses that name one are read
+  ;;; (`coco_sys_mentions'): through 3.93.3 each name taken was a walk, some
+  ;;; four million instructions, and each clause a library read after was
+  ;;; looked through as it was added.
   (func coco_sys_library ((coco_store * st) (coco_machine * m))
+        (set (-> st sysdue) (bitand (-> st sysdue) 2))
+        (if (== (+ (-> st ntaken) (-> st nown)) 0) (return))
         (for ((size_t pi . 0)) (< pi (-> st npreds)) ((++ pi))
           (if (and ($ (coco-pred-at (-> st predp) pi) library) (not ($ (coco-pred-at (-> st predp) pi) own))
                    (not ($ (coco-pred-at (-> st predp) pi) taken)))
               (let ((int touched . 0))
                 (for ((size_t i . 0)) (< i ($ (coco-pred-at (-> st predp) pi) nclauses)) ((++ i))
                   (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
-                    (if (and (!= (nth i (-> p muted)) 0) (not (coco_pred_dead p i)))
+                    (if (and (!= (nth i (-> p muted)) 0) (not (coco_pred_dead p i))
+                             (coco_sys_mentions st m (nth i (-> p clauses)) 0))
                         (let ((size_t mark . #'(-> m heap_len))
                               (size_t c . #'(coco_store_get m st (nth i (-> p clauses))))
                               (size_t h . 0) (size_t bd . 0))
@@ -1196,6 +1390,307 @@
                                       (set touched 1)))))
                           (set (-> m heap_len) mark)))))
                 (if touched (coco_pred_unindex (aof (coco-pred-at (-> st predp) pi))))))))
+
+  ;;; ---- a definition of the program's for a library's name (4.0.0) --------
+
+  ;;; WHETHER THE PROGRAM'S CLAUSES JOIN PI'S, a library's predicate: a hook
+  ;;; swipl declares in user (message_hook/3, file_search_path/2), one a
+  ;;; library of cocolog's declared dynamic or multifile for the program to
+  ;;; fill, one a clause of the program's was given under the library's
+  ;;; module (`pattrs' 8192), and cocolog's own `$' names; and one whose
+  ;;; library is no module -- a file on the library path with no module/2,
+  ;;; library(http) or a program's own, whose predicates swipl loads into
+  ;;; user -- which a second file's clauses join as they join any file's.
+  ;;; WHOSE LIBRARY IT IS is asked of the read under way (READING 1: its
+  ;;; text is met after the program's) or of the predicate: a name of
+  ;;; swipl's table, a compiled-in module's or a preloaded library's
+  ;;; (`noexp', `pattrs' 64), or one a module/2 read gave (`ssu_mod',
+  ;;; `pmod'). The first cut asked none of it, and a fact with_local_clauses/1
+  ;;; asserted took over the one before it (library(cowork)'s crew)
+  (func coco_pred_shared ((coco_store * st) (coco_machine * m) (size_t pi) (int reading)) (out int)
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (const char * s . #'(coco_atom_name m (-> p name)))
+              (const char * home . nil) (int imp . 0))
+          (if (bitand (-> p pattrs) 8192) (return 1))
+          (if (== (cast int (nth 0 s)) 36) (return 1))
+          (if (!= coco_libhome_hook nil) (set home (coco_libhome_hook s (-> p arity) nil (aof imp))))
+          (if (!= home nil) (return (== 0 (strcmp home "user"))))
+          (if (? reading (or (-> st noexp) (!= (-> m ssu_mod) 0))
+                         (or (!= 0 (bitand (-> p pattrs) 64)) (!= (-> p pmod) 0)))
+              (return 0))
+          (set (-> p pattrs) (bitor (-> p pattrs) 8192))
+          (return 1)))
+
+  ;;; WHETHER THE CLAUSE IN HAND WAS GIVEN UNDER A LIBRARY'S MODULE, or
+  ;;; system's (`aqual'): `error:has_type(even, X) :- ...' adds to error's
+  ;;; has_type/2, as swipl's does, where has_type/2 alone is the program's
+  (static)
+  (func coco_own_qualified ((coco_store * st) (coco_machine * m) (size_t pi)) (out int)
+        (if (== (-> st aqual) 0) (return 0))
+        (let ((const char * q . #'(coco_atom_name m (- (-> st aqual) 1)))
+              (const char * home . nil) (int imp . 0)
+              (coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
+          (if (== 0 (strcmp q "user")) (return 0))
+          (if (== 0 (strcmp q "system")) (return 1))
+          (if (!= coco_libhome_hook nil)
+              (set home (coco_libhome_hook (coco_atom_name m (-> p name)) (-> p arity) nil (aof imp))))
+          (if (and (!= home nil) (== 0 (strcmp home q))) (return 1))
+          (return (and (!= coco_libmod_hook nil) (coco_libmod_hook q)))))
+
+  ;;; WHAT THE PROGRAM'S DEFINITION OF PI, one cocolog defines, MEETS OF THE
+  ;;; MODULE IT IS READ INTO (4.0.0): swipl's rule, by how that module
+  ;;; imported the name --
+  ;;;
+  ;;;   not at all                               its own from here on
+  ;;;   with its whole library, use_module/1     its own, and a load warns
+  ;;;   by name, or by a call that autoloaded it refused: `No permission to
+  ;;;                                            redefine imported_procedure'
+  ;;;
+  ;;; -- and an assert, a retract and a retractall/1 (KIND 1) refused of any
+  ;;; imported one, permission_error(modify, static_procedure,
+  ;;; lists:member/2). 1 it goes on; 0 refused, KIND_ERR 2 and the module in
+  ;;; `own_mod', empty for one named by autoload/2 alone, whose module
+  ;;; swipl's error leaves out, and the sentence in `assert_err' for a file's
+  ;;; clause (KIND 0). The warning goes in WARN, for the caller to say once
+  ;;; nothing of the store is in hand.
+  (weak) (cold)
+  (func coco_own_import ((coco_store * st) (coco_machine * m) (size_t pi) (int kind)
+                         (char * warn) (size_t warnlen)) (out int)
+        (let ((const char * name . #'(coco_atom_name m ($ (coco-pred-at (-> st predp) pi) name)))
+              (u32 n . #'($ (coco-pred-at (-> st predp) pi) arity))
+              (const char * into . #'(? (and (> (-> m lreads) 0) (!= (-> m ssu_mod) 0))
+                                        (coco_atom_name m (- (-> m ssu_mod) 1)) nil))
+              (const char * home . nil) (int imp . 0))
+          (if (== coco_libhome_hook nil) (return 1))
+          (if (and (!= into nil) (== 0 (strcmp into "user"))) (set into nil))
+          (set home (coco_libhome_hook name n into (aof imp)))
+          (if (or (== home nil) (== imp 0)) (return 1))
+          (if (or (>= imp 2) (== kind 1))
+              (block
+                (set (-> st kind_err) 2)
+                (snprintf (-> st own_mod) (sizeof (-> st own_mod)) "%s" (? (== imp 3) "" home))
+                (if (== kind 0)
+                    (snprintf (-> st assert_err) 256
+                              "No permission to redefine imported_procedure `%s%s%s/%u'"
+                              (-> st own_mod) (? (== imp 3) "" ":") name (cast unsigned n)))
+                (return 0)))
+          ;; said by the process's first read of a module (`lagain')
+          (if (and (!= warn nil) (not (-> m lagain)))
+              (snprintf warn warnlen "Local definition of %s:%s/%u overrides weak import from %s"
+                        (? (== into nil) "user" into) name (cast unsigned n) home))
+          (return 1)))
+
+  ;;; THE KNOWLEDGE BASE KEEPS THE NAME of PI, which the program defines, for
+  ;;; the processes after this one (4.0.0): a builtin's is no predicate a
+  ;;; call would ever fetch. 1, or 0 refused (`write_err'); a definition that
+  ;;; reaches no knowledge base says nothing, and one told already writes
+  ;;; nothing (`cocolog::declare_dynamic')
+  (weak) (cold)
+  (func coco_own_tell ((coco_store * st) (coco_machine * m) (size_t pi)) (out int)
+        (if (or (== (-> st own) nil) (coco_store_is_muted st)) (return 1))
+        (set (nth 0 (-> st write_err)) (cast char 0))
+        (if (not ((-> st own) st (-> st ctx) (coco_atom_name m ($ (coco-pred-at (-> st predp) pi) name))
+                              ($ (coco-pred-at (-> st predp) pi) arity) 1))
+            (block
+              (if (== (nth 0 (-> st write_err)) (cast char 0))
+                  (snprintf (-> st write_err) 256 "%s" "the knowledge base refused the definition"))
+              (return 0)))
+        (return 1))
+
+  ;;; ...and whether the knowledge base holds a clause of PI, a predicate
+  ;;; read from it: one no mute kept from it
+  (func coco_pred_kb ((coco_pred * p)) (out int)
+        (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+          (if (and (not (coco_pred_dead p i)) (== (nth i (-> p muted)) 0)) (return 1)))
+        (return 0))
+
+  ;;; THE PROGRAM DEFINES PI FOR ITSELF, a builtin's name (TK 1), a
+  ;;; library's predicate (TK 2), or a name nothing here defines yet (TK 3:
+  ;;; `run' reads the program's file before the libraries, and swipl's table
+  ;;; says whether it is a library's), as swipl's user module may: KIND 0 a
+  ;;; clause a file gives, 1 an assert's or a retract's, 2 a declaration's. 1
+  ;;; the clause goes on, to PI -- the program's alone now, or shared -- and
+  ;;; 0 refused, as `coco_own_import' says, or the knowledge base would not
+  ;;; keep the name (`write_err').
+  ;;;
+  ;;; NEVER A ROW THE KNOWLEDGE BASE KEPT: whose the name is, the knowledge
+  ;;; base says itself, before the first goal (`owned'), and a row of a name
+  ;;; it says nothing of -- one 3.93.3 wrote -- joins the library's clauses,
+  ;;; as it did there, until the file is consulted again. The first cut took
+  ;;; the name over at the row, which a fetch brings in the middle of the
+  ;;; call that asked for it: `permutation([1,2], P)' over such a knowledge
+  ;;; base, its library's select/3 in hand, ran the program's select/3 and
+  ;;; failed, and a fetch that failed after its first row left the rows it
+  ;;; had read as all there were
+  (weak) (cold)
+  (func coco_assert_own ((coco_store * st) (coco_machine * m) (size_t pi) (int tk) (int kind)
+                         (char * warn) (size_t warnlen)) (out int)
+        (let ((const char * name . #'(coco_atom_name m ($ (coco-pred-at (-> st predp) pi) name)))
+              (u32 n . #'($ (coco-pred-at (-> st predp) pi) arity)))
+          ;; taken already, its definition gone and the library's called
+          ;; since (`coco_own_gone_step'): the import alone is asked
+          (if (!= ($ (coco-pred-at (-> st predp) pi) taken) 0)
+              (block
+                (if (!= (coco_pred_meant st m pi) pi)
+                    (return (coco_own_import st m pi kind warn warnlen)))
+                (return 1)))
+          (if (== tk 3)
+              (let ((const char * home . nil) (int imp . 0))
+                (if (!= coco_libhome_hook nil) (set home (coco_libhome_hook name n nil (aof imp))))
+                (if (== home nil) (return 1))
+                (set tk 2)))
+          (if (== tk 2)
+              (block
+                (if (coco_pred_shared st m pi 0) (return 1))
+                (if (coco_own_qualified st m pi)
+                    (block (set ($ (coco-pred-at (-> st predp) pi) pattrs)
+                                (bitor ($ (coco-pred-at (-> st predp) pi) pattrs) 8192))
+                           (return 1)))))
+          ;; an assert or a retract over the knowledge base's own clauses of
+          ;; it is asked of no import: a call of them imported nothing of the
+          ;; library's, as the program sees it
+          (if (not (and (== kind 1) (coco_pred_kb (aof (coco-pred-at (-> st predp) pi)))))
+              (if (not (coco_own_import st m pi kind warn warnlen)) (return 0)))
+          (if (not (coco_own_tell st m pi)) (return 0))
+          ;; at once in a goal, whose engine goes on over the libraries'
+          ;; clauses; at the next goal's start in a read, for all its names
+          (coco_pred_take_over st m pi tk (or (== kind 1) (== (-> m lreads) 0)))
+          (if (and (> (-> m lreads) 0) (!= (-> m ssu_mod) 0)) (coco_pred_note_mod st m pi))
+          (return 1)))
+
+  ;;; WHETHER THE PROGRAM DEFINED PI, which no library has yet: a clause no
+  ;;; library's read gave, or a declaration no library's made (`dynamic',
+  ;;; multifile/1; `pattrs' 8192 is a library's own)
+  (static)
+  (func coco_pred_progs ((coco_pred * p)) (out int)
+        (if (bitand (-> p pattrs) 8192) (return 0))
+        (if (or (-> p dynamic) (bitand (-> p declared) 2)) (return 1))
+        (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+          (if (and (not (coco_pred_dead p i)) (or (== (nth i (-> p muted)) 0) (-> p own))) (return 1)))
+        (return 0))
+
+  ;;; A LIBRARY'S DECLARATION OF PI (4.0.0) is the kept predicate's where
+  ;;; the program defines the name, as its clauses are: the predicate to
+  ;;; declare. One that opens PI to the program (SHARES: dynamic/1,
+  ;;; multifile/1, thread_local/1) marks it shared instead, and both sides'
+  ;;; clauses stand in it -- but a predicate a library module of swipl's
+  ;;; defines, error's has_type/2, which the program adds to by its module
+  (func coco_lib_decl ((coco_store * st) (coco_machine * m) (size_t pi) (int shares)) (out size_t)
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (const char * home . nil) (int imp . 0) (u64 kn . 0) (size_t kpi . 0))
+          (if (bitand (-> p pattrs) 8192) (return pi))
+          (if (!= coco_libhome_hook nil)
+              (set home (coco_libhome_hook (coco_atom_name m (-> p name)) (-> p arity) nil (aof imp))))
+          (if (and shares (and (== (-> p taken) 0) (or (== home nil) (== 0 (strcmp home "user")))))
+              (block (set (-> p pattrs) (bitor (-> p pattrs) 8192)) (return pi)))
+          (if (== (-> p taken) 0)
+              (block
+                ;; a library's from here on, though no clause has come: its
+                ;; `:- multifile error:has_type/2' read as the program's, the
+                ;; first cut took the name over at library(assoc)'s own clause
+                (if (or (and (-> p library) (not (-> p own))) (not (coco_pred_progs p)))
+                    (block (set (-> p library) 1) (return pi)))
+                (if (coco_pred_shared st m pi 1) (return pi))
+                (coco_pred_take_over st m pi 2 0)))
+          (set kn (coco_kept_name m ($ (coco-pred-at (-> st predp) pi) name)))
+          (if (== kn 0) (return pi))
+          (set kpi (coco_pred_make st kn ($ (coco-pred-at (-> st predp) pi) arity)))
+          (return (? (>= kpi (-> st npreds)) pi kpi))))
+
+  ;;; A LIBRARY'S CLAUSE FOR PI, WHICH THE PROGRAM HAS (4.0.0): its HEAD
+  ;;; under the kept name, where the clause goes; 0 where the clause joins
+  ;;; PI after all -- a hook's, one the library's own declaration opens, one
+  ;;; given under user, system or prolog -- and -1 for no memory. `run' reads
+  ;;; the program's file before the libraries, so its definition is met here
+  ;;; first by the library's clause, and taken over then
+  (weak) (cold)
+  (func coco_lib_clause ((coco_store * st) (coco_machine * m) (size_t pi) (size_t head)) (out size_t)
+        (let ((size_t kh . 0))
+          (if (== ($ (coco-pred-at (-> st predp) pi) taken) 0)
+              (block
+                (if (not (coco_pred_progs (aof (coco-pred-at (-> st predp) pi)))) (return 0))
+                (if (!= (-> st aqual) 0)
+                    (let ((const char * q . #'(coco_atom_name m (- (-> st aqual) 1))))
+                      (if (or (== 0 (strcmp q "user")) (== 0 (strcmp q "system")) (== 0 (strcmp q "prolog")))
+                          (return 0))))
+                (if (coco_pred_shared st m pi 1) (return 0))
+                ;; the knowledge base's program defined it: the processes
+                ;; after this one are told, as of a definition a library's
+                ;; came before (`coco_assert_own')
+                (if (and (!= (-> st own) nil) (coco_pred_kb (aof (coco-pred-at (-> st predp) pi))))
+                    ((-> st own) st (-> st ctx) (coco_atom_name m ($ (coco-pred-at (-> st predp) pi) name))
+                                 ($ (coco-pred-at (-> st predp) pi) arity) 1))
+                (coco_pred_take_over st m pi 2 0)))
+          (set (-> st sysdue) (bitor (-> st sysdue) 1))
+          (set kh (coco_kept_head m head))
+          (return (? (== kh 0) (cast size_t -1) kh))))
+
+  ;;; THE PREDICATE A CALL OF PI'S NAME RUNS (4.0.0): the one kept for the
+  ;;; library where the program took the name and its definition is gone --
+  ;;; its file read again no longer says it -- but for one abolish/1 took
+  ;;; away, whose call raises; else PI itself
+  (func coco_pred_meant ((coco_store * st) (coco_machine * m) (size_t pi)) (out size_t)
+        (if (or (>= pi (-> st npreds)) (== (+ (-> st ntaken) (-> st nown)) 0)) (return pi))
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))) (size_t k . 0))
+          (if (or (== (-> p taken) 0) (!= (bitand (-> p pattrs) 16384) 0)) (return pi))
+          (if (or (-> p dynamic) (or (!= (-> p declared) 0) (!= (coco_pred_live p) 0))) (return pi))
+          (set k (coco_pred_kept st m (-> p name) (-> p arity)))
+          (if (or (>= k (-> st npreds)) (== (coco_pred_live (aof (coco-pred-at (-> st predp) k))) 0))
+              (return pi))
+          (return k)))
+
+  ;;; A NAME THE KNOWLEDGE BASE SAYS ITS PROGRAM TOOK (4.0.0, `owned'):
+  ;;; NID/N the program's before anything calls it, a builtin's or a
+  ;;; library's, its clauses the rows its first call fetches -- a library's
+  ;;; that is not loaded here yet among them, whose helper/1 the program that
+  ;;; consulted has beside it: its clauses go under the kept name when they
+  ;;; come. Asked whose the name is as a definition's is
+  ;;; (`coco_pred_shared'), the first cut found no library's, marked it
+  ;;; shared, and the next process joined the two. Not a hook of user's, nor
+  ;;; one a library here opened to the program
+  (func coco_own_learn ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n))
+        (let ((int claim . #'(coco_claim_kind m nid n)) (size_t pi . 0)
+              (const char * home . nil) (int imp . 0))
+          (if (== claim 2) (return))
+          (set pi (coco_pred_make st nid n))
+          (if (>= pi (-> st npreds)) (return))
+          (if (!= ($ (coco-pred-at (-> st predp) pi) taken) 0) (return))
+          (if (!= 0 (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 8192)) (return))
+          (if (!= coco_libhome_hook nil) (set home (coco_libhome_hook (coco_atom_name m nid) n nil (aof imp))))
+          (if (and (!= home nil) (== 0 (strcmp home "user"))) (return))
+          (coco_pred_take_over st m pi (? (== claim 1) 1 2) 0)
+          (set ($ (coco-pred-at (-> st predp) pi) pattrs)
+               (bitor ($ (coco-pred-at (-> st predp) pi) pattrs) 32768))))
+
+  ;;; A LOADED OBJECT'S C PREDICATES THE PROGRAM DEFINED BEFORE THE OBJECT WAS
+  ;;; LOADED (4.0.0) stay the program's, as one it defines after is
+  ;;; (`coco_claim_kind'): NAMES the object's, `Name\0Arity\0' each
+  ;;; (lib/module.cicili). Asked as this store reads the module, so a
+  ;;; thread's store asks for its own clauses. Through 3.93.3 the object's
+  ;;; dispatcher answered every call, whichever came first. One the knowledge
+  ;;; base said is taken before the object was here (`coco_own_learn') was a
+  ;;; library's name till now, and is a C predicate's from here on
+  (func coco_own_names ((coco_store * st) (coco_machine * m) (const char * names))
+        (let ((const char * p . names))
+          (if (== p nil) (return))
+          (while (!= (nth 0 p) (cast char 0))
+            (let ((const char * nm . p) (long ar . 0) (size_t pi . 0))
+              (set p (+ p (+ (strlen p) 1)))
+              (set ar (strtol p nil 10))
+              (set p (+ p (+ (strlen p) 1)))
+              (set pi (coco_pred_find st (coco_intern m nm) (cast u32 ar)))
+              (if (and (< pi (-> st npreds)) (== ($ (coco-pred-at (-> st predp) pi) taken) 2))
+                  (block
+                    (set ($ (coco-pred-at (-> st predp) pi) taken) 0)
+                    (set (-> st nown) (- (-> st nown) 1))
+                    (coco_pred_take_over st m pi 1 0)
+                    continue))
+              (if (and (< pi (-> st npreds)) (== ($ (coco-pred-at (-> st predp) pi) taken) 0)
+                       (coco_pred_progs (aof (coco-pred-at (-> st predp) pi))))
+                  (block
+                    (if (and (!= (-> st own) nil) (coco_pred_kb (aof (coco-pred-at (-> st predp) pi))))
+                        ((-> st own) st (-> st ctx) nm (cast u32 ar) 1))
+                    (coco_pred_take_over st m pi 1 0)))))))
 
   (func coco_assert ((coco_store * st) (coco_machine * m) (size_t clause) (int at_end)) (out int)
         (return (coco_assert_from st m clause at_end 0 nil 0 nil)))
@@ -1782,7 +2277,7 @@
         (let ((size_t t) (size_t mark . #'(-> m heap_len)) (size_t r0 . #'(coco_refusals))
               (int ok . 1))
           (cond
-            ((not (coco_read_term_from m body (aof t)))
+            ((not (coco_read_canonical m body (aof t)))
              (if (!= (coco_refusals) r0)
                  (block (snprintf why whylen "no memory to read the row at ordinal %lld" (cast llong ord))
                         (set (cof oom) 1))
@@ -1867,6 +2362,9 @@
   (static)
   (func coco_ssu_last ((coco_store * st) (coco_machine * m) (size_t pi) (u64 mod)) (out size_t)
         (let ((u64 nid . #'($ (coco-pred-at (-> st predp) pi) name))
+              ;; the name G is made under: a library's kept under another
+              ;; (4.0.0) is said by its own, and by swipl's below
+              (u64 gn . #'(coco_kept_plain m ($ (coco-pred-at (-> st predp) pi) name)))
               (u32 n . #'($ (coco-pred-at (-> st predp) pi) arity))
               (size_t h . 0) (size_t g . 0) (size_t md . 0) (size_t fc . 0)
               (size_t rmod . 0) (int hasmod . 0))
@@ -1878,7 +2376,9 @@
                  (set (nth (+ h (+ (cast size_t i) 1)) (-> m heap))
                       (coco-cell REF (+ h (+ (cast size_t i) 1)))))))
           (set g h)
-          (if (coco_frame_ctx m nid n (aof fc))
+          ;; the program's own rules of a library's name are the program's
+          ;; (4.0.0): user's max_member/3, no lists:max_member/3
+          (if (and (== ($ (coco-pred-at (-> st predp) pi) taken) 0) (coco_frame_ctx m nid n (aof fc)))
               (let ((size_t ind . #'(coco_deref m (coco_arg m fc 0))))
                 (if (coco_is_compound2 m ind ":")
                     (block
@@ -1890,14 +2390,16 @@
                           (size_t sa . #'(coco_deref m (coco_arg m ind 1))))
                       (if (and (coco-tag-is ATOM (nth sn (-> m heap)))
                                (coco-is-int (nth sa (-> m heap)))
-                               (== (coco_int_val m (nth sa (-> m heap))) (cast i64 n))
-                               (!= (coco_name_of m sn) nid))
-                          (block
-                           (set g (coco_push_struct_raw
-                                   m (coco-cell FUN (coco_functor_id m (coco_name_of m sn) n)) n))
-                           (for ((u32 i . 0)) (< i n) ((++ i))
-                             (set (nth (+ g (+ (cast size_t i) 1)) (-> m heap))
-                                  (coco-cell REF (+ h (+ (cast size_t i) 1)))))))))))
+                               (== (coco_int_val m (nth sa (-> m heap))) (cast i64 n)))
+                          (set gn (coco_name_of m sn)))))))
+          (if (!= gn nid)
+              (if (== n 0)
+                  (set g (coco_new_atom_id m gn))
+                  (block
+                   (set g (coco_push_struct_raw m (coco-cell FUN (coco_functor_id m gn n)) n))
+                   (for ((u32 i . 0)) (< i n) ((++ i))
+                     (set (nth (+ g (+ (cast size_t i) 1)) (-> m heap))
+                          (coco-cell REF (+ h (+ (cast size_t i) 1))))))))
           (cond ((== mod (cast u64 -1)) (set md (coco_new_var m)))
                 (hasmod (set md rmod))
                 ((== mod 0) (set md (coco_new_atom m "user")))
@@ -2347,7 +2849,11 @@
             (coco-unqualify qh qmod hasq)
             (if hasq (set qh (coco_hook_head m qmod qh)))
             (if (!= qh h0)
-                (set clause (? (== qb 0) qh (coco_make2 m ":-" qh qb))))))
+                (set clause (? (== qb 0) qh (coco_make2 m ":-" qh qb))))
+            ;; the innermost module named, which says whose predicate a
+            ;; library's name is (4.0.0, `coco_own_qualified')
+            (set (-> st aqual) (? (and hasq (coco-tag-is ATOM (nth (coco_deref m qmod) (-> m heap))))
+                                  (+ (coco_name_of m (coco_deref m qmod)) 1) 0))))
 
         ;; the head decides which predicate this belongs to
         (let ((size_t head . clause) (int claim . 0) (size_t src . clause))
@@ -2375,37 +2881,30 @@
           ;; ISO one -- before the predicate is touched, and reported in
           ;; swipl's words as a clause too long for a row is -- and takes
           ;; any other over (`coco_pred_take_over', below). A library's
-          ;; clause is muted and asks nothing -- but one for a predicate
-          ;; taken over already is the kept predicate's (3.58.1,
-          ;; `coco_kept_head'), as the take-over put the library's there (a
-          ;; module's half is read at a query's start, which can come after
-          ;; `run' consulted the program; through 3.58.0 it was left out);
-          ;; neither does an assert, as the store keeps facts under a
-          ;; builtin's name (`number(dos)').
-          (if (and (coco_store_is_muted st) (not (-> st ownload)) (!= (-> st ntaken) 0)
-                   (coco_pred_taken st (coco_name_of m head) (coco_arity m head)))
-              (let ((size_t kh . #'(coco_kept_head m head)))
-                (if (== kh 0) (return 1))
-                (set clause (? (== head clause) kh (coco_make2 m ":-" kh (coco_arg m clause 1))))
-                (set head kh)))
-          ;; and a library's call of a taken name is the system's
-          ;; (`coco_sys_goal'): a module's half read at a query's start, a
-          ;; library loaded after the program took the name over
-          (if (and (coco_store_is_muted st) (not (-> st ownload)) (!= (-> st ntaken) 0)
-                   (!= head clause))
-              (let ((size_t bd . #'(coco_deref m (coco_arg m clause 1)))
-                    (size_t nb . #'(coco_sys_goal m st (coco_arg m clause 1) 0)))
-                (if (!= nb bd)
-                    (set clause (coco_make2 m ":-" (coco_arg m clause 0) nb)))))
+          ;; clause is muted and asks nothing; neither does an assert, as
+          ;; the store keeps facts under a builtin's name (`number(dos)').
           (if (and (!= origin 0) (or (not (coco_store_is_muted st)) (-> st ownload)))
               (block
-                (set claim (coco_claim_kind m (coco_name_of m head) (coco_arity m head)))
+                ;; asked once for the clauses a file gives a predicate
+                ;; together (4.0.0): of a name nothing claims, till a module
+                ;; is registered
+                (if (not (and (== (-> st clnid) (+ (coco_name_of m head) 1))
+                              (and (== (-> st cln) (coco_arity m head))
+                                   (== (-> st clgen) coco_claims_gen))))
+                    (block
+                      (set claim (coco_claim_kind m (coco_name_of m head) (coco_arity m head)))
+                      (set (-> st clnid) (? (== claim 0) (+ (coco_name_of m head) 1) 0))
+                      (set (-> st cln) (coco_arity m head))
+                      (set (-> st clgen) coco_claims_gen)))
                 ;; one redefine_system_predicate/1 named (`redef'): taken over
                 ;; as any other, but a construct, which a clause never reaches
                 (if (== claim 2)
                     (let ((size_t rp . #'(coco_pred_find st (coco_name_of m head) (coco_arity m head))))
                       (if (and (< rp (-> st npreds)) ($ (coco-pred-at (-> st predp) rp) redef))
                           (set claim (? (coco_is_construct m (coco_name_of m head)) 0 1)))))
+                ;; a row a store written before kept of one is the program's
+                ;; still, beside the library's clauses (4.0.0)
+                (if (and (== claim 2) (-> st nomove)) (set claim 0))
                 (if (== claim 2)
                     (coco-assert-refused "No permission to modify static procedure `%s'"))))
 
@@ -2464,6 +2963,26 @@
                 (int ssu . 0) (int shape . 0) (size_t lx . #'(cast size_t -1))
                 (int isrule . 0))
             (if (>= pi (-> st npreds)) (return 0))
+            ;; A LIBRARY'S CLAUSE FOR A NAME THE PROGRAM HAS IS THE KEPT
+            ;; PREDICATE'S (4.0.0, `coco_lib_clause'; for a builtin's name
+            ;; since 3.58.1, `coco_kept_head'), whichever was read first; and
+            ;; its body may call one by its name, so the walk that renames
+            ;; those calls is due (`coco_sys_library'). A read's: an assert
+            ;; with_local_clauses/1 mutes is the program's
+            (if (and (coco_store_is_muted st) (and (not (-> st ownload)) (> (-> m lreads) 0)))
+                (let ((coco_pred * lp . #'(aof (coco-pred-at (-> st predp) pi))))
+                  (if (!= (+ (-> st ntaken) (-> st nown)) 0) (set (-> st sysdue) (bitor (-> st sysdue) 1)))
+                  (if (or (!= (-> lp taken) 0)
+                          (and (or (not (-> lp library)) (-> lp own))
+                               (or (!= (-> lp nclauses) 0) (-> lp dynamic) (-> lp declared))))
+                      (let ((size_t kh . #'(coco_lib_clause st m pi head)))
+                        (if (== kh (cast size_t -1)) (return 1))
+                        (if (!= kh 0)
+                            (block
+                              (set clause (? (== head clause) kh (coco_make2 m ":-" kh (coco_arg m clause 1))))
+                              (set head kh)
+                              (set pi (coco_pred_make st (coco_name_of m head) (coco_arity m head)))
+                              (if (>= pi (-> st npreds)) (return 0))))))))
             ;; a read under a module/2 (its `ssu_mod', 0 outside every read)
             ;; names the predicate's module, if its first clause is that
             ;; read's (3.26.0)
@@ -2530,6 +3049,31 @@
                                 (coco_atom_name m (coco_name_of m head)) (coco_arity m head)
                                 (-> st fetch_err))
                       (return 0))))
+            ;; THE PROGRAM'S DEFINITION OF A BUILTIN'S NAME, OR OF A
+            ;; LIBRARY'S PREDICATE, IS ITS OWN FROM HERE ON (3.1.0; a
+            ;; library's 4.0.0, `coco_assert_own'): ahead of the builtin, and
+            ;; apart from the library's clauses, which are kept as they stand
+            ;; for the library's own calls (3.58.1, `coco_pred_keep_muted').
+            ;; A clause a file gives, and one an assert does; a library's own
+            ;; read gives its predicates' clauses and takes nothing over, and
+            ;; a row the knowledge base kept (`nomove') says nothing of the
+            ;; name
+            (if (and (not (-> st nomove))
+                     (or (== ($ (coco-pred-at (-> st predp) pi) taken) 0)
+                         (!= 0 (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 32768)))
+                     (or (== claim 1)
+                         (and (or (== ($ (coco-pred-at (-> st predp) pi) nclauses) 0)
+                                  (and ($ (coco-pred-at (-> st predp) pi) library)
+                                       (not ($ (coco-pred-at (-> st predp) pi) own))))
+                              (or (not (coco_store_is_muted st))
+                                  (or (-> st ownload) (and (== origin 0) (== (-> m lreads) 0)))))))
+                (if (not (coco_assert_own st m pi
+                                          (? (== claim 1) 1
+                                             (? (coco-lib-static (coco-pred-at (-> st predp) pi)) 2 3))
+                                          (? (== origin 0) 1 0)
+                                          (? (== seen nil) nil (-> seen ownw))
+                                          (sizeof (-> seen ownw))))
+                    (return 0)))
             ;; THE UNIFICATIONS THAT BEGIN THE BODY GO INTO THE HEAD OF A
             ;; STATIC PREDICATE'S CLAUSE (3.15.0), as swipl's compiler takes
             ;; them: a file's (a library's carries its file), and the first an
@@ -2547,12 +3091,6 @@
                       (block
                         (set clause nc)
                         (set head (coco_deref m (coco_arg m clause 0)))))))
-            ;; the program's from here on, ahead of the builtin (3.1.0), the
-            ;; library's clauses kept with its attributes as they stand
-            ;; (3.58.1, `coco_pred_keep_muted'), which this clause decides
-            ;; again below
-            (if (and (== claim 1) (not ($ (coco-pred-at (-> st predp) pi) taken)))
-                (coco_pred_take_over st m pi head (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 96)))
             ;; A PREDICATE A READ DEFINES UNDER generate_debug_info FALSE
             ;; HIDES ITS CHILDREN FROM THE TRACER (3.27.0, `pattrs' 32,
             ;; swipl's HIDE_CHILDS): its first clause decides, as swipl's
@@ -2721,7 +3259,10 @@
             (if (and (coco_store_is_muted st) (not ($ (coco-pred-at (-> st predp) pi) library)))
                 (block
                   (set ($ (coco-pred-at (-> st predp) pi) library) 1)
-                  (set ($ (coco-pred-at (-> st predp) pi) own) (-> st ownload))
+                  ;; the program's of a name it took, whatever muted the store
+                  ;; (with_local_clauses/1, 4.0.0)
+                  (set ($ (coco-pred-at (-> st predp) pi) own)
+                       (or (-> st ownload) (!= ($ (coco-pred-at (-> st predp) pi) taken) 0)))
                   ;; AND THE PRE-WARM ANSWERS FOR IT. `loaded' stays 0 here
                   ;; otherwise -- the comment above says why -- but when the
                   ;; process has already asked the backend about this exact
@@ -2754,56 +3295,39 @@
                       (return 0))))
             (return 1))))
 
-  ;;; What a `:- if(G)' may ask, read below the engine. A directive takes
-  ;;; effect while the file is still being read, so the condition cannot be
-  ;;; run as a goal -- the same bind that makes `op/3' a special case. What
-  ;;; the vendored SWI libraries actually probe is whether some VM intrinsic
-  ;;; exists (`current_predicate(\'$btree_find_node\'/5)' in assoc.pl), and
-  ;;; THAT is answered as the goal answers it (`coco_pred_current', 3.31.0):
-  ;;; the system's predicate, or one the program defines -- through 3.30.0
-  ;;; any entry of the store, which held no system's predicate, so assoc.pl
-  ;;; kept its single-sided get_assoc/3 where swipl keeps the C walk's. So:
-  ;;; `true', `fail'/`false', `\+'/1, and `current_predicate(Name/Arity)'.
-  ;;; Anything else is refused by name rather than guessed at.
+  ;;; A CONDITION ANSWERED WITH NO ENGINE: what the vendored SWI libraries
+  ;;; ask at every start, whether some VM intrinsic exists
+  ;;; (`current_predicate('$btree_find_node'/5)' in assoc.pl), answered as the
+  ;;; goal answers it (`coco_pred_current', 3.31.0: the system's predicate, or
+  ;;; one the program defines -- through 3.30.0 any entry of the store, which
+  ;;; held no system's predicate, so assoc.pl kept its single-sided
+  ;;; get_assoc/3 where swipl keeps the C walk's), and with it `true', `fail'
+  ;;; and `false', and `\+'/1 of any of these. 1 holds, 0 does not, -1 a goal
+  ;;; to run (`coco_consult_cond').
   (static)
-  (func coco_cond_eval ((coco_store * st) (coco_machine * m) (size_t g)
-                        (int * truth) (char * err) (size_t errlen)) (out int)
+  (func coco_cond_quick ((coco_store * st) (coco_machine * m) (size_t g)) (out int)
         (set g (coco_deref m g))
-        (if (not (coco_is_callable m g))
-            (block (snprintf err errlen "if: the condition must be callable") (return 0)))
+        (if (not (coco_is_callable m g)) (return -1))
         (let ((const char * name . #'(coco_atom_name m (coco_name_of m g)))
               (u32 n . #'(coco_arity m g)))
-          (if (and (== n 0) (== 0 (strcmp name "true")))
-              (block (set (cof truth) 1) (return 1)))
-          (if (and (== n 0) (or (== 0 (strcmp name "fail")) (== 0 (strcmp name "false"))))
-              (block (set (cof truth) 0) (return 1)))
+          (if (and (== n 0) (== 0 (strcmp name "true"))) (return 1))
+          (if (and (== n 0) (or (== 0 (strcmp name "fail")) (== 0 (strcmp name "false")))) (return 0))
           (if (and (== n 1) (== 0 (strcmp name "\\+")))
-              (block (if (not (coco_cond_eval st m (coco_arg m g 0) truth err errlen))
-                         (return 0))
-                     (set (cof truth) (? (== (cof truth) 0) 1 0))
-                     (return 1)))
+              (let ((int r . #'(coco_cond_quick st m (coco_arg m g 0))))
+                (return (? (< r 0) -1 (? (== r 0) 1 0)))))
           (if (and (== n 1) (== 0 (strcmp name "current_predicate")))
               (let ((size_t spec . #'(coco_deref m (coco_arg m g 0))))
-                (if (or (not (coco_is_callable m spec)) (!= (coco_arity m spec) 2)
-                        (!= 0 (strcmp (coco_atom_name m (coco_name_of m spec)) "/")))
-                    (block (snprintf err errlen "if: current_predicate wants Name/Arity")
-                           (return 0)))
-                (let ((size_t nm . #'(coco_deref m (coco_arg m spec 0)))
-                      (size_t ar . #'(coco_deref m (coco_arg m spec 1))))
-                  (if (or (not (coco_is_callable m nm)) (!= (coco_arity m nm) 0))
-                      (block (snprintf err errlen "if: current_predicate wants an atom name")
-                             (return 0)))
-                  (let ((u64 c . #'(nth ar (-> m heap))))
-                    (if (not (coco-is-int c))
-                        (block (snprintf err errlen "if: current_predicate wants an integer arity")
-                               (return 0)))
-                    ;; an arity past 32 bits names no predicate (2.0.0)
-                    (if (coco-tag-is BIG c) (block (set (cof truth) 0) (return 1)))
-                    (set (cof truth) (coco_pred_current st m (coco_name_of m nm)
-                                                        (cast u32 (coco-signed-payload c))))
-                    (return 1)))))
-          (snprintf err errlen "if: cannot decide `%s/%u' while reading" name n)
-          (return 0)))
+                (if (coco_is_compound2 m spec "/")
+                    (let ((size_t nm . #'(coco_deref m (coco_arg m spec 0)))
+                          (size_t ar . #'(coco_deref m (coco_arg m spec 1))))
+                      ;; an arity that names a predicate: 0 to 255 here, any
+                      ;; other the goal's to answer
+                      (if (and (coco-tag-is ATOM (nth nm (-> m heap)))
+                               (coco-tag-is INT (nth ar (-> m heap))))
+                          (let ((i64 a . #'(coco_int_val m (nth ar (-> m heap)))))
+                            (if (and (>= a 0) (<= a 255))
+                                (return (? (coco_pred_current st m (coco_name_of m nm) (cast u32 a)) 1 0)))))))))
+          (return -1)))
 
   ;;; CONSULTING A FILE REPLACES THE CLAUSES IT PUT THERE LAST TIME. Every
   ;;; clause read here is owned by the file, under its REAL path -- so
@@ -2874,6 +3398,134 @@
                                   (? (== owner nil) 0 (+ (coco_intern m owner) 1))
                                   reread reread err errlen)))
 
+  ;;; A READ'S CLAUSE STORED (3.92.3), and then the not-together warning its
+  ;;; store kept in SEEN (`coco_reload_for') said, where the load stands
+  ;;; between two steps and the report may be a declared wait
+  ;;; (`coco_load_message'): before the store's refusal or the compiler's
+  ;;; warnings of the clause, as it was said through 3.92.2
+  (static)
+  (func coco_consult_store ((coco_store * st) (coco_machine * m) (size_t t)
+                            (u64 oid) (const char * origin) (int at)
+                            (coco_origin_seen * seen)) (out int)
+        (let ((int ok . #'(coco_assert_from st m t 1 oid origin at seen)))
+          ;; and that a definition overrides a weak import (4.0.0,
+          ;; `coco_assert_own'), kept the same
+          (if (and (!= seen nil) (!= (nth 0 (-> seen ownw)) (cast char 0)))
+              (block (coco_load_message "Warning" origin at (-> seen ownw))
+                     (set (nth 0 (-> seen ownw)) (cast char 0))))
+          (if (and (!= seen nil) (!= (nth 0 (-> seen ntw)) (cast char 0)))
+              (block (coco_load_message "Warning" origin at (-> seen ntw))
+                     (set (nth 0 (-> seen ntw)) (cast char 0))))
+          (return ok)))
+
+  ;;; ---- which predicates a file defined in the knowledge base (4.0.0) ----
+  ;;;
+  ;;; A CONSULT TAKES WHAT ITS FILE NO LONGER SAYS OUT OF THE KNOWLEDGE BASE
+  ;;; TOO. `coco_consult_forget_rest', below, walks the predicates THIS
+  ;;; PROCESS HOLDS, and a process that consults a file reads of the
+  ;;; knowledge base what the new text defines, and nothing of a predicate it
+  ;;; dropped: through 3.93.3 `cocolog run f.pl main' after an edit that took
+  ;;; q/1 out of f.pl went on answering q/1 from the rows of the text before,
+  ;;; in that process and in every one after it. So the knowledge base keeps
+  ;;; what each file defined, as the facts '$defs:HASH'(Name, Arity), HASH
+  ;;; the file's real path's (FNV-1a, 64 bits): a consult reads them as it
+  ;;; ends, fetches each predicate they name that this read did not define,
+  ;;; for the walk to take the file's clauses out of, and writes them again
+  ;;; where they changed -- one fetch of one small predicate a consult, where
+  ;;; a search of the rows by their file would read them all. A read that did
+  ;;; not reach the text's end drops nothing, and adds what it defined. A
+  ;;; store written through 3.93.3 has no such facts till its files are
+  ;;; consulted again: what such a consult no longer says, it cannot name
+  ;;; (`cocolog forget NAME ARITY').
+
+  ;;; whether NAME is one of cocolog's own in a knowledge base: `$own:' or
+  ;;; `$defs:' first (36 is `$')
+  (func coco_kb_private ((const char * name)) (out int)
+        (if (!= (cast int (nth 0 name)) 36) (return 0))
+        (return (or (== 0 (strncmp name "$own:" 5)) (== 0 (strncmp name "$defs:" 6)))))
+
+  ;;; the predicate that says what the file OID defined, or `npreds'
+  (static)
+  (func coco_defs_pred ((coco_store * st) (coco_machine * m) (u64 oid)) (out size_t)
+        (let ((const char * p . #'(coco_atom_name m (- oid 1))) (u64 h . #'(cast u64 -3750763034362895579))
+              (char nm [40]))
+          (for ((size_t i . 0)) (!= (nth i p) (cast char 0)) ((++ i))
+            (set h (* (xor h (cast u64 (cast u8 (nth i p)))) 1099511628211)))
+          (snprintf nm (sizeof nm) "$defs:%016llx" (cast ullong h))
+          (return (coco_pred_intern st (coco_intern m nm) 2))))
+
+  ;;; WHAT THE READ OF THE FILE OID DEFINED, KEPT, and what the file defined
+  ;;; before and no more, fetched. COMPLETE a read that reached the text's
+  ;;; end. 0 where the knowledge base could not be read, or would not be
+  ;;; written (WHY says so).
+  (static)
+  (func coco_consult_defs ((coco_store * st) (coco_machine * m) (u64 oid) (coco_origin_seen * seen)
+                           (int complete) (char * why) (size_t whylen)) (out int)
+        (let ((size_t dp . #'(coco_defs_pred st m oid)) (size_t hmark . #'(-> m heap_len))
+              (size_t * old . nil) (size_t nold . 0) (char * now . nil) (size_t np . 0)
+              (int changed . 0) (int ok . 1))
+          (if (>= dp (-> st npreds)) (return 1))
+          (if (not (coco_pred_ensure st dp))
+              (block (snprintf why whylen "%s" (-> st fetch_err)) (return 0)))
+          ;; the ones it says: a fact each
+          (let ((size_t nc . #'($ (coco-pred-at (-> st predp) dp) nclauses)))
+            (set old (cast (size_t *) (malloc (* (+ nc 1) (sizeof size_t)))))
+            (if (== old nil) (block (snprintf why whylen "out of memory") (return 0)))
+            (for ((size_t i . 0)) (< i nc) ((++ i))
+              (if (not (coco_pred_dead (aof (coco-pred-at (-> st predp) dp)) i))
+                  (let ((size_t t . #'(coco_store_get m st (nth i ($ (coco-pred-at (-> st predp) dp) clauses))))
+                        (size_t nm . 0) (size_t ar . 0))
+                    (if (and (coco_is_callable m t) (== (coco_arity m t) 2))
+                        (block
+                          (set nm (coco_deref m (coco_arg m t 0)))
+                          (set ar (coco_deref m (coco_arg m t 1)))
+                          (if (and (coco-tag-is ATOM (nth nm (-> m heap))) (coco-is-int (nth ar (-> m heap))))
+                              (let ((size_t pi . #'(coco_pred_intern st (coco_name_of m nm)
+                                                                     (cast u32 (coco_int_val m (nth ar (-> m heap)))))))
+                                (if (< pi (-> st npreds))
+                                    (block (set (nth nold old) pi) (set nold (+ nold 1))))))))
+                    (set (-> m heap_len) hmark)))))
+          ;; and the ones this read gave: 1 in NOW, 2 one it says already
+          (set np (-> st npreds))
+          (set now (cast (char *) (calloc (+ np 1) 1)))
+          (if (== now nil) (block (free old) (snprintf why whylen "out of memory") (return 0)))
+          (for ((size_t i . 0)) (< i (-> seen n)) ((++ i))
+            (let ((size_t pi . #'(nth i (-> seen pis))))
+              (if (and (< pi np) (coco_pred_holds st pi oid 0)) (set (nth pi now) (cast char 1)))))
+          (for ((size_t i . 0)) (and ok (< i nold)) ((++ i))
+            (let ((size_t pi . #'(nth i old)))
+              (cond
+                ((!= (nth pi now) (cast char 0)) (set (nth pi now) (cast char 2)))
+                ;; the text's end was not reached: the file's still
+                ((not complete) (set (nth pi now) (cast char 2)))
+                (#t
+                 (set changed 1)
+                 (if (not (coco_pred_ensure st pi))
+                     (block (set ok 0) (snprintf why whylen "%s" (-> st fetch_err))))))))
+          (for ((size_t pi . 0)) (and (not changed) (< pi np)) ((++ pi))
+            (if (== (nth pi now) (cast char 1)) (set changed 1)))
+          (if (and ok changed)
+              (with-green-write nil
+                (coco_pred_forget_where st m dp 0 4)
+                (for ((size_t pi . 0)) (and ok (< pi np)) ((++ pi))
+                  (if (!= (nth pi now) (cast char 0))
+                      (let ((size_t args [2]))
+                        (set (nth 0 args) (coco_new_atom_id m ($ (coco-pred-at (-> st predp) pi) name)))
+                        (set (nth 1 args) (coco_new_int m (cast i64 ($ (coco-pred-at (-> st predp) pi) arity))))
+                        (set (nth 0 (-> st write_err)) (cast char 0))
+                        (if (not (coco_assert st m
+                                              (coco_make m (coco_atom_name m ($ (coco-pred-at (-> st predp) dp) name))
+                                                         2 args)
+                                              1))
+                            (block (set ok 0)
+                                   (snprintf why whylen "%s"
+                                             (? (== (nth 0 (-> st write_err)) (cast char 0))
+                                                "out of memory" (-> st write_err)))))
+                        (set (-> m heap_len) hmark))))))
+          (free old)
+          (free now)
+          (return ok)))
+
   ;;; WHAT THE FILE NO LONGER SAYS GOES TOO (2.14.0), as SWI's reload takes
   ;;; out a predicate the new text does not define. The first clause of
   ;;; each predicate the consult reads replaced the file's old clauses of
@@ -2888,21 +3540,6 @@
   ;;; stops one (3.1.0): its clause is passed over, and a predicate whose
   ;;; every clause would not read is no longer the file's -- as swipl's,
   ;;; which reloads `q(1 :- .' over `q(1).' into an unknown q/1.
-  ;;; A READ'S CLAUSE STORED (3.92.3), and then the not-together warning its
-  ;;; store kept in SEEN (`coco_reload_for') said, where the load stands
-  ;;; between two steps and the report may be a declared wait
-  ;;; (`coco_load_message'): before the store's refusal or the compiler's
-  ;;; warnings of the clause, as it was said through 3.92.2
-  (static)
-  (func coco_consult_store ((coco_store * st) (coco_machine * m) (size_t t)
-                            (u64 oid) (const char * origin) (int at)
-                            (coco_origin_seen * seen)) (out int)
-        (let ((int ok . #'(coco_assert_from st m t 1 oid origin at seen)))
-          (if (and (!= seen nil) (!= (nth 0 (-> seen ntw)) (cast char 0)))
-              (block (coco_load_message "Warning" origin at (-> seen ntw))
-                     (set (nth 0 (-> seen ntw)) (cast char 0))))
-          (return ok)))
-
   (static)
   (func coco_consult_forget_rest ((coco_store * st) (coco_machine * m) (u64 oid)
                                   (coco_origin_seen * seen))
@@ -3010,6 +3647,17 @@
             (set (-> st nroots) depth)
             (set (-> m nhroots) hdepth)
             (set (-> m dgc) dgc))
+          ;; and the knowledge base's of them, where it keeps the file's
+          ;; clauses (4.0.0): the predicates it held of the file's fetched
+          ;; before the walk
+          (if (and (and reread (!= oid 0)) (and (!= (-> st on_assert) nil) (not (coco_store_is_muted st))))
+              (let ((char why [300]))
+                (if (not (coco_consult_defs st m oid (aof seen) (>= n 0) why (sizeof why)))
+                    (if (>= n 0)
+                        (block
+                          (snprintf err errlen "%s: what it defined is not kept: %s"
+                                    (? (== origin nil) "the text" origin) why)
+                          (set n -1))))))
           (if (and reread (!= oid 0) (>= n 0))
               (coco_consult_forget_rest st m oid (aof seen)))
           (if (!= ($ seen rls) nil)
@@ -3949,6 +4597,75 @@
           (if (== r 0) (return 0))
           (if (== r -2) (return -2))
           (return -1)))
+
+  ;;; THE CONDITION G OF A `:- if(G)' OR A `:- elif(G)' (4.0.0): 1 it holds,
+  ;;; 0 it does not, -2 a ball an expansion of it threw ends the load. ANY
+  ;;; GOAL, run where the directive stands as swipl's '$eval_if'/1 runs it --
+  ;;; `current_prolog_flag(bounded, true)', `exists_source(library(uri))',
+  ;;; one of the file's own predicates defined above -- after the program's
+  ;;; goal_expansion/2, never its term_expansion/2; what it writes and
+  ;;; asserts stays, what it binds does not. A goal that raises, whatever the
+  ;;; ball, is an ERROR at the directive's line, and the condition does not
+  ;;; hold; a halt ends the process. Through 3.93.3 anything but
+  ;;; `coco_cond_quick''s few ended the load, the rest of the file unread, for
+  ;;; the condition was decided below the engine -- the goal hook, which a
+  ;;; directive's goal runs through, came later. Run as a directive's goal
+  ;;; is: the wind-back mark registered as a position and the reader's
+  ;;; variables as roots, so that it may collect the heap, and
+  ;;; source_location/2 and prolog_load_context/2 answering the directive's
+  ;;; place.
+  (weak) (cold)
+  (func coco_consult_cond ((coco_store * st) (coco_machine * m) (size_t g) (int xbits)
+                           (const char * file) (int line) (const char * src)
+                           (const char * text) (size_t off)
+                           (size_t * tp) (coco_reader * rr) (int rc) (int vouch) (size_t * markp)
+                           (char * err) (size_t errlen)) (out int)
+        (let ((int r . -1))
+          (set g (coco_deref m g))
+          (if (== 0 (bitand xbits 2)) (set r (coco_cond_quick st m g)))
+          (if (>= r 0) (return r))
+          (if (== coco_goal_hook nil)
+              (block (coco_load_message "ERROR" file line "the condition is a goal, and no goal runs here")
+                     (return 0)))
+          (if (and (bitand xbits 2) (coco_is_callable m g))
+              (let ((size_t gx . 0)
+                    (int gr . #'(coco_consult_xcall st m "$expand_clause" (coco_new_int m 1)
+                                                    (coco_make1 m ":-" g) (aof gx)
+                                                    file line src text off tp rr rc err errlen)))
+                (cond
+                  ((== gr 1)
+                   (set gx (coco_deref m gx))
+                   (if (coco_is_compound1 m gx ":-") (set g (coco_deref m (coco_arg m gx 0)))))
+                  ((== gr -2) (return -2))
+                  ((== gr -1)
+                   (coco_load_message "ERROR" file line err)
+                   (set (nth 0 err) (cast char 0))
+                   (return 0)))))
+          (let ((size_t ml . 1) (int pushed . 0) (int vheld . 0)
+                (const char * sfile . #'(-> m sloc_file)) (int sline . #'(-> m sloc_line))
+                (const char * ssrc . #'(-> m sloc_src)) (const char * stext . #'(-> m sloc_text))
+                (size_t soff . #'(-> m sloc_off))
+                (size_t * stp . #'(-> m sloc_tp)) (void * srd . #'(-> m sloc_rd)))
+            (set pushed (coco_heap_pos_push m (aof markp) (aof ml)))
+            (if (and pushed (== rc 1))
+                (set vheld (coco_heap_root_push m (aof (-> rr var_cells)) (aof (-> rr nvars)))))
+            (set (-> m dgc) (? (and pushed (or vheld (!= rc 1))) vouch 0))
+            (set (-> m sloc_file) file) (set (-> m sloc_line) line) (set (-> m sloc_src) src)
+            (set (-> m sloc_text) text) (set (-> m sloc_off) off) (set (-> m sloc_tp) nil)
+            (set (-> m sloc_rd) (? (== rc 3) srd (? (== rc 1) (cast (void *) rr) nil)))
+            (coco_consult_ssu_settle st m)
+            (set r (coco_goal_hook st m g 3 err errlen))
+            (set (-> m sloc_file) sfile) (set (-> m sloc_line) sline) (set (-> m sloc_src) ssrc)
+            (set (-> m sloc_text) stext) (set (-> m sloc_off) soff) (set (-> m sloc_tp) stp)
+            (set (-> m sloc_rd) srd)
+            (set (-> m dgc) 0)
+            (if vheld (coco_heap_root_pop m))
+            (if pushed (coco_heap_root_pop m)))
+          (if (or (== r 1) (== r 0)) (return r))
+          (coco_load_message "ERROR" file line err)
+          (coco_bt_say m 1)
+          (set (nth 0 err) (cast char 0))
+          (return 0)))
 
   ;;; a clause's head is one of the two hooks: term_expansion/2 or
   ;;; goal_expansion/2, qualified or not, a fact or a rule -- after which
@@ -4948,10 +5665,18 @@
                               ;; inside a skipped region the condition is not
                               ;; even evaluated -- the frame only keeps count
                               (if active
-                                  (if (not (coco_cond_eval st m (coco_arg m d 0)
-                                                           (aof truth) err errlen))
-                                      (block (coco_consult_where err errlen origin at)
-                                             (coco_reader_free (aof r)) (return -1))))
+                                  (block
+                                    (set truth (coco_consult_cond st m (coco_arg m d 0) xbits origin at
+                                                                  (nth 0 incs) text toff (aof t0) (aof r) rc
+                                                                  vouch (aof mark) err errlen))
+                                    (if (== truth -2)
+                                        (block
+                                          (coco_consult_init_failed err errlen)
+                                          (set (-> m heap_len) omark)
+                                          (if (== up nil) (coco_inits_free ip))
+                                          (coco_reader_free (aof r))
+                                          (return -1)))
+                                    (if (coco_consult_short st m lsoom) (coco-consult-short-end))))
                               (set (nth csp ctaking) (? (and active truth) 1 0))
                               (set (nth csp ctaken) (? (and active truth) 1 0))
                               (set (nth csp cline) at)
@@ -4970,10 +5695,17 @@
                                 (set ci (+ ci 1)))
                               (if (and outer (== (nth (- csp 1) ctaken) 0))
                                   (block
-                                   (if (not (coco_cond_eval st m (coco_arg m d 0)
-                                                            (aof truth) err errlen))
-                                       (block (coco_consult_where err errlen origin at)
-                                              (coco_reader_free (aof r)) (return -1)))
+                                   (set truth (coco_consult_cond st m (coco_arg m d 0) xbits origin at
+                                                                 (nth 0 incs) text toff (aof t0) (aof r) rc
+                                                                 vouch (aof mark) err errlen))
+                                   (if (== truth -2)
+                                       (block
+                                         (coco_consult_init_failed err errlen)
+                                         (set (-> m heap_len) omark)
+                                         (if (== up nil) (coco_inits_free ip))
+                                         (coco_reader_free (aof r))
+                                         (return -1)))
+                                   (if (coco_consult_short st m lsoom) (coco-consult-short-end))
                                    (set (nth (- csp 1) ctaking) truth)
                                    (if truth (set (nth (- csp 1) ctaken) 1)))
                                 (set (nth (- csp 1) ctaking) 0))))))

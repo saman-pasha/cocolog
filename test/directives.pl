@@ -35,7 +35,7 @@ main :-
     scratch(D),
     a_goal(D), does_not_prove(D), a_ball(D), loads_nothing(D), syntax_error(D), initialization(D),
     init_main(D), nested_main(D), halted_load(D), in_a_module(D), exit_status(D), fresh_line(D),
-    reader_level(D), the_program(D),
+    reader_level(D), conditions(D), the_program(D),
     taken_later(D),
     wide_names(D),
     charset(D),
@@ -673,6 +673,58 @@ reader_level(D) :-
     ran(F, '(counter(N), write(N))', G2),
     check('dynamic/1 still declares', G2, '0').
 
+%% A CONDITION RUNS ITS GOAL (4.0.0), as swipl's '$eval_if'/1 does: any goal,
+%% where through 3.93.3 anything but true, fail, false, \+ and
+%% current_predicate(N/A) ended the load at that line. What it answers is
+%% test/files/conditions.pl's, held to swipl's text; here is what one that
+%% RAISES says -- its error at the condition's own line, the condition then
+%% false, and any other ball the same (a directive's ends the load) -- which
+%% under_swipl/1 holds to swipl's words; and that a condition in a region left
+%% out is never run, nor an elif after a branch was taken, and a halt in one
+%% is the process's.
+conditions(D) :-
+    section('a condition runs its goal, and one that raises is false'),
+    atom_concat(D, '/condbad.pl', F),
+    fixture(F, [ 'p(1).',
+                 ':- if(nosuch(1)).', 'q(a).', ':- else.', 'q(b).', ':- endif.',
+                 ':- if(_).', 'q(c).', ':- endif.',
+                 ':- if(3).', 'q(d).', ':- endif.',
+                 ':- if((true, 1)).', 'q(e).', ':- endif.',
+                 ':- if(throw(my_ball)).', 'q(f).', ':- elif(atom_length(_, _)).', 'q(g).', ':- else.', 'q(h).', ':- endif.',
+                 ':- if((true, nosuch2)).', 'q(i).', ':- endif.',
+                 ':- if([]).', 'q(j).', ':- endif.',
+                 ':- if(call(nosuch3)).', 'q(k).', ':- endif.',
+                 ':- if(fail).', ':- if(nosuch4).', 'q(l).', ':- endif.', ':- elif(true).', ':- elif(nosuch5).', 'q(m).', ':- endif.',
+                 ':- if(foo:nosuch6).', ':- endif.',
+                 ':- if(memberchk(_, a)).', 'q(n).', ':- endif.',
+                 'r(1).' ]),
+    ran(F, '(findall(X, q(X), L), findall(Y, r(Y), M), write(L-M))', Out, Rc),
+    has('the else of each that raised, and the file read to its end', '[b,h]-[1]', Out),
+    check('...and the goal ran', Rc, 0),
+    sh_join(['ERROR: ', F, ':2:\nERROR:    ''$eval_if''/1: Unknown procedure: nosuch/1\n'], E1),
+    has('an unknown procedure, named by swipl''s ''$eval_if''/1', E1, Out),
+    sh_join(['ERROR: ', F, ':16:\nERROR:    Unknown message: my_ball\n'], E2),
+    has('a ball that is no error is reported, and the load goes on', E2, Out),
+    ( ( sub_atom(Out, _, _, _, nosuch4) ; sub_atom(Out, _, _, _, nosuch5) ) -> R3 = asked ; R3 = not_asked ),
+    check('one in a region left out is not run, nor an elif past the branch taken', R3, not_asked),
+    atom_concat(D, '/condhalt.pl', H),
+    fixture(H, ['p(1).', ':- if((format("asked~n"), halt(3))).', 'p(2).', ':- endif.']),
+    ran(H, 'write(ran)', Out4, Rc4),
+    check('a halt in one ends the process, its status the process''s', Out4-Rc4, 'asked'-3),
+    %% FROM A STORE THAT HOLDS IT: the condition asks the knowledge base's
+    %% clauses as any goal does, a process that consulted them before
+    atom_concat(D, '/condfact.pl', K), atom_concat(D, '/condkb.pl', K2), atom_concat(D, '/condstore', S),
+    fixture(K, ['wanted(yes).']),
+    fixture(K2, [':- if(wanted(yes)).', 'got(it).', ':- else.', 'got(nothing).', ':- endif.']),
+    sh_join(['--kb cond --embed ', S, ' run ', K, ' true'], W5), cocolog_run(W5, _, _),
+    sh_join(['--kb cond --embed ', S, ' run ', K2, ' "(got(X), write(X))"'], A5), cocolog_run(A5, Out5, _),
+    check('a condition asks the knowledge base what another process wrote', Out5, it),
+    %% an `-s' file's, whose store is muted, and a module's
+    atom_concat(D, '/conds.pl', M),
+    fixture(M, [ 'here(1).', ':- if(here(1)).', 'main :- write(taken), nl.', ':- else.', 'main :- write(left), nl.', ':- endif.' ]),
+    sh_join(['--local -s ', M, ' 2>&1'], A6), cocolog_run(A6, Out6, _),
+    check('...and an -s file''s its own clauses above it', Out6, taken).
+
 %% ---- THE PROGRAM THIS CASE WAS WRITTEN FOR --------------------------------
 %%
 %% A Cicili TYPE DESCRIPTOR table, trimmed from the real one but not
@@ -940,7 +992,7 @@ under_swipl(D) :-
         %% without -q, whose `silent' is m1v's own flag.
         forall(member(W-Q, [ bad-'-q ', missing-'-q ', ithrow-'-q ', ifail-'-q ', now2-'-q ',
                              eball-'-q ', efail-'-q ', emeta-'-q ', emetad-'-q ', m1-'', m2-'-q ', m1v-'',
-                             synendif-'-q ', synnoend-'-q ', synnotcl-'-q ', estyle-'-q ' ]),
+                             synendif-'-q ', synnoend-'-q ', synnotcl-'-q ', estyle-'-q ', condbad-'-q ' ]),
                ( sh_join([D, '/', W, '.pl'], WPl),
                  sh_join([C, ' --no-backtrace --local run ', WPl, ' true 2>&1 >/dev/null; printf ''rc=%s'' $?'], Ca6),
                  shell(Ca6, A6r, _), norm(D, A6r, A6n), vnorm(A6n, A6),

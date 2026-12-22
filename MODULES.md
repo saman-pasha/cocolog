@@ -1294,12 +1294,14 @@ the rest of the file rather than for its own term, and it is forced back to
 `codes` across a module load so a caller's choice cannot reach inside the
 vendored SWI libraries.
 
-**A STRING DOES NOT SURVIVE THE STORE OR A CHANNEL — it comes back as
-codes.** Measured in both. This is not the flag's doing: a clause travels as
-canonical text and is parsed by whichever process fetches it, and that text
-is written with operators ignored precisely so it cannot depend on a
-per-machine reader setting. `double_quotes` is that hazard again. README and
-CLAUDE.md carry the argument and what fixing it would cost.
+**A string is a string on the other side of the store, a channel or a
+thread** (4.0.0). A term crosses each of them as canonical text, in which
+`"..."` is a string and nothing else, a list of codes being written
+`[104, 105]`, and that text is read so whatever the reader's `double_quotes`
+says (`coco_read_canonical` in lib/syntax.cicili). Through 3.93.3 it was read
+under the flag's default, and a string came back a list of codes. A module
+that writes a term for another machine writes it with `coco_m_term_text` and
+reads it back with `coco_m_read_term`, which reads it so.
 
 ### Back to this module
 

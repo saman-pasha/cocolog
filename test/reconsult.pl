@@ -39,8 +39,9 @@ main :-
     scratch(D),
     atom_concat(D, '/prog.pl', F),
     twice(D, F), survives(D, F), edited(D, F), two_spellings(D, F),
-    a_librarys_clauses(D), abolished(D), rules_emptied(D), rules_read_on(D), listed(D), as_a_goal(D), loaded_once(D), when_changed(D), reports(D),
-    module_reread(D), muted_read(D), over_the_wire(F),
+    a_librarys_clauses(D), own_names(D), dropped(D), strings(D),
+    abolished(D), rules_emptied(D), rules_read_on(D), listed(D), as_a_goal(D), loaded_once(D), when_changed(D), reports(D),
+    module_reread(D), muted_read(D), over_the_wire(F), own_over_the_wire(D),
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -102,8 +103,13 @@ two_spellings(D, _) :-
 %% [p,q,q,p,q,q] -- five clauses where there should be three.
 %%
 %% THE SYMPTOM IS THE CHECK, not the row count, because the row count is only
-%% visible from inside. A second process asking `member(X,[p,q])' is what any
-%% program would do, and it is wrong by exactly the duplication.
+%% visible from inside. A second process asking the library's member/2 is what
+%% any program would do, and it was wrong by exactly the duplication.
+%%
+%% SINCE 4.0.0 THE PROGRAM'S member/2 IS THE PROGRAM'S ALONE, as swipl's: the
+%% one clause asserted is what the second process's member/2 answers, and the
+%% library's own is `lists:member/2' (through 3.93.3 the two were one
+%% predicate, of three clauses).
 a_librarys_clauses(D) :-
     section('a library''s own clauses never reach the knowledge base'),
     atom_concat(D, '/libstore', S),
@@ -114,13 +120,13 @@ a_librarys_clauses(D) :-
              ' query "assertz(member(foo,[a]))"'], W1),
     cocolog_out(W1, _),
     sh_join(['--kb libclauses --embed ', S,
-             ' query "findall(X, member(X,[p,q]), L), write(answer(L)), nl"'], R1),
+             ' query "findall(X, lists:member(X,[p,q]), L), findall(Y, member(Y,[p,q]), M), write(answer(L-M)), nl"'], R1),
     cocolog_answer(R1, G1),
-    check('member/2 answers two solutions, not six', G1, answer([p,q])),
+    check('the library''s member/2 answers two solutions, not six, and the program''s none', G1, answer([p,q]-[])),
     sh_join(['--kb libclauses --embed ', S,
-             ' query "( member(foo,[a]) -> R = yes ; R = no ), write(answer(R)), nl"'], R2),
+             ' query "findall(X, member(X,_), L), write(answer(L)), nl"'], R2),
     cocolog_answer(R2, G2),
-    check('and what the program asserted IS in the store', G2, answer(yes)),
+    check('and what the program asserted IS in the store, alone', G2, answer([foo])),
     %% tier 2, a .pl file on the library path: its clauses carry a REAL origin,
     %% the file's own path, so `origins' cannot be the discriminator either.
     atom_concat(D, '/libstore2', S2),
@@ -132,6 +138,245 @@ a_librarys_clauses(D) :-
     cocolog_answer(R3, G3),
     check('a tier-2 library''s clause is not written either', G3, answer(1)).
 
+%% A PROGRAM'S DEFINITION OF A LIBRARY'S NAME IS THE PROGRAM'S IN EVERY
+%% PROCESS (4.0.0). The knowledge base keeps the clauses, and which of the
+%% names a library or the engine holds the program has taken -- a row of the
+%% declarations' (`$own:NAME') -- so a process that consulted nothing calls
+%% the program's: a library's clauses (append/3), a predicate the engine
+%% writes in C (msort/2, last/2, whose rows a second process never looked at
+%% through 3.93.3, the C half answering), and one of no clauses, declared.
+%% The libraries go on calling their own. Taken away again -- a file read
+%% again without it, abolish/1, `cocolog forget NAME ARITY' -- the next
+%% process finds the library's.
+own_names(D) :-
+    section('a program''s own definition of a library''s name, across processes'),
+    atom_concat(D, '/ownstore', S), sh_join(['--kb own --embed ', S], E),
+    own_rounds(E, D, embedded).
+
+own_rounds(E, D, Where) :-
+    atom_concat(D, '/ownfile.pl', F), own_file(F),
+    Ask = 'findall(X, append(X,_,_), A), findall(X, last(X,_), B), findall(X, msort(X,_), C), findall(X, delete([a],a,X), E), findall(X, permutation([1,2],X), P), findall(X, lists:last([1,2],X), Q), write(answer([A,B,C,E,P,Q])), nl',
+    Own = answer([[own],[own],[own],[],[[1,2],[2,1]],[2]]),
+    sh_join([E, ' run ', F, ' "', Ask, '"'], A1), cocolog_answer(A1, G1),
+    where(Where, 'the process that consulted it calls the program''s, and the library its own', L1),
+    check(L1, G1, Own),
+    sh_join([E, ' query "', Ask, '"'], A2), cocolog_answer(A2, G2),
+    where(Where, 'and so does one that consulted nothing', L2),
+    check(L2, G2, Own),
+    %% in a store of its own, run_isolated/2's
+    sh_join([E, ' query "use_module(library(thread)), ',
+             'run_isolated(( findall(X, append(X,_,_), [own]), findall(X, last(X,_), [own]) ), St), ',
+             'write(answer(St)), nl"'], A3),
+    cocolog_answer(A3, G3),
+    where(Where, 'a store run_isolated/2 makes finds them the program''s too', L3),
+    check(L3, G3, answer(true)),
+    %% cocolog forget of one, and the next process has the library's
+    sh_join([E, ' forget last 2'], W4), cocolog_out(W4, _),
+    sh_join([E, ' query "findall(X, last([1,2],X), L), findall(X, msort([b,a],X), M), write(answer(L-M)), nl"'], A4),
+    cocolog_answer(A4, G4),
+    where(Where, 'forgotten by name, it is the library''s again; the rest stay', L4),
+    check(L4, G4, answer([2]-[])),
+    sh_join([E, ' query "abolish(msort/2), catch(msort([b,a],_), error(R,_), true), write(answer(R)), nl"'], A5),
+    cocolog_answer(A5, G5),
+    where(Where, 'abolished, the process that did it has none', L5),
+    check(L5, G5, answer(existence_error(procedure, msort/2))),
+    sh_join([E, ' query "msort([b,a],X), write(answer(X)), nl"'], A6),
+    cocolog_answer(A6, G6),
+    where(Where, 'and the next process has the engine''s', L6),
+    check(L6, G6, answer([a,b])),
+    %% the file read again without them
+    fixture(F, ['other(2).']),
+    sh_join([E, ' run ', F, ' "append([a],[b],X), other(Y), write(answer(X-Y)), nl"'], A7),
+    cocolog_answer(A7, G7),
+    where(Where, 'a file read again that defines them no more gives the library''s back', L7),
+    check(L7, G7, answer([a,b]-2)),
+    sh_join([E, ' query "append([a],[b],X), findall(Y, other(Y), L), write(answer(X-L)), nl"'], A8),
+    cocolog_answer(A8, G8),
+    where(Where, 'and in the next process', L8),
+    check(L8, G8, answer([a,b]-[2])),
+    own_later(E, D, Where),
+    own_file(F), no_names(E, F, Where, Ask, Own),
+    own_many(E, E, Where).
+
+own_file(F) :-
+    fixture(F, [ 'append(own, own, own).', 'last(own, own).', 'msort(own, own).',
+                 'select(own, own, own).', ':- dynamic delete/3.', 'other(1).' ]).
+
+%% FIFTY NAMES AT ONCE, and the libraries' predicates that call them:
+%% test/files/own_many.pl, held to swipl there, says the same in the process
+%% that consulted it (E) and in one that did not (Q)
+own_many(E, Q, Where) :-
+    sh_join([E, ' forget'], W0), cocolog_out(W0, _),
+    sh_join([E, ' run test/files/own_many.pl main 2>&1'], A1), cocolog_run(A1, T1, _),
+    sh_join([Q, ' query main 2>&1'], A2), cocolog_run(A2, T2, _),
+    ( sub_atom(T1, 0, _, _, '[[1,2,3],'), sub_atom(T2, 0, _, _, T1) -> R = same ; R = T1-T2 ),
+    where(Where, 'fifty names at once, and the next process says what the first did', L),
+    check(L, R, same).
+
+%% A LIBRARY'S HELPER THE PROGRAM NAMES TOO, the library loaded by a goal of
+%% each process: the next process learns the name before the library is
+%% there, and keeps the two apart when it comes. The first cut found no
+%% library's predicate to keep apart and joined them there, where the
+%% process that consulted had them apart.
+own_later(E, D, Where) :-
+    atom_concat(D, '/plib', PLib), shl(['mkdir -p ', PLib]),
+    atom_concat(PLib, '/plm.pl', Lib),
+    fixture(Lib, [':- module(plm, [plm_go/1]).', 'plm_helper(lib).', 'plm_go(X) :- plm_helper(X).']),
+    atom_concat(D, '/plm_own.pl', F), fixture(F, ['plm_helper(own).']),
+    ( getenv('COCOLOG_LIBRARY', Old) -> true ; Old = '' ),
+    atomic_list_concat([PLib, ':', Old], New), setenv('COCOLOG_LIBRARY', New),
+    Ask = 'use_module(library(plm)), findall(X, plm_helper(X), L), findall(Y, plm_go(Y), M), write(answer(L-M)), nl"',
+    Want = answer([own]-[lib]),
+    sh_join([E, ' run ', F, ' "', Ask], A1), cocolog_answer(A1, G1),
+    where(Where, 'a library''s helper the program names too: the process that consulted has both apart', L1),
+    check(L1, G1, Want),
+    sh_join([E, ' query "', Ask], A2), cocolog_answer(A2, G2),
+    where(Where, 'and the next one, which loads the library after it learned the name', L2),
+    check(L2, G2, Want),
+    sh_join([E, ' query "plm_helper(_), ', Ask], A3), cocolog_answer(A3, G3),
+    where(Where, 'and one that called the program''s first', L3),
+    check(L3, G3, Want),
+    ( Old == '' -> unsetenv('COCOLOG_LIBRARY') ; setenv('COCOLOG_LIBRARY', Old) ),
+    (   exists_file('library/tcp.so') -> own_object(E, D, Where)
+    ;   format("     (skipped: no library/tcp.so -- a loadable object's name not run)~n", [])
+    ).
+
+%% and a loadable object's C predicate, whose name the next process learns
+%% before the object is there: its dispatcher passes it by as it comes
+own_object(E, D, Where) :-
+    atom_concat(D, '/tcp_own.pl', F), fixture(F, ['tcp_connect(own, own).']),
+    Ask = 'use_module(library(tcp)), findall(X, tcp_connect(X, _), L), write(answer(L)), nl"',
+    sh_join([E, ' run ', F, ' "', Ask], A1), cocolog_answer(A1, G1),
+    where(Where, 'a loadable object''s name the program''s in the process that consulted', L1),
+    check(L1, G1, answer([own])),
+    sh_join([E, ' query "', Ask], A2), cocolog_answer(A2, G2),
+    where(Where, 'and in the next', L2),
+    check(L2, G2, answer([own])),
+    sh_join([E, ' query "tcp_connect(_, _), ', Ask], A3), cocolog_answer(A3, G3),
+    where(Where, 'and in one that called it first', L3),
+    check(L3, G3, answer([own])).
+
+%% A KNOWLEDGE BASE AN OLDER COCOLOG WROTE holds the rows and no word that
+%% their names are the program's. It answers as it did there -- the
+%% library's clauses and the program's one predicate, the engine's last/2,
+%% and each library's own call answered -- until the program changes one: a
+%% retract, or the file consulted again. The first cut took a name over at
+%% its rows, in the middle of the call that read them, so the library's
+%% permutation/2 ran the program's select/3 and failed; and the file's own
+%% clause, finding the name taken, never told the knowledge base, so its
+%% last/2 stayed the engine's in every process after.
+no_names(E, F, Where, Ask, Own) :-
+    sh_join([E, ' forget'], W0), cocolog_out(W0, _),
+    sh_join([E, ' run ', F, ' true'], W1), cocolog_out(W1, _),
+    forall(member(N, ['append'' 3', 'last'' 2', 'msort'' 2', 'select'' 3', 'delete'' 3']),
+           ( sh_join([E, ' forget ''$own:', N], W), cocolog_out(W, _) )),
+    sh_join([E, ' query "findall(P, permutation([1,2],P), Ps), append([a],[b],X), append(own,own,Y), last([1,2],L), msort([b,a],M), lists:select(a,[a,b],S), write(answer([Ps,X,Y,L,M,S])), nl"'], A1),
+    cocolog_answer(A1, G1),
+    where(Where, 'a knowledge base that says no name answers as 3.93.3 did', L1),
+    check(L1, G1, answer([[[1,2],[2,1]],[a,b],own,2,[a,b],[b]])),
+    sh_join([E, ' query "( retract(select(own,own,own)) -> R = yes ; R = no ), findall(P, permutation([1,2],P), Ps), assertz(append(asserted,own,own)), findall(X, append(X,_,_), As), write(answer([R,Ps,As])), nl"'], A2),
+    cocolog_answer(A2, G2),
+    where(Where, 'a retract and an assert make the name the program''s', L2),
+    check(L2, G2, answer([yes,[[1,2],[2,1]],[own,asserted]])),
+    sh_join([E, ' query "findall(X, append(X,_,_), As), findall(P, permutation([1,2],P), Ps), retract(append(asserted,_,_)), write(answer([As,Ps])), nl"'], A3),
+    cocolog_answer(A3, G3),
+    where(Where, 'in the next process too', L3),
+    check(L3, G3, answer([[own,asserted],[[1,2],[2,1]]])),
+    sh_join([E, ' run ', F, ' true'], W4), cocolog_out(W4, _),
+    sh_join([E, ' query "', Ask, '"'], A5), cocolog_answer(A5, G5),
+    where(Where, 'and the file consulted again, every name of it is', L5),
+    check(L5, G5, Own).
+
+where(embedded, Text, Text) :- !.
+where(Where, Text, Label) :- atomic_list_concat([Where, ': ', Text], Label).
+
+%% A FILE READ AGAIN TAKES WITH IT WHAT IT NO LONGER SAYS (4.0.0), whichever
+%% process read it: the knowledge base keeps which predicates each file
+%% defined (`$defs:', facts of the store's own), so a process that never
+%% called p/1 still drops the file's clauses of it. Through 3.93.3 a
+%% predicate a consult dropped was dropped only where that process had read
+%% it: the old rows stayed and answered in every process after. What a program
+%% asserted into it stays, and so does another file's clause.
+dropped(D) :-
+    section('a file read again drops what it no longer defines, read here or not'),
+    atom_concat(D, '/dropstore', S), sh_join(['--kb drop --embed ', S], E),
+    drop_rounds(E, D, embedded).
+
+drop_rounds(E, D, Where) :-
+    atom_concat(D, '/dropfile.pl', F), atom_concat(D, '/dropother.pl', O),
+    fixture(F, [':- multifile dm/1.', 'dp(1).', 'dp(2).', 'dq(1).', 'dm(file).', 'dk(1).']),
+    fixture(O, [':- multifile dm/1.', 'dm(other).']),
+    sh_join([E, ' run ', F, ' "assertz(dq(asserted))"'], W1), cocolog_out(W1, _),
+    sh_join([E, ' run ', O, ' true'], W2), cocolog_out(W2, _),
+    fixture(F, ['dk(2).']),
+    sh_join([E, ' run ', F, ' true'], W3), cocolog_out(W3, _),
+    Ask = 'catch(findall(X, dp(X), P), error(R,_), P = R), findall(X, dq(X), Q), findall(X, dm(X), M), findall(X, dk(X), K), write(answer([P,Q,M,K])), nl',
+    Want = answer([existence_error(procedure, dp/1), [asserted], [other], [2]]),
+    sh_join([E, ' query "', Ask, '"'], A4), cocolog_answer(A4, G4),
+    where(Where, 'the file''s clauses gone, the assert''s and the other file''s kept', L4),
+    check(L4, G4, Want),
+    sh_join([E, ' run ', F, ' "', Ask, '"'], A5), cocolog_answer(A5, G5),
+    where(Where, 'and read once more it is the same', L5),
+    check(L5, G5, Want),
+    %% none of the store's own facts are the program's to see
+    %% (`$defs:', `$own:' written without the `$', which the shell would read)
+    sh_join([E, ' query "findall(N, ( current_predicate(N/_), ( sub_atom(N, _, _, _, ''defs:'') ; sub_atom(N, _, _, _, ''own:'') ) ), L), ',
+             'with_output_to(string(T), listing), ( sub_atom(T, _, _, _, ''defs:'') -> R = shown ; sub_atom(T, _, _, _, ''dk('') -> R = hidden ; R = no_listing ), write(answer(L-R)), nl"'], A6),
+    cocolog_answer(A6, G6),
+    where(Where, 'current_predicate/1 and listing/0 name none of the knowledge base''s own', L6),
+    check(L6, G6, answer([]-hidden)).
+
+%% A STRING IS A STRING IN THE NEXT PROCESS (4.0.0). A clause's row is text,
+%% read back under the reader's default, which is `codes': through 3.93.3
+%% every string a clause held came back a list of codes. The row says "..."
+%% for a string alone, a list of codes being written [104, 105], so the
+%% reader of rows takes it for one, whatever the flag says.
+strings(D) :-
+    section('a string is a string in the next process'),
+    atom_concat(D, '/strstore', S), sh_join(['--kb str --embed ', S], E),
+    str_rounds(E, D, embedded).
+
+str_rounds(E, D, Where) :-
+    atom_concat(D, '/strfile.pl', F),
+    fixture(F, [ ':- set_prolog_flag(double_quotes, string).', 'st(1, "text").', 'st(2, f("a", ["b", c])).', 'st(3, "").',
+                 'st(4, "say \\"hi\\" to\\nall").', 'st_rule(X) :- X = "in a body".',
+                 ':- set_prolog_flag(double_quotes, codes).', 'st(5, "hi").', 'st(6, ''an atom'').', 'st(7, [0''h]).' ]),
+    Kinds = 'findall(N-K, ( st(N, V), ( string(V) -> K = string(V) ; K = V ) ), L), st_rule(B), ( string(B) -> R = string ; R = B ), st(2, f(A, [C|_])), ( string(A), string(C) -> Q = strings ; Q = A-C ), writeq(answer(L,R,Q)), nl',
+    sh_join(['--local run ', F, ' "', Kinds, '" 2>&1'], A0), answer_line(A0, T0),
+    ( sub_atom(T0, _, _, _, '1-string("text")') -> R0 = yes ; R0 = T0 ),
+    where(Where, 'a local run holds strings', L0),
+    check(L0, R0, yes),
+    sh_join([E, ' run ', F, ' "', Kinds, '" 2>&1'], A1), answer_line(A1, T1),
+    where(Where, 'consulted into a knowledge base they are the same', L1),
+    check(L1, T1, T0),
+    sh_join([E, ' query "', Kinds, '" 2>&1'], A2), answer_line(A2, T2),
+    where(Where, 'and a process that consulted nothing holds the same', L2),
+    check(L2, T2, T0),
+    sh_join([E, ' query "atom_string(hello, V), assertz(sta(V, [V, ''q''''q''])), retract(st(6, _))"'], W3), cocolog_out(W3, _),
+    sh_join([E, ' query "sta(V, [W, A]), ( string(V), string(W), atom(A) -> R = kept ; R = V-W-A ), ',
+             'findall(N, ( st(N, X), string(X) ), Ns), writeq(answer(R-Ns)), nl"'], A4),
+    cocolog_answer(A4, G4),
+    where(Where, 'one a goal asserts, and the rest of a predicate written again', L4),
+    check(L4, G4, answer(kept-[1,3,4])),
+    %% A ZERO CHARACTER IN ONE: a row is a C string on its way to the database
+    %% and back, so the writer says the character by its code, "a\x0\b".
+    %% Through 3.93.3 it was put as it is and ended the row: one such fact
+    %% left every row of its predicate unread in the next process (`the row
+    %% at ordinal 0 does not read as a clause')
+    atom_concat(D, '/strzero.pl', Z),
+    fixture(Z, [ ':- set_prolog_flag(double_quotes, string).', 'bin(1, "a\\0\\b").', 'bin(2, ok).' ]),
+    sh_join([E, ' run ', Z, ' true'], W5), cocolog_out(W5, _),
+    sh_join([E, ' query "string_codes(S, [0,1,0]), assertz(bin(3, f(S)))"'], W6), cocolog_out(W6, _),
+    sh_join([E, ' query "catch(findall(N-Cs, ( bin(N, X), ( string(X) -> string_codes(X, Cs) ; X = f(S), string(S) -> string_codes(S, Cs) ; Cs = X ) ), L), error(L, _), true), write(answer(L)), nl"'], A7),
+    cocolog_answer(A7, G7),
+    where(Where, 'a zero character in one, and the facts beside it', L7),
+    check(L7, G7, answer([1-[97,0,98],2-ok,3-[0,1,0]])).
+
+%% the line of a run that begins `answer('
+answer_line(Args, Line) :-
+    cocolog_run(Args, Text, _),
+    ( re_first_atom('answer\\([^\n]*\\)', Text, Line) -> true ; Line = Text ).
+
 %% ABOLISH/1 TAKES THE PREDICATE OUT OF THE KNOWLEDGE BASE, ITS DECLARATION
 %% WITH IT (3.36.0, swipl's): the clauses' rows and the `:- dynamic' row go,
 %% so a second process's call of it raises existence_error, as the calling
@@ -140,7 +385,9 @@ a_librarys_clauses(D) :-
 %% dynamic: one that met its clauses first never read the row (the first
 %% cut left it standing), nor a fresh store it makes after (run_isolated/2,
 %% `coco_dynamic_known'). A library's clauses are never the program's to
-%% take: abolish of member/2 takes the clause the program gave it.
+%% take: abolish of member/2 takes the program's member/2, which is then
+%% undefined in that process, as swipl's is (4.0.0), and the library's again
+%% in the next.
 abolished(D) :-
     section('abolish/1 takes the clauses and the declaration out of the knowledge base'),
     atom_concat(D, '/abstore', S),
@@ -172,15 +419,15 @@ abolished(D) :-
     sh_join(['--kb abolished --embed ', S, ' query "assertz(member(foo, [a]))"'], W4),
     cocolog_out(W4, _),
     sh_join(['--kb abolished --embed ', S,
-             ' query "abolish(member/2), findall(X, member(X, [p,q]), L), ',
-             '( member(foo, [a]) -> R = yes ; R = no ), write(answer(L-R)), nl"'], A4),
+             ' query "abolish(member/2), findall(X, lists:member(X, [p,q]), L), ',
+             'catch(member(foo, [a]), error(R, _), true), write(answer(L-R)), nl"'], A4),
     cocolog_answer(A4, G4),
-    check('abolish of member/2 takes the program''s clause, and the library''s answer on', G4,
-          answer([p,q]-no)),
+    check('abolish of member/2 takes the program''s, and the library''s own is untouched', G4,
+          answer([p,q]-existence_error(procedure, member/2))),
     sh_join(['--kb abolished --embed ', S,
-             ' query "( member(foo, [a]) -> R = yes ; R = no ), write(answer(R)), nl"'], A5),
+             ' query "findall(X, member(X, [p,q]), L), write(answer(L)), nl"'], A5),
     cocolog_answer(A5, G5),
-    check('and the clause is out of the knowledge base', G5, answer(no)),
+    check('and it is out of the knowledge base: the next process''s is the library''s', G5, answer([p,q])),
     %% what predicate_property/2 said of the file's clause goes with it
     %% (3.41.0): swipl's names that file until its clause collector reclaims
     %% the clause abolish/1 took (COMPAT.md), cocolog's none
@@ -506,6 +753,59 @@ over_the_wire(F) :-
         check('wire: the edited file replaces its own, keeps the asserted', G4, answer([1,2,3,9])),
         sh_exit(Forget, _)
     ;   format("     (skipped: no Zigurat server at ~w:~w -- the wire half not run)~n", [Host, Port])
+    ).
+
+%% the program's own names, what a file drops and the strings, over the wire
+own_over_the_wire(D) :-
+    section('own names, dropped predicates and strings over the wire, when a server answers'),
+    ( getenv('ZIGURAT_HOST', Host) -> true ; Host = '127.0.0.1' ),
+    ( getenv('ZIGURAT_PORT', Port) -> true ; Port = 2160 ),
+    cocolog(C),
+    sh_join(['timeout 20 ', C, ' --host ', Host, ' --tcp ', Port, ' --timeout 10 --kb reconsult_own list >/dev/null 2>&1'], Probe),
+    (   sh_exit(Probe, 0)
+    ->  sh_join(['--host ', Host, ' --tcp ', Port, ' --timeout 60 --kb reconsult_own'], E),
+        sh_join(['timeout 60 ', C, ' ', E, ' forget >/dev/null 2>&1'], Forget),
+        sh_exit(Forget, _), own_over_http(E, D, Host),
+        sh_exit(Forget, _), own_rounds(E, D, wire),
+        sh_exit(Forget, _), drop_rounds(E, D, wire),
+        sh_exit(Forget, _), str_rounds(E, D, wire),
+        sh_exit(Forget, _)
+    ;   format("     (skipped: no Zigurat server at ~w:~w -- the wire half not run)~n", [Host, Port])
+    ).
+
+%% AND OVER HTTP, where a process asks a predicate at a time: the names
+%% come with the first answer (`/cocolog/kb.zt''s O lines), before any
+%% clause of a library's has run, whatever was asked for first -- a
+%% library's predicate, one of the names, or the program's -- and a store
+%% the process makes after its first is given them. The first cut learned a
+%% name where its rows were read, and permutation/2 over HTTP failed.
+own_over_http(E, D, Host) :-
+    ( getenv('ZEYTUN_PORT', Z) -> true ; Z = 2190 ),
+    sh_join(['curl -s -o /dev/null -m 10 --noproxy ''*'' http://', Host, ':', Z, '/cocolog/kb.zt?kb=reconsult_own'], Probe),
+    (   sh_exit(Probe, 0)
+    ->  atom_concat(D, '/ownhttp.pl', F),
+        fixture(F, [ 'append(own, own, own).', 'last(own, own).', 'select(own, own, own).', 'other(1).' ]),
+        sh_join([E, ' run ', F, ' true'], W0), cocolog_out(W0, _),
+        sh_join(['curl -s -m 10 --noproxy ''*'' ''http://', Host, ':', Z, '/cocolog/kb.zt?kb=reconsult_own&name=other'' | grep -c ''^O '''], Page),
+        shell(Page, Names, _),
+        check('http: the page says the three names (make schema compiles the pages)', Names, '3'),
+        sh_join(['--host ', Host, ' --http ', Z, ' --timeout 60 --kb reconsult_own query "'], H),
+        Rest = 'findall(X, append(X,_,_), A), findall(X, last(X,_), B), findall(X, select(X,_,_), C), findall(X, lists:last([1,2],X), Q), write(answer([A,B,C,Q])), nl"',
+        Want = answer([[own],[own],[own],[2]]),
+        sh_join([H, 'findall(P, permutation([1,2],P), Ps), Ps == [[1,2],[2,1]], ', Rest], A1), cocolog_answer(A1, G1),
+        check('http: a library''s predicate first', G1, Want),
+        sh_join([H, 'lists:select(a,[a,b],S), S == [b], ', Rest], A5), cocolog_answer(A5, G5),
+        check('http: a library''s own first, by its module', G5, Want),
+        sh_join([H, Rest], A2), cocolog_answer(A2, G2),
+        check('http: one of the names first', G2, Want),
+        sh_join([H, 'other(_), last(own,own), ', Rest], A3), cocolog_answer(A3, G3),
+        check('http: the program''s first', G3, Want),
+        sh_join([H, 'use_module(library(thread)), other(_), run_isolated(( findall(P, permutation([1,2],P), [_,_]), last(own,own), append(own,own,own), \\+ append([],_,_) ), St), write(answer(St)), nl"'], A4),
+        cocolog_answer(A4, G4),
+        check('http: a store run_isolated/2 makes', G4, answer(true)),
+        sh_join(['--host ', Host, ' --http ', Z, ' --timeout 60 --kb reconsult_own'], Q),
+        own_many(E, Q, http)
+    ;   format("     (skipped: no Zeytun at ~w:~w, or no curl -- own names over HTTP not run)~n", [Host, Z])
     ).
 
 wire(Host, Port, F, Goal, Got) :-

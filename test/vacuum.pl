@@ -68,7 +68,9 @@ exercise(Label, Prefix, Slow, Facts) :-
     sh_join([Prefix, ' consult ', Facts, ' >/dev/null 2>&1'], Consult),
     cocolog_run(Consult, _, _),
     verb(Prefix, forget, Forgot),
-    count('^forgot 5 clause', Forgot, N1),
+    %% the file's five, and the two facts that say it defined p/1 and q/1
+    %% (4.0.0, `$defs:...'), which are clauses of the store as any are
+    count('^forgot 7 clause', Forgot, N1),
     lbl(Label, 'forget answers the clause count', L1), check(L1, N1, 1),
     verb(Prefix, 'query "catch(p(_), error(existence_error(procedure, _), _), (write(gone), nl))"', Gone),
     count('^gone$', Gone, N2),

@@ -19,7 +19,7 @@ happily as over a real one.
 | `test/solve.cicili` | backtracking, cut, negation, if-then-else, arithmetic, lists, term inspection, assert/retract, `:- dynamic` in all three spec shapes and as a goal, `listing`, a 50000-deep deterministic recursion that must leave no choice points, a failing goal that must not grow the heap, and the store's matcher over two cyclic terms, the same and different (1.10.19: it walked them for ever) |
 | `test/module.cicili` | the module seam itself: no modules behaves as before modules, three at once, a module's Coco half calling its own C half, a module that is only clauses, precedence against both builtins and the knowledge base, a failing module predicate leaving no binding, and the Coco half coming back after the store is emptied — 22 checks |
 | `test/files/*.pl` | the Files, Lists, Apply, Builtins and DCG libraries — and SWI's own `dcg/basics` and `dcg/high_order`, unedited — run by **both swipl and cocolog** in the same fresh directory and compared byte for byte. 788 lines of agreement across twenty-eight cases (1.10.7) |
-| `test/state.cicili` | a machine run to one solution, frozen, its machine and store **freed**, thawed into new ones, and finishing the proof correctly; and `freeze(thaw(x)) == x` byte for byte |
+| `test/state.cicili` | a machine run to one solution, frozen, its machine and store **freed**, thawed into new ones, and finishing the proof correctly; `freeze(thaw(x)) == x` byte for byte; and proofs stopped at each of their first sixty steps and finished by another machine, over guards, environments and (4.0.0) strings, big integers and rationals |
 | `test/zigurat.cicili` | the Cicili binding against a real server: every parameter width, a cursor, and a Text large enough to matter |
 | `test/shared.cicili` | ten interpreters in sequence — one writes the knowledge base, a second built from nothing answers from it, a third suspends mid-proof and is freed, a fourth picks it up and finishes it, a fifth asserts at run time, a sixth sees it, a seventh retracts, an eighth agrees it is gone, a ninth declares two predicates dynamic and a tenth — which starts knowing nothing — warms its store and finds them declared and empty. Then the same knowledge base over HTTP, and a machine written over the binary protocol picked up over HTTP — 39 checks |
 | `test/groups.pl` | **twelve interpreters at once over four machine states** — below |
@@ -27582,3 +27582,165 @@ async (163 checks, `a write is not held by a Zeytun warm's request to a
 server slow to answer` among them); tunnel, lint, argv, andpar, http,
 httpd and zigurat-lib; card --check clean. The suite was not run again
 whole.
+
+## A library's name is the program's to define, strings keep their type, a file's old clauses go, and a condition runs its goal (4.0.0)
+
+Four differences from swipl that a review of 3.93.3 found by running small
+programs on both systems, done together because the first two change answers a
+program may rely on: a major version.
+
+**1. A PROGRAM'S DEFINITION OF A LIBRARY'S NAME IS THE PROGRAM'S ALONE.**
+Through 3.93.3 a program that defined `member/2` or `append/3` for itself
+added its clauses to library(lists)'s, and every call answered both sets, in
+one order under `cocolog run F` and another under `-s F`. Of fourteen small
+programs that define such a name (own `append/3`, `last/2`, `flatten/2`,
+`delete/3`, ...), nine answered wrongly under `run` and six under `-s`, with
+nothing said. Now the fourteen answer as swipl 9.0.4 both ways.
+
+The rule is swipl's, by how the program imported the name: not at all, its
+own, silently; with its whole library (`use_module(library(lists))`), its own
+with `Local definition of user:append/3 overrides weak import from lists`; by
+name, by a call before it or by autoload/2's list, each clause refused, ``No
+permission to redefine imported_procedure `lists:append/3'``. An assert, a
+retract and a retractall/1 of an imported one raise permission_error(modify,
+static_procedure, lists:append/3), an ISO name's clauses are refused at load
+whether cocolog writes the predicate in C or as a library's clauses, and a
+file read again without its definition gives the name back to the library. The
+libraries go on calling their own, wherever the program's definition came
+from: their clauses are kept under `$system:NAME` and their calls renamed in
+one walk before the next goal runs, the goal after a load too (the first cut
+left that one to the next search: `main :- consult(f), permutation([1,2], P)`,
+f defining a select/3, failed). The same holds of library(async)'s and
+library(print_message)'s names, and of a loaded object's (`tcp_connect/2`),
+whose dispatcher answered before the program's clauses, dead since 1.x.
+
+A library file with no `module/2` -- library(http), (json), (httpd), most of
+`library/*.pl`, and a program's own files on the library path -- is no module
+and the program's clauses join it, as before. (The first cut took those over
+too: library(cowork) lost each fact but the last its crew was told, and
+library(flow/chart) the table rows a program gives it.) library(main) is a
+module now, as swipl's is: a program that loads it and defines its own
+`main/0` ran the library's first under `-s` and raised `Unknown procedure:
+main/1`.
+
+A knowledge base keeps the name for the processes after: a declaration row
+`$own:NAME`/N, in the table that keeps dynamic/1's. Through 3.93.3 a program's
+own `last/2` or `msort/2`, C predicates here, consulted into a knowledge base
+was never called by a second process: the engine's answered. A name is learned
+before a library's clause runs, whatever defines it there yet: a library or a
+loadable object loaded later is kept apart as it comes. A knowledge base an
+older cocolog wrote says no name and answers as it did there, until the
+program changes the predicate -- its file consulted again, an assert, a
+retract. (The first cut took a name over where its rows were read, in the
+middle of the call that asked for them: over such a knowledge base, and over
+HTTP always, `permutation([1,2], P)` had its library's select/3 in hand, ran
+the program's and failed.)
+
+OVER HTTP the names come with the first answer: `/cocolog/kb.zt` says each on
+an `O` line, so A SERVER NEEDS `make schema`; one without it joins the
+clauses, as 3.93.3 did. An older client passes the lines by.
+
+**2. A STRING IS A STRING ON THE OTHER SIDE** of the knowledge base, a
+channel, a library(thread) thread, an isolated run and a green task, where it
+came back a list of codes: each carries a term as canonical text, in which
+`"..."` is a string and nothing else, and reads it now with
+`coco_read_canonical`. `cocolog --canonical query|start|run` reads the command
+line's goal so, for a program that writes one; library(distribute),
+library(kbs) and library(outbox) do. (library(kbs) also quoted its goal for
+the shell in double quotes, which ate a string's own.) A row an older cocolog
+wrote with a string in it reads as a string now; where an older process had
+read one back and written the predicate again, the row holds the codes.
+
+A STRING WITH A ZERO CHARACTER IN IT is written by that character's code in
+every quoted write, `"a\x0\b"`. A term's text is a C string wherever it goes,
+and through 3.93.3 it ended at the character: one fact that held such a string
+left every row of its predicate unread in the next process (`the row at
+ordinal 0 does not read as a clause`), and a message or a task's goal that
+held one did not arrive.
+
+A SUSPENDED MACHINE KEEPS ITS STRINGS AND ITS BIG NUMBERS. `cocolog step` and
+a pool's workers save a proof between turns, and library(distribute) runs
+every query so. No section of the saved machine carried strings: taking up a
+proof that held one was a segmentation fault, or read another string's text,
+in every version that has had both. And an open call put back read its
+predicate's clauses before the machine's tables of integers past 60 bits and
+of rationals were read, so such a number in a clause took the first entry of
+its table and each one on the heap then named another. With three facts
+`big/1`, `q(X, Y) :- X is 2305843009213693952 + 1, big(Y), true` stepped three
+inferences at a time answered X = 1152921504606846977, with no error, since
+2.0.0 (rationals since 2.5.0). Every table is read first now and the open
+calls put back last (`coco_thaw`); the strings are a section `S`, and what
+`"..."` reads as (`double_quotes`) a `Q`. A machine that 3.93.3 or older saved
+with a string on its heap is refused, saying so.
+
+**3. A CONSULT DROPS WHAT THE FILE NO LONGER SAYS, WHATEVER THE PROCESS HAD
+READ.** A predicate a file's new text did not define kept its old rows in the
+knowledge base unless the consulting process had called it, and answered in
+every process after. Which predicates each file defined are facts of the store
+now, `'$defs:HASH'(Name, Arity)`, and the end of a consult fetches each one
+the new text dropped and takes the file's clauses of it out; what a program
+asserted into it stays, and another file's. A knowledge base an older cocolog
+wrote knows a file's predicates once the file has been consulted again. The
+counts that `forget`, `copy`, `dump` and `restore` print include these facts,
+one for each predicate a file defined.
+
+**4. `:- if(G)` AND `:- elif(G)` RUN G.** Anything but `true`, `fail`,
+`false`, `\+` and `current_predicate(N/A)` ended the load at that line. A
+condition runs its goal through the load's goal hook as swipl's `'$eval_if'/1`
+does: its side effects stay, its bindings do not, an error is said at its line
+and is false, and none in a region left out is asked.
+
+FOUND ON THE WAY: an `-s` file's warnings were said again by each thread and
+each isolated run the program made (a singleton variable three times), since
+their stores read each module again; said once now. A determinism error of `$,
+system:msort(L, L)` beside a msort/2 of the program's named the caller, where
+swipl names msort/2. And a call qualified with a library's module
+(`lists:append(...)`) imported the name into user, which since 4.0.0 would
+refuse the program's own definition after it; it imports nothing, as swipl's.
+
+FOUND AND NOT FIXED (NOTDONE.md, with a proposed fix in ZiguratIP): while a
+`cocolog vacuum` runs on a server, every other session reads through empty
+indexes. 346 of 356 reads of a knowledge base nobody was writing raised
+`Unknown procedure` beside vacuums of 1.3 s each. 3.93.3 does the same. It
+showed when test/distribute.pl ran beside test/kbs.pl, whose kb_fresh/2
+vacuums.
+
+NOT SWIPL'S (COMPAT.md, NOTDONE.md): a definition a module/2 file gives is
+every file's of the program, one namespace, where swipl keeps it to the module
+(cocolint's N5 says so), and a module file that imports library(lists) calls
+the program's `append/3` too; a goal a library's clause builds with `=..` of a
+name the program defined calls the program's; a clause given as
+`lists:append(a, b, c).` joins the library's.
+
+cocolint: N1 is narrowed to a library file with no module/2, N2 and N4 are
+retired with their traps, N5 is new; the card has 21 rows.
+
+CHECKED: test/files/own_names.pl (72 lines of swipl's text), own_many.pl (57:
+fifty names defined at once and the library predicates that call them; 3.93.3
+gets nine wrong), own_reload.pl (19) and conditions.pl (24);
+test/trace-own.pl, 16 queries' ports held to swipl's; test/directives.pl's
+file of conditions that raise, word for word with swipl's; test/reconsult.pl
+over an embedded store and over the server: a program's own names -- over HTTP
+too, and over a knowledge base that says none --, dropped predicates and
+strings, one with a zero character in it among them, by processes that
+consulted nothing; test/thread.pl, async.pl and andpar.pl for strings,
+test/argv.pl, kbs.pl and distribute.pl for goals that carry them;
+test/state.cicili, a proof that holds strings, big integers and rationals
+stopped at each of its first sixty steps and finished by another machine, and
+test/distribute.pl, one stopped every five inferences over an embedded store;
+and by hand 122 programs, each with one name of its own and 72 goals of the
+libraries: the process that consulted, the next, one over the binary protocol
+and one over HTTP say what swipl says, but for clause/2 of length/2 and of
+with_mutex/2, and over knowledge bases 3.93.3 wrote both versions say the
+same, but for `nth1(I, [a, b], b)`, which 3.93.3 failed there. THE WHOLE SUITE
+on the finished tree, its 77 cases once each, in four streams beside each
+other (17 minutes, a server up): 69 green, none red, 8 skipped for a library
+this box has not (tensors, the three torch cases, tensorflow, ray, numpy,
+opencv).
+
+COST: the engine's own instructions, less padding (tools/flow/zero.sh, against
+3.93.3): naive reverse 66 128 319 to 66 128 730, queens +0.02 %, lookup
+48 054 085 to 48 054 205. A start is 38.72 million instructions to 38.99
+(+0.7 %), two fifths of it strcmp(3)'s: called 0.8 % more often, and dearer a
+call, the link having moved its literals nearer page ends. A consult of 7 000
+clauses, the start in it, is 119.4 million to 118.2.

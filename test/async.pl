@@ -133,6 +133,32 @@ case_compound(R) :-
     channel_recv(C, T),
     R = T.
 
+%% A STRING IS A STRING IN THE OTHER TASK (4.0.0): a task's goal, its
+%% answer, a message (sent to a waiter and buffered) and a ball. Each crosses
+%% as text, read back since 4.0.0 with "..." a string whatever the reader's
+%% flag says; through 3.93.3 each came back a list of codes.
+case_strings(R) :-
+    atom_string(text, T),
+    go(str_task(T, _), F),
+    await(F, str_task(_, A1)),
+    channel(C),
+    go(channel_send(C, m(T, "co")), _),
+    channel_recv(C, M1),
+    channel(2, C2),
+    channel_send(C2, T),
+    channel_recv(C2, M2),
+    go(throw(ball(T)), F3),
+    catch(await(F3, _), ball(B), true),
+    %% and one with a zero character in it, which ended the text it was sent as
+    string_codes(Z, [0'a, 0, 0'b]),
+    go(str_task(Z, _), F4),
+    await(F4, str_task(_, A4)),
+    ( string(A1), M1 = m(X, Y), string(X), Y == "co", string(M2), string(B),
+      A1 == T, X == T, M2 == T, B == T, A4 == Z
+    ->  R = strings ; R = [A1, M1, M2, B, A4] ).
+
+str_task(T, A) :- ( string(T) -> A = T ; A = no_string(T) ).
+
 case_closed(R) :-
     channel(C),
     channel_close(C),
@@ -308,7 +334,9 @@ values :-
           G5, [inference_limit_exceeded, inference_limit_exceeded, inference_limit_exceeded, !, !]),
     answer(result(case_depths(R6), R6), R6, G6),
     check('call_with_depth_limit/3 in four tasks and the main one, each its limit and depth',
-          G6, [depth_limit_exceeded, depth_limit_exceeded, depth_limit_exceeded, 30001, 6]).
+          G6, [depth_limit_exceeded, depth_limit_exceeded, depth_limit_exceeded, 30001, 6]),
+    answer(( result(case_strings(R7), R7) ), R7, G7),
+    check('a string is a string in a goal, an answer, a message and a ball', G7, strings).
 
 %% ---- go and await -------------------------------------------------------
 joining :-

@@ -37,7 +37,7 @@ cocolog -s test/lint.pl                            # the suite case
 | `tool.sh` | one driver for `build`, `card`, `index` and `assemble` |
 | `selftest/reader.pl` `.expected` | every shape that has ever fooled a clause reader |
 | `build.pl` | the reserved-name blocklist, from five registration shapes |
-| `traps.jsonl` | the dialect card as data: 23 rows, 33 checked citations |
+| `traps.jsonl` | the dialect card as data: 21 rows, 30 checked citations |
 | `card.pl` | the anchor checker, and the generator of `traps.pl` |
 | `lint.sh` | the human wrapper; rebuilds the index first, always |
 | `oracle.pl` / `.sh` | G2+G3: which predicates the store calls the program's own |
@@ -260,12 +260,14 @@ qualified now.
 imports it. Blocking `ray_open/3` in a program that never touches raylib is
 noise, and noise is how a linter gets turned off.
 
-**How** — a loaded module's C name is dispatched *before* the store
-(`lib/module.cicili`, `coco_module_call`), so redefining one is **dead code**;
-since 3.1.0 an engine's or a compiled-in module's is not (a program file takes
-a non-ISO one over and the load refuses an ISO one). A clause-defined one is
-consulted into the same store and consult **appends**, so redefining one
-merges the two sets of clauses. The rules say different things.
+**How** — a library file with no `module/2` (library(json), library(http))
+is read into the program's own namespace, and consult **appends**, so a
+program's clause for a name of its merges the two sets of clauses: N1. Any
+other library's name, an engine's, or a loaded object's that a program
+defines is the program's alone, as in swipl (3.1.0 for the engine's, 4.0.0
+for the rest), and the load refuses an ISO one's, loudly: no rule. But in a
+file with `module/2` such a definition is every file's of the program: N5. A
+control construct's name is **dead code**: N3. The rules say different things.
 
 ## An included file is part of the file that includes it
 
@@ -305,10 +307,10 @@ the same list.
 
 ## The dialect card is data, and its citations are checked
 
-`traps.jsonl` is section 4 of the design doc as 23 rows of
+`traps.jsonl` is section 4 of the design doc as 21 rows of
 `{id, swi, cocolog, why, cite, anchor, rule, severity}`. Each cite is a
 `path:A-B` line range and each anchor a literal substring that must appear
-inside it. `card --check` verifies all 33, and when one has moved it says
+inside it. `card --check` verifies all 30, and when one has moved it says
 where it is now, so the repair is a single number:
 
 ```

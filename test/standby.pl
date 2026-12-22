@@ -456,7 +456,8 @@ delta(D) :-
     %% third effect; removed: gone/1; the same: the other five predicates
     %% and the first two effects
     has('  says what it carries',
-        ': 3 unit(s) changed, 2 added, 1 removed, 7 the same', O1),
+        %% (what the program's file defined, since 4.0.0, is the eighth)
+        ': 3 unit(s) changed, 2 added, 1 removed, 8 the same', O1),
     read_file_to_codes(FD, DCs), atom_codes(DText, DCs),
     has('  a predicate gone is named', 'X 80 1 4\ngone\n', DText),
     has('  an effect asked for is carried', 'O 0 ', DText),

@@ -22,8 +22,9 @@
 %%      retired at 3.66.0, when a first call began loading library(stream)
 %%   3d. an acknowledgement covers its own line, or the next when it stands
 %%      alone; one with no reason, or whose finding has gone, is a U1
-%%   3e. N1 knows the libraries preloaded at start-up, read from the
-%%      engine's own list
+%%   3e. a program's definition of a taken name is no finding (4.0.0), but
+%%      one that joins a library file's clauses (N1) or that a module/2 file
+%%      does not export (N5)
 %%   3g. a file is linted with the files it includes, as one unit: each
 %%      finding at its own file and line, the imports shared both ways, a
 %%      listed included file linted once, no C2 between them
@@ -59,7 +60,7 @@ main :-
     ( sh_exit('sh tools/cocolint/tool.sh build >/dev/null 2>&1', 0) -> true ; skip('blocklist would not build') ),
     ( sh_exit('sh tools/cocolint/tool.sh card --facts >/dev/null 2>&1', 0) -> true ; skip('traps.pl would not build') ),
     the_reader(Agent), the_escapes(Agent), the_lifts(Agent), the_acks(Agent),
-    the_preloads(Agent),
+    the_taken_names(Agent),
     the_includes(Agent),
     the_auto(Agent),
     the_findings(Agent),
@@ -88,7 +89,7 @@ indented(Text) :-
 %% All three verdicts run against a COPY of traps.jsonl with one cite broken
 %% each way, through $COCOLOG_TRAPS; the real card is never written to. The
 %% breakages are chosen for what they prove: N1's anchor occurs ONCE in
-%% lib/kb-pred.cicili (drift -- accepted), X1's `coco_str' occurs thirty
+%% lib/kb-consult.cicili (drift -- accepted), X1's `coco_str' occurs thirty
 %% times in lib/term.cicili (ambiguous -- refused, because the range is the
 %% only thing choosing between them; it was W1's `coco_bi_write_canonical' in
 %% lib/solve.cicili, a builtin row and a definition, until 2.16.1 split the
@@ -108,7 +109,7 @@ the_verdicts(Agent) :-
     scratch(V),
     sh_join([Agent, '/traps.jsonl'], Traps),
     read_file_to_codes(Traps, Cs), codes_lines(Cs, Lines),
-    vcase(Agent, V, drift, Lines, '"id": "N1"', '"lib/kb-pred.cicili:[0-9-]*"', '"lib/kb-pred.cicili:1-5"', 0, 'unique anchor, accepted'),
+    vcase(Agent, V, drift, Lines, '"id": "N1"', '"lib/kb-consult.cicili:[0-9-]*"', '"lib/kb-consult.cicili:1-5"', 0, 'unique anchor, accepted'),
     vcase(Agent, V, ambiguous, Lines, '"id": "X1"', '"lib/term.cicili:[0-9-]*"', '"lib/term.cicili:1-5"', 1, 'the range is what picks the site'),
     %% The anchor this one breaks used to be `unsupported directive: %s/%u',
     %% which is not in the engine any more -- a directive is a goal now. Any
@@ -260,27 +261,37 @@ the_acks(Agent) :-
           ['1:6 S1X3', '3:6 S1X3', '4:6 S1X3', '4:17 S1P1', '5:6 S1X3']),
     shl(['rm -rf ', T]).
 
-%% ---- 3e. N1 sees the preloaded libraries -----------------------------------
+%% ---- 3e. a program's definition of a name that is taken --------------------
 %%
-%% library(async) (2.8.0) and library(print_message) (2.16.0) are loaded at
-%% every start-up, so a program's print_message/2 or go/1 joins their clauses
-%% with no import in sight, as its sumlist/2 joins library(lists)'s: build.pl
-%% reads the preload from lib/library.cicili and puts their heads in tier 1.
-%% Until then the blocklist held them as tier 2, counted only when imported,
-%% and the fixture's first two lines were no finding. A library's own heads
-%% are its definition and never a finding: the two files lint clean.
-the_preloads(Agent) :-
-    section('N1 sees the preloaded libraries, and leaves their own heads alone'),
+%% SINCE 4.0.0 IT IS THE PROGRAM'S ALONE, as swipl's is: a name of swipl's
+%% libraries, one of a library preloaded at every start-up (library(async)'s
+%% go/1, library(print_message)'s print_message/2) and one of a loaded object
+%% (library(tcp)'s) draw no finding. What still does: a name of a library
+%% file with no module/2, whose clauses the program's join (N1), and, in a
+%% file with module/2, a name it does not export, which every file of the
+%% program then calls here (N5). Through 3.93.3 each of the first line's
+%% was an N1 or an N2.
+the_taken_names(Agent) :-
+    section('what a definition of a taken name draws'),
     scratch(T), shl(['mkdir -p ', T]),
-    sh_join([T, '/preloads.pl'], F),
-    fixture(F, [ 'print_message(_, _).', 'go(_).', 'sumlist(_, 0).', 'preloads_own(1).' ]),
-    sh_join(['sh ', Agent, '/lint.sh ', F, ' 2>&1'], Cmd), shell(Cmd, Out, _),
-    atom_codes(Out, OCs), codes_lines(OCs, OLines),
-    findall(LN, ( member(L, OLines), atom_codes(LA, L),
-                  re_match('^[^ :]+:[0-9]+:[0-9]+ HARD N1 ', LA),
-                  re_replace_atom('^[^ :]+:([0-9]+):[0-9]+ .*', '\\1', LA, LN) ), Got),
-    check('a program''s print_message/2, go/1 and sumlist/2 are N1 findings (lines)', Got,
-          ['1', '2', '3']),
+    forall(member(Base-Lines-Want-Name,
+                  [ free-[ 'print_message(_, _).', 'go(_).', 'sumlist(_, 0).', 'digit(D) --> [D].',
+                           ':- use_module(library(tcp)).', 'tcp_connect(_, _).' ]-[]
+                    -'print_message/2, go/1, sumlist/2, digit//1 and tcp_connect/2 of a program''s own: nothing',
+                    joins-[ ':- use_module(library(json)).', 'json_parse(_, _).', 'json_ws --> [].', 'json_mine(1).' ]
+                      -['2:1 HARD N1', '3:1 HARD N1']
+                    -'a name of library(json), whose file has no module/2: N1, a grammar''s head at arity + 2',
+                    mod-[ ':- module(shop, [total/2, last/2, pair//1]).', 'total(_, 0).', 'append(_, _, _).',
+                          'last(_, _).', 'format(_, _).', 'pair(_) --> [].', 'shop_own(1).' ]
+                      -['3:1 WARN N5', '5:1 WARN N5']
+                    -'a module''s append/3 and format/2, which it does not export: N5; the names it exports none' ]),
+           ( sh_join([T, '/', Base, '.pl'], F), fixture(F, Lines),
+             sh_join(['sh ', Agent, '/lint.sh ', F, ' 2>&1'], Cmd), shell(Cmd, Out, _),
+             atom_codes(Out, OCs), codes_lines(OCs, OLines),
+             findall(LN, ( member(L, OLines), atom_codes(LA, L),
+                           re_match('^[^ :]+:[0-9]+:[0-9]+ (HARD|WARN) N[0-9] ', LA),
+                           re_replace_atom('^[^ :]+:([0-9]+:[0-9]+ [A-Z]+ N[0-9]) .*', '\\1', LA, LN) ), Got),
+             check(Name, Got, Want) )),
     sh_join(['sh ', Agent, '/lint.sh library/async.pl library/print_message.pl 2>&1'], Cmd2),
     shell(Cmd2, Out2, _),
     ( sub_atom(Out2, _, _, _, 'cocolint: 0 HARD, 0 WARN') -> Clean2 = yes ; Clean2 = Out2 ),
@@ -292,10 +303,11 @@ the_preloads(Agent) :-
 %% AN INCLUDED FILE IS READ WHERE ITS INCLUDE STANDS (3.13.1), by the engine
 %% and by swipl, so the linter lints it as part of the file that includes
 %% it: its findings at its own lines, with the imports of the whole unit --
-%% an includer's library(stream) makes an included clause of is_stream/1 a
-%% definition of the library's name (N1), and an included file's import
-%% does the includer's (through 3.65.0 the witness was X2's close/2, the
-%% trap a library(stream) import lifted, retired in 3.66.0) -- found
+%% an includer's library(json) makes an included clause of json_parse/2 one
+%% that joins the library's (N1), and an included file's import does the
+%% includer's (through 3.65.0 the witness was X2's close/2, the trap a
+%% library(stream) import lifted, retired in 3.66.0, and through 3.93.3
+%% library(stream)'s is_stream/1, the program's alone since) -- found
 %% beside the includer, at any depth, each file once; a file another of
 %% the run includes is linted only as part of it; two that include each
 %% other are both linted; a vendored file is not read; and one name in two
@@ -304,11 +316,11 @@ the_includes(Agent) :-
     section('a file is linted with the files it includes, as one unit'),
     scratch(T), shl(['mkdir -p ', T]),
     sh_join([T, '/'], P),
-    forall(member(N-Ls, [ i_top-[':- use_module(library(stream)).', ':- include(i_part).'],
-                          i_part-['is_stream(x).', ':- include(i_deep).'],
-                          i_deep-['member(X, [X]).'],
-                          i_up-[':- include(i_lib).', 'is_stream(y).'],
-                          i_lib-[':- use_module(library(stream)).'],
+    forall(member(N-Ls, [ i_top-[':- use_module(library(json)).', ':- include(i_part).'],
+                          i_part-['json_parse(x, y).', ':- include(i_deep).'],
+                          i_deep-['json_atom(x, y).'],
+                          i_up-[':- include(i_lib).', 'json_parse(x, z).'],
+                          i_lib-[':- use_module(library(json)).'],
                           i_self-['s(1).', ':- include(i_self).', ':- include(_).'],
                           i_a-[':- include(i_b).', 'a(1).'],
                           i_b-[':- include(i_a).', 'b(1).'],
@@ -324,7 +336,7 @@ the_includes(Agent) :-
             Got1),
     check('each finding at its own file and line, the imports shared both ways, each file once (findings, files)',
           Got1,
-          [top-(['i_part.pl:1 N1', 'i_deep.pl:1 N1']-3), part-(['i_deep.pl:1 N1']-2),
+          [top-(['i_part.pl:1 N1', 'i_deep.pl:1 N1']-3), part-([]-2),
            up-(['i_up.pl:2 N1']-2), both-(['i_part.pl:1 N1', 'i_deep.pl:1 N1']-3),
            self-([]-1), cycle-([]-2), vend-([]-1)]),
     sh_join([P, 'i_c2.pl'], C2F),
@@ -473,7 +485,9 @@ the_findings(Agent) :-
     %% integers are 64 bits and a result past them raises; nor the card's
     %% trap A1's pattern (2.2.1), which could not tell `log(A, B)' from a
     %% predicate of that name -- the row is a prompt now.
-    append(['N1', 'N2', 'N3', 'T1', 'Z1 [Z1]'], PatWants, Want0), sort(Want0, Want),
+    %% (N2 went with its trap at 4.0.0; N5, a module/2 file's, is
+    %% the_taken_names/1's)
+    append(['N1', 'N3', 'T1', 'Z1 [Z1]'], PatWants, Want0), sort(Want0, Want),
     findall(R, ( member(R, Want), \+ memberchk(R, Fired) ), Missing),
     the_probe(Agent, Probe),
     length(Want, NRules),
@@ -542,16 +556,15 @@ lint_walk(Dir, P) :-
 %%
 %% THE STRONGEST CHECK HERE, and it costs two processes. One file defines
 %% EVERY clause-defined tier-1 name at its recorded arity and asks the
-%% oracle: each must come back COLLIDED, the store itself confirming the
-%% extraction got the name and the arity right. A second does the same for
-%% the C-dispatched names, and each must come back as the load treats it
-%% since 3.1.0: `own' where the name is not ISO -- the program file's clauses
-%% take it over, so the oracle's `own' is the truth now -- and refused where
-%% it is, the load saying no to an ISO name's clauses as swipl's does, which
-%% the oracle reports as COLLIDED (absent). So the blocklist's ISO set,
-%% cl_iso/2, is held to the store's own refusals name by name. Through 3.0.4
-%% every C name came back `own' with its clauses dead: the oracle's blind
-%% spot, which N2 covered, measured and not asserted.
+%% oracle, a second every C-dispatched one, and each must come back as the
+%% load treats it: `own' where the name is not ISO -- the program's
+%% definition is the program's (a C name's since 3.1.0, a library's since
+%% 4.0.0) -- and refused where it is, the load saying no to an ISO name's
+%% clauses as swipl's does, which the oracle reports as COLLIDED (absent). So
+%% the blocklist's ISO set, cl_iso/2, is held to the store's own refusals
+%% name by name. Through 3.93.3 a library's name came back COLLIDED, its
+%% clauses joined; and through 3.0.4 every C name `own' with its clauses
+%% dead, measured and not asserted.
 %%
 %% It has paid for itself three times: `sandbox/0' was a name nothing defines
 %% (aggregate.pl writes `sandbox:safe_meta_predicate' and cocolog stores that
@@ -576,23 +589,22 @@ the_probe(Agent, Probe) :-
     sh_join(['sh ', Agent, '/oracle.sh ', CF, ' 2>/dev/null'], C1), shell(C1, CL, _),
     sh_join(['sh ', Agent, '/oracle.sh ', TF, ' 2>/dev/null'], C2), shell(C2, CT, _),
     shl(['rm -rf ', PD]),
-    atom_codes(CL, CLCs), codes_lines(CLCs, CLL),
-    findall(L, ( member(L, CLL), atom_codes(LA, L), sub_atom(LA, 0, _, _, own), \+ sub_atom(LA, _, _, _, myprog_marker) ), Leaks), length(Leaks, Leak),
-    re_lines('^COLLIDED', CLCs, Coll), length(Coll, NC),
     iso_keys(BL, Iso),
-    atom_codes(CT, CTCs), codes_lines(CTCs, CTL),
-    findall(K, ( member(L, CTL), oracle_line(L, own, K), K \== 'myprog_marker/1' ), Own), length(Own, NO),
-    findall(K, ( member(L, CTL), oracle_line(L, 'COLLIDED', K) ), Refused), length(Refused, NR),
-    findall(K, ( member(K, Own), memberchk(K, Iso) ), OwnIso),
-    findall(K, ( member(K, Refused), \+ memberchk(K, Iso) ), RefusedNot),
-    (   Leak =\= 0
-    ->  sh_join(['BAD: ', Leak, ' clause-defined name(s) the blocklist blocks are free in the store'], Probe),
-        forall(member(L, Leaks), ( atom_codes(LA, L), format("  ~w~n", [LA]) ))
-    ;   NO + NR =:= 0
-    ->  Probe = 'BAD: the oracle answered nothing for the C-dispatched names'
+    findall(What-Own-Refused,
+            ( member(What-Text, [library-CL, engine-CT]),
+              atom_codes(Text, Cs), codes_lines(Cs, Ls),
+              findall(K, ( member(L, Ls), oracle_line(L, own, K), K \== 'myprog_marker/1' ), Own),
+              findall(K, ( member(L, Ls), oracle_line(L, 'COLLIDED', K) ), Refused) ),
+            Sides),
+    findall(K, ( member(_-Own-_, Sides), member(K, Own), memberchk(K, Iso) ), OwnIso),
+    findall(K, ( member(_-_-Refused, Sides), member(K, Refused), \+ memberchk(K, Iso) ), RefusedNot),
+    Sides = [_-Own1-Ref1, _-Own2-Ref2],
+    length(Own1, NO1), length(Ref1, NR1), length(Own2, NO2), length(Ref2, NR2),
+    (   ( NO1 + NR1 =:= 0 ; NO2 + NR2 =:= 0 )
+    ->  Probe = 'BAD: the oracle answered nothing for a set of names'
     ;   ( OwnIso \== [] ; RefusedNot \== [] )
-    ->  sh_join(['BAD: the load and cl_iso/2 disagree: taken over though ISO ', OwnIso, ', refused though not ', RefusedNot], Probe)
-    ;   sh_join([NC, ' of ', NC, ' clause-defined names confirmed taken by the store; of the C-dispatched, ', NO, ' taken over and ', NR, ' refused at load, exactly the ISO ones'], Probe)
+    ->  sh_join(['BAD: the load and cl_iso/2 disagree: the program''s own though ISO ', OwnIso, ', refused though not ', RefusedNot], Probe)
+    ;   sh_join(['of the clause-defined names ', NO1, ' the program''s own and ', NR1, ' refused at load; of the C-dispatched, ', NO2, ' and ', NR2, '; the refused exactly the ISO ones'], Probe)
     ).
 
 %% `own       foo/2' and `COLLIDED  foo/2 -- ...', oracle.sh's two answers
@@ -616,7 +628,13 @@ gen(BL, Functor, Clauses) :-
     findall(N/A, ( member(L, Lines), atom_codes(LA, L), sub_atom(LA, 0, _, _, Prefix),
                    atomic_list_concat(Parts, '''', LA), Parts = [_, N, AText|_],
                    re_replace_atom('[^0-9-]', '', AText, ADigits), atom_number(ADigits, A), A >= 0,
-                   re_match('^[a-z][a-zA-Z0-9_]*$', N) ), Pairs0),
+                   re_match('^[a-z][a-zA-Z0-9_]*$', N),
+                   %% a load asks the program's hook of every clause after
+                   %% it, and one that answers anything breaks them all, the
+                   %% oracle's own with them, as it does in swipl (4.0.0:
+                   %% through 3.93.3 the clause set's probe answered nothing
+                   %% for it, and the check said `0 of 0 confirmed')
+                   N/A \== goal_expansion/2, N/A \== term_expansion/2 ), Pairs0),
     sort(Pairs0, Pairs),
     findall(C, ( member(N/A, Pairs),
                  ( A =:= 0 -> atom_concat(N, '.', C)

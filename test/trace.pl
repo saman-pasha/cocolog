@@ -88,6 +88,18 @@ main :-
     forall(member(Q, [ 'tk1(X)', 'tk2(P)', 'tk3(X)', 'tk4(P)', 'tk5(P)', 'tk6(N)', 'tk7(X)',
                        'tk8(X)', 'tk9(P)' ]),
            traced_in(Swipl, [Taken], Q, Q)),
+    %% A PROGRAM'S OWN DEFINITION OF A LIBRARY'S NAME (4.0.0,
+    %% test/trace-own.pl): its calls the program's predicate's ports, a call
+    %% by the library's module the library's one port, and none of what the
+    %% library's clauses go on calling by the name. Through 3.93.3 the two
+    %% sets of clauses were one predicate. (ow10, one in a findall/3, whose
+    %% goal swipl's runs deeper, by its answers)
+    atom_concat(Root, '/test/trace-own.pl', Own),
+    traced_answers(Swipl, [Own], '( ow10(L), print(L), nl )'),
+    forall(member(Q, [ 'ow1(X)', 'ow2(X)', 'ow3(L)', 'ow4(X)', 'ow5(P)', 'ow6(X)', 'ow7(X)', 'ow8(X)',
+                       ow9, 'ow11(L)', 'ow12(X)', 'ow13(X)', 'ow14(I)', 'ow15(E)', 'ow16(X)',
+                       'ow17(X)' ]),
+           traced_in(Swipl, [Own], Q, Q)),
     %% A META-PREDICATE'S ARGUMENT AS ITS EXIT AND ITS FAIL SHOW IT (3.45.0),
     %% compared with the qualifiers the comparison above takes off: said of
     %% user where the declaration came first, as it was written where a call
@@ -403,12 +415,11 @@ traced_answers(Swipl, Files, Q) :-
     check(N2, TracedA, PlainA).
 
 %% a fixture each, traced from inside the goal, and a line it must print or
-%% must not. A program's clause joins a library's predicate (card row N1):
-%% sumlist/2 is the program's then as much as the library's, and what it
-%% calls is printed, the library's sum_list/2 -- swipl's program's sumlist/2
-%% is user's, the library's out of sight -- but a helper whose name begins
-%% with `$' is no port by its name (3.78.3), member/2's `'$member_'/3' among
-%% them, which through 3.78.2 this case held printed. call_limited/3's goal
+%% must not. What a library's sumlist/2 calls is none of the program's
+%% ports, where swipl's is one (its sumlist/2 is backward_compatibility's, no
+%% nodebug library); a program's own sumlist/2 is the program's alone
+%% (4.0.0; through 3.93.3 its clause joined the library's, and the
+%% library's sum_list/2 was printed under it). call_limited/3's goal
 %% is in its context, as call_with_inference_limit/3's clause has it.
 %% print_message/2 and async_workers/1 are a library's that says
 %% generate_debug_info false. (with_output_to/2's goal, a query of its own
@@ -419,18 +430,17 @@ own_lines :-
     own(D, joined0, [ 'j(S) :- sumlist([1], S).' ], 'j(S)',
         p('Call', 3, 'sum_list([1],_)'), hidden,
         'a library''s sumlist/2 hides what its clause calls'),
-    own(D, joined, [ 'j(S) :- sumlist([1], S).', 'sumlist(z, z).' ], 'j(S)',
-        p('Call', 3, 'sum_list([1],_)'), printed,
-        'a program''s clause for sumlist/2 prints what the library''s clause calls'),
+    own(D, own1, [ 'j(S) :- sumlist([1], S).', 'sumlist(z, z).' ], 'j(S)',
+        p('Fail', 2, 'sumlist([1],_)'), printed,
+        'a program''s sumlist/2 is the program''s alone: its one clause does not match'),
     %% the same read after the library's (a `run' file's first directive
-    %% reads the libraries): the program's clause decides again, where the
-    %% one above is sumlist/2's first and the library's joins it
-    own(D, joined2, [ ':- true.', 'j(S) :- sumlist([1], S).', 'sumlist(z, z).' ], 'j(S)',
-        p('Call', 3, 'sum_list([1],_)'), printed,
-        'and so does one read after the library''s, a directive having read it'),
-    own(D, joined3, [ 'j(X) :- member(X, [1]).', 'member(z, [z]).' ], 'j(X)',
-        p('Call', 3, '''$member_''([],_,1)'), hidden,
-        'but member/2''s `$'' helper is no port by its name, joined or not'),
+    %% reads the libraries)
+    own(D, own2, [ ':- true.', 'j(S) :- sumlist([1], S).', 'sumlist(z, z).' ], 'j(S)',
+        p('Fail', 2, 'sumlist([1],_)'), printed,
+        'and so is one read after the library''s, a directive having read it'),
+    own(D, own3, [ ':- true.', 'j(S) :- sumlist([1], S).', 'sum_list(z, z).' ], 'j(S)',
+        p('Exit', 2, 'sumlist([1],1)'), printed,
+        'and the library''s sumlist/2 calls its own sum_list/2 where the program has one'),
     own(D, cl, [ 'cl(R) :- call_limited(member(_, [1]), 100, R).' ], 'cl(R)',
         p(_, 3, _), hidden,
         'call_limited/3''s goal is in its context: a library call in it is not printed'),

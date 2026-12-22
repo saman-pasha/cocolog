@@ -96,7 +96,7 @@ main :-
               'bump(0) :- !.',
               'bump(N) :- flag(th_count, C, C + 1), M is N - 1, bump(M).' ]),
     use_module(Work),
-    a_thread, what_it_sees, a_channel, closed, backpressure, helpers, contention, imports,
+    a_thread, what_it_sees, a_channel, strings_cross, closed, backpressure, helpers, contention, imports,
     parallel, locks, conditions, message_refused(D), flags_shared, halt_hooks(D), bags_per_thread(D),
     limits_per_thread(D),
     depths_per_thread(D),
@@ -186,6 +186,34 @@ a_channel :-
               channel_recv(Ch2, f(A2, B2, C2, D2)), thread_join(I2, _),
               ( A2 == 1+2, B2 == 'an atom', C2 = [a,b|_], D2 == "xy" -> R2 = intact ; R2 = mangled ) ), R2, G2),
     check('and so does its structure, operators and all', G2, intact).
+
+%% A STRING IS A STRING ON THE OTHER SIDE (4.0.0): a channel's message, a
+%% thread's goal and the ball it raised, run_isolated/2's goal (its status is
+%% a text for a person). Each crosses as text, in which "..." is a string and
+%% nothing else -- a list of codes is written [104,105] -- and through 3.93.3
+%% that text was read under the reader's default, so a string came back a
+%% list of codes.
+strings_cross :-
+    section('a string is a string on the other side'),
+    written(( atom_string(text, T1), atom_string('say "hi"', U1), channel_new(Ch1),
+              thread_create(channel_send(Ch1, m(T1, [U1], "co", 'q"q')), I1),
+              channel_recv(Ch1, m(A1, [B1], C1, D1)), thread_join(I1, _),
+              ( string(A1), A1 == T1, string(B1), B1 == U1, C1 == "co", D1 == 'q"q' -> R1 = strings ; R1 = [A1,B1,C1,D1] ) ),
+            R1, G1),
+    check('a channel''s message: two strings, a list of codes and an atom', G1, strings),
+    %% a zero character ended the text a message crosses as, through 3.93.3
+    written(( string_codes(Z5, [0'a, 0, 0'b]), channel_new(Ch5), channel_send(Ch5, z(Z5, end)),
+              catch(channel_recv(Ch5, 0, Y5), E5, Y5 = E5), ( Y5 == z(Z5, end) -> R5 = same ; R5 = Y5 ) ), R5, G5),
+    check('one with a zero character in it', G5, same),
+    written(( atom_string(text, T2),
+              thread_create(( string(T2) -> throw(ball(T2)) ; throw(no_string(T2)) ), I2),
+              thread_join(I2, exception(B2)),
+              ( B2 = ball(X2), string(X2), X2 == T2 -> R2 = string ; R2 = B2 ) ), R2, G2),
+    check('a thread''s goal holds one, and so does the ball it raised', G2, string),
+    written(( atom_string(text, T3),
+              run_isolated(( string(T3), atom_string(text, T3) ), S3),
+              run_isolated(throw(ball(T3)), S4) ), S3-S4, G3),
+    check('and run_isolated/2''s goal', G3, 'true-uncaught exception: ball("text")').
 
 closed :-
     section('what a closed channel does'),

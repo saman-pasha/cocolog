@@ -1,8 +1,6 @@
 # What is not done
 
-As of cocolog 3.78.21 (`1f921d5`), 2026-11-26; the write to a pipe
-checked again on 3.92.0, 2026-12-20, and the engine's own reports on
-3.92.1, 3.92.2, 3.92.3 and 3.92.4, 2026-12-21.
+As of cocolog 4.0.0, 2026-12-22.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -27,15 +25,43 @@ that entry has the detail.
     and the later call takes what the first left. The member/2 that
     library(print_message) calls to write an unknown procedure's near names
     is one. Asking at every call would put a question in the step's fast
-    path. Also not swipl's: a call qualified `lists:append(...)` imports,
-    and a call from a program's module/2 file imports into user; the
-    engine's own C rows of a library (listing/1, portray_clause/1) import
-    nothing.
+    path. Also not swipl's: the engine's own C rows of a library
+    (listing/1, portray_clause/1) import nothing.
   - Predicates a remote store holds that this process has not read are
     never suggested (3.89.0).
-  - torch's, tensorflow's and opencv's names (3.91.1) are checked in their
-    transpiled source alone: none of the three libraries is on the box that
-    made the change, so no build of them has said its names to a program.
+- **`exists_source/1`** (4.0.0). `:- if(exists_source(library(X)))` is the
+  condition swipl programs write most, and cocolog has no such predicate, so
+  the load says `Unknown procedure: exists_source/1` and takes the else.
+- **A module file's own `append/3`** (4.0.0). swipl keeps a predicate a file
+  with `module/2` defines to that module. cocolog has one namespace, so a
+  definition of a library's name in such a file is what every file of the
+  program calls; the libraries keep their own. cocolint's N5 names each one.
+  And a module file of the program's that imports library(lists) calls the
+  program's `append/3` where another of its files defines one, where swipl's
+  calls lists'. Keeping it to the module needs the module of every call: the
+  clause's own is known, but not that of a goal a findall/3 or a maplist/3
+  runs for it, and a knowledge base's rows do not say it.
+- **A goal a library builds as it runs of a name the program defined**
+  (4.0.0). A library's clauses call their own `member/2` where the program
+  has one, because each written call is renamed as the program takes the name.
+  A goal made with `=..` or handed in as data is not, and calls the
+  program's. In the tree only library(yall) builds goals of a public name,
+  its own `>>` and `/`, so a program that defines `>>/3` for itself takes
+  them from its lambdas. The same holds of a call a library's clause has
+  still to make when a goal it runs for the program asserts the program's
+  first clause of the name.
+- **A C predicate's name the program took, over HTTP, before the first
+  fetch** (4.0.0). The names come with the first answer, so
+  `cocolog --http query "last([1,2],X)"` over a program's own last/2 runs the
+  engine's, as through 3.93.3, where any call of a predicate before it makes
+  it the program's. Asking first would cost every such process a request.
+- **`current_predicate/1` of a predicate the knowledge base holds and the
+  process has not read** (found 4.0.0; 3.93.3 answers the same). It says no
+  until a call, clause/2 or listing/1 reads the predicate. Saying yes would
+  need care: a file that defines a helper under
+  `:- if(\+ current_predicate(helper/1))` is consulted by every process that
+  runs it, and would define it in one run, skip it in the next, and lose it
+  from the knowledge base there.
 - **An embedding library: `libcocolog` with `cocolog.h`** (the owner's ask,
   2026-11-29). There is no library a C program can link to call cocolog,
   and no header. swipl ships libswipl and `SWI-Prolog.h`, where
@@ -73,10 +99,17 @@ that entry has the detail.
 
 ## cocolog's own limits
 
+- **What the knowledge base keeps of a program's files** (4.0.0):
+  - A store written before 4.0.0 holds no record of which predicates each
+    file defined, so the first consult of a file that has dropped one leaves
+    that one's old rows. Consult the file as it was once, or `cocolog forget
+    NAME ARITY`.
+  - A running server does not see a library's name that another process's
+    consult takes after it started. library(httpd)'s pool asks the knowledge
+    base for the names, and for rows under a library's names, once a process,
+    so its pages go on calling the library's until it is started again, as
+    through 3.93.3.
 - **A module's file read again** (2.14.0):
-  - Rows an earlier process's consult wrote, for a predicate the new text no
-    longer defines, stay if this process has not read that predicate. The
-    drop walks only the predicates this process holds.
   - A library(thread) thread's store keeps the module as that thread loaded
     it. A re-read changes only the store that does the reading.
   - The module registry keeps every text it ever held, one more for each
@@ -109,6 +142,23 @@ that entry has the detail.
     list alone.
   - A growth given less than it asked for stops the engine at its next
     step. So an assert whose row was already written can raise afterwards.
+- **A vacuum beside other sessions of a server** (found 2026-12-22;
+  3.93.3 has it too). While `cocolog vacuum` runs, every other session on the
+  server reads through empty indexes: 346 of 356 reads of a knowledge base
+  nobody was writing raised `Unknown procedure` during vacuums of 1.3 s
+  each. A worker's turn that reads then ends its query with an error, and a
+  `forget`, or a consult's rewrite of a predicate, finds no row to delete.
+  library(kbs)'s kb_fresh/2 vacuums, so it does the same to everybody else.
+  - The cause is ZiguratIP's. A truncate frees each index's pages at once
+    (`bt_drop_storage`) and maps the rows that are left into a fresh tree,
+    but the entries wait in the vacuum's own transaction and reach the tree
+    at its commit (`idx_pending_apply`).
+  - A proposed fix, not applied: `_do_truncate` in
+    `MVCCS-cicili/mvccs-lib.cicili` holds the streams' exclusive guard from
+    the drop to the end of the rebuild, as `_rebuild` holds it for its walk,
+    and applies the pending entries before it gives the guard back. A reader
+    then waits for the rebuild instead of finding nothing.
+  - Until then, vacuum a server only while nobody else uses it.
 - **`vacuum_kb/0,1`** (3.63.1). It still flushes the host's dirty list
   before its pass (`coco_zg_vacuum` in lib/zigurat-kb.cicili). A green task
   that then changes a predicate the turn changed, by anything but an
@@ -281,8 +331,9 @@ These are choices, not oversights. Each is stated in the STATUS.md entry
 named, and most have a row in COMPAT.md.
 
 - Modules are one namespace (3.4.0, 3.6.0). `use_module/1` of a file with no
-  `module/2` loads it, where swipl refuses it. Two modules may define one
-  name. A module's import list is not read.
+  `module/2` loads it, where swipl refuses it. Two modules that define one
+  name define one predicate. An import list says only whether a definition of
+  the program's of a library's name is refused (4.0.0).
 - A store made after a module's read failed passes that module by. swipl's
   thread sees what the module defined before the error (3.6.0).
 - `[123]` names the file `{`, because a list of codes is one name. swipl's
@@ -304,6 +355,21 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- A program's definition of a library's name is the program's alone, in every
+  process over a knowledge base; a string is a string across the store, a
+  channel, a thread and a green task; a file read again drops from the
+  knowledge base what it no longer defines, whether or not this process had
+  read it; `:- if(G)` and `:- elif(G)` run any goal; a call qualified
+  `lists:append(...)` imports nothing, and one from a module/2 file refuses
+  no definition of user's (4.0.0).
+
+- A suspended machine keeps its strings, and its integers past 60 bits and
+  its rationals are the ones it held when an open call's clauses hold some
+  too (4.0.0).
+
+- torch's, tensorflow's and opencv's names are offered after an unknown
+  procedure by builds of the three (3.91.1; checked on 3.93.3).
 
 - A Zeytun warm's and tensor row's request over HTTP, and their failure
   line, are declared foreign calls where they may wait (`coco_zt_get`,

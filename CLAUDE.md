@@ -298,8 +298,10 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
   an `-s` file's load runs (directives, `initialization(G)`), while
   `initialization(G, main)` is the program and writes through. A halt during
   any load commits what was written through before the process ends (the
-  store's `on_halt`; until 1.8.57 it kept nothing). `-s` also puts
-  `library(main)`'s `main/0` first where `run` puts the file's.
+  store's `on_halt`; until 1.8.57 it kept nothing). A program's
+  own `main/0` beside `library(main)` is the one that runs, either way
+  (4.0.0: library/main.pl has a module/2, as swipl's; through 3.93.3 the two
+  joined, the library's first under `-s`).
 * **`consult/1`, `load_files/2` and `[File]` as goals CONSULT** (2.13.0,
   SWI's; `lib/library.cicili`, a Coco half over `'$lf_file'/2`), as `run`
   does: written through, the file's clauses from last time replaced. A
@@ -1102,7 +1104,10 @@ expansion can be read.
   (two seconds; check `pgrep -fl 'cocolog -s test/'` so you break nobody's
   run). If a restart does not help, it is the store ageing: deleted rows stay
   under MVCC; `cocolog vacuum` reclaims them (`groups` and `ruler` vacuum in
-  setup), or restart on a fresh `data/`.
+  setup), or restart on a fresh `data/`. **Vacuum a server only while nobody
+  else uses it**: until it commits, every other session's reads through an
+  index find nothing (346 of 356 beside one, NOTDONE.md). So cases run at
+  once against one server fail beside `kbs`, whose kb_fresh/2 vacuums.
 * **A store wiped under a server that is still dying answers writes and keeps
   none.** `pgrep ziguratip` must print nothing before `rm -rf
   home/data/*`; a clean restart afterwards is the whole cure.
@@ -1527,21 +1532,18 @@ threads, preloaded by `lb_always` from the binary's library path: ASYNC
 COROUTINES ARE ON BY DEFAULT, and `use_module(library(async))` is a no-op);
 its names are GLOBAL (`go/1,2`, `yield/0`, `await/1,2`, `await_all/1`,
 `async/2`, `future_ready/1`, `channel/1,2,3`, `channel_send/2`,
-`channel_recv/2`, `channel_close/1`, `async_workers/1`), so a program's own predicate of one is
-shadowed by the library's -- the 2.8.0 suite found test/window.pl's and
-test/flowdebug.pl's `go` fixtures that way, and they are `rec` now), and
+`channel_recv/2`, `channel_close/1`, `async_workers/1`), and a program's own
+predicate of one is the program's alone since 4.0.0, as of any library's
+name), and
 since 2.16.0 `print_message` (`library/print_message.pl`, swipl's
 print_message/2, message_to_string/2, print_message_lines/3 and the
 message_hook/3 and prolog:message//1 a program defines, preloaded the same
 way, its helpers all `'$pm_...'`; it costs every process's start-up 3.2
 million instructions, `cocolog query true` 21.7 million to 25.0, about half
-a millisecond of ten). Its names are global as async's are: a program's own
-print_message/2 joins the library's clauses, as its own sumlist/2 or
-member/2 joins library(lists)'s (card row N1), and cocolint finds each
-such head -- for the two preloaded libraries since its blocklist reads the
-preload from `coco_library_preload` (`bd_preloaded_names/1` in
-tools/cocolint/build.pl: a preload written as a literal
-`(lb_load_pl path "NAME" ...)` is counted with no edit there).
+a millisecond of ten). cocolint's blocklist reads the preload from
+`coco_library_preload` (`bd_preloaded_names/1` in tools/cocolint/build.pl: a
+preload written as a literal `(lb_load_pl path "NAME" ...)` is counted with
+no edit there).
 Only files swipl also runs (`test/files/*.pl`,
 `emacs/test/conformance.pl`) and `test/library.pl` keep such a directive,
 where cocolint reads it acknowledged (`% cocolint: T1 -- ...`, below).
@@ -1799,10 +1801,12 @@ a session must keep:
 ## The engine: what is not obvious
 
 * **Dispatch is construct, C builtin, module, store, by name AND arity.** A
-  loadable module's C name shadows any clause of that name (`listing/1`
-  shows nothing). **A program file's clause for an engine's or a
-  compiled-in module's name TAKES IT OVER** (3.1.0, swipl's:
-  `coco_claim_kind` 1, `coco_pred_take_over`): the predicate is called from
+  loaded object's C name answers a LIBRARY's clause of that name unheard
+  (`listing/1` shows it, nothing calls it). **A program file's clause for an
+  engine's or a compiled-in module's name TAKES IT OVER** (3.1.0, swipl's:
+  `coco_claim_kind` 1, `coco_pred_take_over`), and since 4.0.0 one for a
+  loaded object's (`coco_module_foreign_has`; `coco_own_names` where the
+  clause came before the load): the predicate is called from
   then on, not/1, ignore/1 and the names of no arguments too; an ISO one's
   clause is refused at load (`*iso-predicates*`) unless
   redefine_system_predicate/1 named it (which takes the program's
@@ -1830,7 +1834,7 @@ a session must keep:
   by its row asks `bix`, never the table alone**, and a body compiled
   against a row hands its goal over when the row is gone
   (`coco_env_place`). Grep a predicate name before writing it: **a helper
-  given an existing name joins that predicate**. A load warns as swipl's
+  given the name of another of the PROGRAM's predicates joins it**. A load warns as swipl's
   does where the predicate's clauses are not together in the file
   (`Clauses of N/A are not together in the source-file`, since 3.17.0;
   silent through 3.16), but cocolint says nothing, and a helper whose
@@ -1843,6 +1847,82 @@ a session must keep:
   files, whose predicates then count as defined (`load=` on
   tools/flow/chart.pl), and `progress(S)` (stderr, every S seconds, 10 from
   the command).
+* **A program's definition of a LIBRARY'S name is the program's alone**
+  (4.0.0, swipl's; `coco_assert_own`, `coco_own_import` and
+  `coco_pred_shared` in lib/kb-consult.cicili, `coco_b_lib_home` in
+  lib/builtins-db.cicili; test/files/own_names.pl, own_reload.pl,
+  test/trace-own.pl). Through 3.93.3 the clauses joined the library's:
+  `member/2` of one's own answered both sets, in one order under `run` and
+  another under `-s`. The library's clauses go under `$system:NAME` as a
+  taken builtin's do (`taken` 2, counted in `nown`), and the libraries'
+  calls of the name are renamed by ONE walk before the next goal
+  (`sysdue`, `coco_own_settle`), which reads only the clauses that name one
+  (`ownbits`). **What a definition meets is how the program imported the
+  name** (the `cp_imps` rows, swipl's rule): not at all, silence; with its
+  whole library, swipl's `overrides weak import` warning, kept (`ownw`,
+  `own_warn`) and said once nothing of the store is in hand; by name, by a
+  call or by autoload/2's list, refused (`kind_err` 2, the module in
+  `own_mod`), as is an assert, a retract or a retractall/1 of any imported
+  one. **Whose a name is**: swipl's table (`coco_libhome_hook`), a
+  compiled-in or preloaded text's predicate (`pattrs` 64), or a module/2
+  read's (`pmod`). **A library file with no module/2 is no module**
+  (library(http), json, flow, a program's own on the path): its predicates
+  are the program's, and clauses JOIN them as before (`pattrs` 8192,
+  shared -- as one a library declares dynamic or multifile, a hook of
+  user's, and one the program gives under the library's module,
+  `error:has_type/2`, are). What bites:
+  - **A library's clause or declaration is one a READ gives** (`lreads`):
+    an assert with_local_clauses/1 mutes is the program's. The first cut
+    took each muted assert for a library's, and library(cowork)'s crew kept
+    the last fact it was told.
+  - A library's declaration that comes before its clauses marks the
+    predicate the library's (`library`): library(assoc)'s `:- multifile
+    error:has_type/2`, read first, had its own clause take the name over.
+  - A name whose definition a reload dropped is the library's again
+    (`coco_pred_meant`), and the call that reaches it imports it, so the
+    next definition is asked again (`coco_own_gone_step`, `pattrs` 32768);
+    one abolish/1 took is undefined (16384). A call `lists:append(...)`
+    imports nothing (`qcall`).
+  - **The knowledge base keeps the name**, as a declaration row
+    `$own:NAME`/N (`coco_zg_own`; `coco_zg_owned` asks for them once a
+    store): a C builtin's name is no predicate a call would fetch, and
+    through 3.93.3 a second process ran the engine's last/2 over the
+    program's rows. **Rows never take a name** (`nomove`): a fetch brings
+    them in the middle of the call that asked, and the first cut's
+    `permutation/2`, its library's select/3 in hand, ran the program's and
+    failed. So a store an older cocolog wrote, which says no name, answers as
+    3.93.3 did -- both sets joined, the engine's last/2 -- until its program
+    changes the predicate: the file consulted again, an assert, a retract
+    (`coco_own_changes`, `coco_own_tell`; test/reconsult.pl's `no_names`).
+  - **Whose a name is must be known before a library's clause runs.** The
+    binary protocol and the embedded store ask before the first goal
+    (`coco_own_settle`). Over HTTP the names are the `O` lines of
+    `/cocolog/kb.zt`, first in every answer (parsi/03-pages.parsi: `make
+    schema` after an update, and a server without them joins as 3.93.3 did);
+    the first fetch learns them, before any library clause has run, since a
+    library's predicate is fetched before its first call. What decides whose
+    a goal is without a fetch asks `owndue` first (`coco_colon`:
+    `lists:select(...)` as a process's first goal). A name is learned
+    whatever defines it here (`coco_own_learn`): a library on the path, or a
+    loadable object, that a goal loads later finds it taken and is kept
+    apart as it comes (`coco_lib_clause`, `coco_own_names`), as in the
+    process that consulted.
+  - **A load a goal makes settles before the goal after it** (`lb_settled`):
+    an engine asks what is due as it starts, and that goal is the same
+    engine's. `main :- use_module(library(json)), ...` in a program with its
+    own append/3 ran the program's in json's clauses. A new builtin that
+    loads goes through it.
+  - **A new place that says a predicate's name takes `coco_kept_plain` or
+    `coco_kept_shown`**, or it says `$system:append`; and one that asks
+    whose a frame is (`coco_frame_own`) asks its word first: a system
+    frame's (`coco-bar-sys`) is a builtin's, never the program's, whatever
+    the program defined under the name. A call of a kept predicate is handed
+    to the guard by its kept name (`coco_call_kept`), and a qualified row
+    that fails asks `coco_det_bfail` as the step's does (`coco_colon_run`):
+    `$, system:nth0(_, [], _)` and `$, system:msort(L, L)` beside the
+    program's own are the system's errors (test/files/system_kept.pl).
+  - A definition a module/2 file gives is every file's, one namespace;
+    cocolint's N5 says so of one the module does not export.
 * **Every builtin is deterministic** (repeat/0, and arg/3, char_type/2 and
   code_type/2 with an argument unbound, aside, below), so a failure-driven loop written
   from habit over one runs it ONCE -- wrong, not slow (`retract(H), fail`
@@ -2288,8 +2368,8 @@ a session must keep:
   answer** since 3.25.0: current_op/3 walks what `'$ops'/4` hands back --
   only the operators the call's bound arguments name, a given name's the
   program's first and the system's after, each prefix before infix, swipl's
-  order -- with `'$cp_in'/2`, member/2's clauses under a private name (a
-  program's member/2 joins the library's); current_predicate/1 named whole
+  order -- with `'$cp_in'/2`, member/2's clauses under a private name;
+  current_predicate/1 named whole
   and predicate_property/2 with its property named are a memberchk/2, and
   sub_atom/5 and sub_string/5 with the substring given test the place
   Before or After gives, or search its places (`'$sub_search'/3`), keeping
@@ -2663,11 +2743,17 @@ a session must keep:
   would refuse is the goal's since 3.46.0, as op/3's: its error and the
   failed directive, swipl's two reports, the heads before the fault
   declared; through 3.45.0 any spec was taken in silence),
-  `if/elif/else/endif` -- an `if` decided below the engine,
-  `coco_cond_eval`: `true`, `fail`, `false`, `\+` and
-  `current_predicate(Name/Arity)`, which answers as the goal does since
-  3.31.0, anything else refused by name) and calls everything else in file
-  order. The four
+  `if/elif/else/endif`) and calls everything else in file
+  order. **A condition RUNS ITS GOAL since 4.0.0**, `if`'s and `elif`'s, as
+  swipl's '$eval_if'/1 does (`coco_consult_cond` over the load's goal hook,
+  kind 3, `rootn` 7 its frame's name; test/files/conditions.pl,
+  test/directives.pl): its side effects stay, its bindings do not, an error
+  or any other ball is said at its line and is false, a halt is the
+  process's, and none in a region left out is asked. Through 3.93.3 any
+  condition but `true`, `fail`, `false`, `\+` and
+  `current_predicate(Name/Arity)` ended the load; those are still decided
+  below the engine (`coco_cond_quick`, `coco_cond_eval`), which every start
+  reads. The four
   record an attribute, `pattrs` on the predicate (1 public, 2 volatile, 4
   transparent, 8 thread_local), that predicate_property/2 tells; only
   thread_local/1 defines the predicate (dynamic), so a call of what public/1
@@ -2722,6 +2808,16 @@ a session must keep:
   static procedure` (COMPAT.md's by-design row), and the predicate is
   static from then on; here a store written by files and programs alike
   keeps what each wrote. A change to it is the owner's to make.
+  **What the file no longer says goes, whatever this process has read**
+  (4.0.0, `coco_consult_defs`): which predicates each file defined are
+  facts of the store, `'$defs:HASH'(Name, Arity)`, HASH the real path's
+  FNV-1a, written as an unmuted consult into a backend ends, so a predicate
+  the new text dropped is fetched and its clauses of that file taken out;
+  through 3.93.3 its rows stayed, and answered, unless this process had
+  called it. A store written before 4.0.0 holds none until its file is
+  consulted once more. **`coco_kb_private` hides them and `$own:`** from
+  current_predicate/1, listing/0 and `cocolog list`: a new walk of a store's
+  predicates asks it.
 * **A single-sided rule is stored `Head :- '$ssu', !, Body`** (3.19.0,
   `Head, Guard => Body` with the guard before the cut; `coco_assert_from`):
   the clause compiler takes the mark off and compiles the head with the
@@ -2920,10 +3016,24 @@ a session must keep:
   cut them (test/errors.pl's fifty-name checks, one a path).
 * **There is a string type** (cell tag `STR`); `double_quotes` takes `codes`
   (default), `chars`, `atom`, `string`, for the REST of the file, per
-  machine, forced back to `codes` across a module load. **A string does not
-  survive the store or a channel** -- it comes back as codes (canonical text
-  is read with the flag honoured; splitting the readers is the unfinished
-  fix).
+  machine, forced back to `codes` across a module load. **A string is a
+  string on the other side of the store, a channel, a thread and a green
+  task** (4.0.0; through 3.93.3 a list of codes): each carries canonical
+  text, in which `"..."` is a string and nothing else, and reads it with
+  `coco_read_canonical` (lib/syntax.cicili; `double_quotes` 3). **A new
+  reader of a text the engine wrote goes through it, and one of a text
+  somebody typed never does**: `cocolog --canonical query` says the command
+  line's goal is one a program wrote, as library(distribute) and
+  library(kbs) say. **A frozen machine carries the string table** (section
+  `S`, an entry no heap cell names as the empty string, and `Q` what `"..."`
+  reads as; lib/state.cicili): through 3.93.3 it carried none, and a turn
+  that took up a proof holding a string was a segmentation fault. **A thaw
+  reads every table before it puts an open call back**: a frame put back
+  fetches its predicate, whose clauses make entries of the same tables, and
+  put back first a big integer or a rational in a clause took entry 0 and
+  every one on the heap named another, a wrong answer with no error. **A new
+  table a cell names gets its section, read before the frames, and its line
+  in `coco_thaw_named`**, which refuses a cell that names no entry.
 * **A `throw/1` inside `findall/3`, `forall/2` or `aggregate_all/3` reaches
   the catch around it**, and a `catch/3` whose goal exited stops catching
   (`'$catch_exit'`) -- and, with nothing above it left to retry, takes its
@@ -4087,8 +4197,7 @@ a session must keep:
   saved and put back by each read (`coco_consult_oid`), and 0 at the start
   of a compiled-in module's text or a preloaded library's (lib/module.cicili)
   -- and cleared where it is 0; 64 marks a library's (its first clause a
-  `noexp` read's), which each later clause decides again: one namespace for
-  swipl's separate user predicate (card row N1). A hidden call's frame has
+  `noexp` read's), which each later clause decides again. A hidden call's frame has
   PRINTR 2, and it has no Exit or Fail port (the `'$trace_exit'` marker,
   the builtin's sites, `coco_trace_fail`, `_nomatch`, `_spent`). **The
   step's `tport` is that PRINTR** (0 untraced, 1 shown, 2 hidden), which

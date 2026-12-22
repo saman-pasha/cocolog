@@ -326,7 +326,21 @@ keeps_builtins(D) :-
     fixture(T3, [':- use_module(library(keep)).', ':- keep_sort(_).'|Own]),
     sh_join(['run ', T3, ' go'], Args3), cocolog_answer(Args3, G3),
     check('loaded and run before the program''s clauses are read, the same',
-          G3, answer(done, [a, b], yes, gc_no, mine)).
+          G3, answer(done, [a, b], yes, gc_no, mine)),
+    %% AND BY A GOAL OF THE RUN THAT GOES ON INTO IT (4.0.0), or by a first
+    %% call that loads a module of cocolog's, whose Prolog half calls
+    %% member/2: the first cut of 4.0.0 named a library's calls as the next
+    %% search started, and keep_gc/1 here ran the program's
+    %% garbage_collect/0, stream_property/2 the program's member/2
+    atom_concat(D, '/takes4.pl', T4),
+    fixture(T4, [ 'member(mine, _).', 'go4 :- use_module(library(keep)), go.',
+                  'go5 :- ( stream_property(_, alias(user_input)) -> F = found ; F = none ),',
+                  '       findall(X, member(X, [1]), L), write(answer(F, L)), nl.'|Own]),
+    sh_join(['run ', T4, ' go4'], Args4), cocolog_answer(Args4, G4),
+    check('loaded by a goal, the goal after it runs the library''s clauses the same',
+          G4, answer(done, [a, b], yes, gc_no, mine)),
+    sh_join(['run ', T4, ' go5'], Args5), cocolog_answer(Args5, G5),
+    check('and loaded by a first call', G5, answer(found, [mine])).
 
 %% A LIBRARY LENDS ITS OPERATORS to the file that names it (`lb_lend_ops'):
 %% its text is walked for `:- op' before the file reads on, so the file's

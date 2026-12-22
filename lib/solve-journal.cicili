@@ -233,16 +233,6 @@
           (free seen)
           (coco_sb_free (aof b))))
 
-  ;;; TEXT read back as a term on M's heap, a "..." in it a string: what
-  ;;; `writeq' wrote it as
-  (static)
-  (func coco_jr_read ((coco_machine * m) (const char * text) (size_t * out)) (out int)
-        (let ((int dq . #'(-> m double_quotes)) (int ok . 0))
-          (set (-> m double_quotes) 3)
-          (set ok (coco_read_term_from m text out))
-          (set (-> m double_quotes) dq)
-          (return ok)))
-
   ;;; A PORTAL CALL'S BALL, kept for its entry (`coco_rec_throw'); its floats
   ;;; read back bit for bit, as every float the writer writes does
   (static)
@@ -270,7 +260,7 @@
           (cond
             ((== rc 1) (set out (coco_make1 m "exit" g)))
             ((== rc 0) (set out (coco_new_atom m "fail")))
-            ((and (-> jr threw) (coco_jr_read m ($ (-> jr ball) s) (aof bt)))
+            ((and (-> jr threw) (coco_read_canonical m ($ (-> jr ball) s) (aof bt)))
              (set out (coco_make1 m "throw" bt)))
             (#t (set out (coco_make1 m "error" (coco_new_atom m (-> e err))))))
           (set (nth 4 a) out)
@@ -440,7 +430,7 @@
           (if (!= out_at nil) (set (cof out_at) (coco_jr_mod_index m (-> x mod))))
           (set keep (nth (-> x to) (-> jr text)))
           (set (nth (-> x to) (-> jr text)) (cast char 0))
-          (set ok (coco_jr_read m (+ (-> jr text) (-> x from)) (aof t)))
+          (set ok (coco_read_canonical m (+ (-> jr text) (-> x from)) (aof t)))
           (set (nth (-> x to) (-> jr text)) keep)
           (if (not ok) (return (coco_fail_err e "a journal entry would not read back")))
           (set o (coco_deref m (coco_arg m (coco_deref m t) 4)))

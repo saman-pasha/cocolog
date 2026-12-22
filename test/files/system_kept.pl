@@ -24,6 +24,7 @@ nth0(_, _, mine).
 length(_, mine).
 nth1(_, _, mine).
 aggregate_all(_, _, mine).
+msort(_, mine).
 
 pv(T) :- \+ \+ ( term_variables(T, Vs), pv_bind(Vs, 0), print(T) ).
 pv_bind([], _).
@@ -48,6 +49,8 @@ gn :- $, system:nth0(_, [], _).
 gn2 :- $, system:nth0(_, [a, b], c).
 gl :- $, system:last([a|_], _).
 gr :- $, system:reverse(_, [a|b]).
+%% and one the system's C answers fails as the system's own (4.0.0)
+gm :- $, system:msort([b, a], [b, a]).
 
 main :-
     %% the program's own
@@ -66,4 +69,5 @@ main :-
     t(system:aggregate_all(bag(Y)-max(Y), member(Y, [c, a, b]), _)),
     %% and with no answer
     t(system:nth0(_, [], _)), t(system:reverse(_, [a|b])),
-    t(dl(_)), t(gq), t(gn), t(gn2), t(gl), t(gr).
+    t(dl(_)), t(gq), t(gn), t(gn2), t(gl), t(gr),
+    t(msort([b, a], _)), t(gm).

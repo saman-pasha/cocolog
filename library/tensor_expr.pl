@@ -351,7 +351,7 @@ seed(N) :- tensor_execution(B, _), ( B == tensorflow -> tensorflow_seed(N) ; tor
 %% In a rule body, without braces. Those that answer a tensor emit it.
 seed(N) --> { seed(N) }.
 torch_seed(N) --> { torch_seed(N) }.
-% cocolint: N2 -- torch's tensor_execution/3 declines a goal whose first argument is eager or graph (t_execution3), so this rule is reached
+% torch's tensor_execution/3 declines a goal whose first argument is eager or graph (t_execution3), so this rule is reached
 tensor_execution(M) --> { tensor_execution(M) }.
 tensor_execution(B, M) --> { tensor_execution(B, M) }.
 tensor_execution(B, M, D) --> { tensor_execution(B, M, D) }.     % the backend, the mode, the device: torch | tensorflow, eager | graph, cpu | cuda | auto

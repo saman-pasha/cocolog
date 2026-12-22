@@ -66,7 +66,7 @@ term_expansion(tv, [_]).
 term_expansion(end_of_file, [last(1), last(2)]) :- \+ seen(last_done), assertz(seen(last_done)).
 
 
-% cocolint: N1 -- the program's hook, which joins yall's clause of it as swipl's multifile user:goal_expansion/2 does
+% the program's hook, which joins yall's clause of it as swipl's multifile user:goal_expansion/2 does
 goal_expansion(old(X), new(X)).
 goal_expansion(a1, a2).
 goal_expansion(a2, a3).

@@ -38,7 +38,10 @@
 %%   kb_answer(+KB, +Goal, -Answer)    the same, keeping the transcript's answer(...) line
 %%   kb_consult(+KB, +Files)           load a program into the base
 %%   kb_forget(+KB)                    empty it
-%%   kb_vacuum(+KB)                    reclaim; never fails
+%%   kb_vacuum(+KB)                    reclaim; never fails. The whole store's,
+%%                                     not KB's alone, and while it runs every
+%%                                     other session of the server reads empty
+%%                                     indexes (NOTDONE.md): run it alone
 %%   kb_fresh(+KB, +Files)             vacuum, forget, consult: a case's first word
 %%   kb_up(+KB)                        is anybody there? -- the SKIP probe
 %%   kb_at(+KB, -Host, -Port)          kb_server/3, else $ZIGURAT_HOST/$ZIGURAT_PORT, else 127.0.0.1:2160
@@ -122,16 +125,27 @@ kb_up(KB) :-
 %% server. The verdict is still the line, never a substring.
 kb_run(KB, Goal) :-
     kb_cli(KB, Cli),
-    term_to_atom(( Goal -> write(kbs_proved), nl ; write(kbs_refused), nl ), GA),
+    term_to_atom(( Goal -> write(kbs_proved), nl ; write(kbs_refused), nl ), GA0),
+    kb_q(GA0, GA),
     %% `|| true': a child that THREW exits non-zero, and shl/2 fails on
     %% a non-zero exit -- which was the silent case, the transcript never
     %% read. Kept exiting 0, the transcript is what the report shows.
-    shl([Cli, 'query "', GA, '" 2>&1 || true'], Out),
+    shl([Cli, '--canonical query ', GA, ' 2>&1 || true'], Out),
     (   re_lines('^kbs_proved$', Out, [_|_])
     ->  true
     ;   catch(kb_report_refusal(KB, Goal, Out), _, true),
         fail
     ).
+
+%% ONE WORD FOR /bin/sh, in single quotes, each quote in it closed,
+%% escaped and opened again: a goal's text may hold any character. Through
+%% 3.93.3 it stood in double quotes, so the shell took the quotes of a
+%% string in it away -- `kb_run(KB, assertz(name("Ada")))' asserted
+%% name(Ada), a variable -- and a `$' in it for a variable of its own.
+kb_q(A, Q) :-
+    atomic_list_concat(Parts, '\'', A),
+    atomic_list_concat(Parts, '\'\\\'\'', Inner),
+    atomic_list_concat(['\'', Inner, '\''], Q).
 
 kb_report_refusal(KB, Goal, Out) :-
     term_to_atom(Goal, GoalA),
@@ -157,8 +171,9 @@ kb_split_lines([C|Cs], [[C|L]|Ls]) :- kb_split_lines(Cs, [L|Ls]).
 %% goal is expected to write(answer(...)), nl, the family's idiom
 kb_answer(KB, Goal, Answer) :-
     kb_cli(KB, Cli),
-    term_to_atom(Goal, GA),
-    shl([Cli, 'query "', GA, '" 2>/dev/null'], Out),
+    term_to_atom(Goal, GA0),
+    kb_q(GA0, GA),
+    shl([Cli, '--canonical query ', GA, ' 2>/dev/null'], Out),
     re_lines('^answer\\(', Out, [L|_]),
     atom_codes(Answer, L).
 

@@ -502,9 +502,14 @@
         ;; predicate has its own clauses either way. `coco_store_prewarm' reads it.
         (let ((size_t before . #'($ (coco-pred-at (-> st predp) pi) nclauses))
               (size_t len0 . #'(-> st len))
+              (int own0 . #'($ (coco-pred-at (-> st predp) pi) taken))
               (int rc . #'((-> st fetch) st (-> st ctx)
                                             ($ (coco-pred-at (-> st predp) pi) name)
                                             ($ (coco-pred-at (-> st predp) pi) arity))))
+          ;; AN ANSWER THAT SAYS THE NAME IS THE PROGRAM'S (4.0.0, the HTTP
+          ;; backend's first) had the library's clauses kept under a name of
+          ;; their own, so every clause here is a row
+          (if (!= own0 ($ (coco-pred-at (-> st predp) pi) taken)) (set before 0))
           (if (== rc 0)
               (block
                 (coco_pred_cut_back st pi before)
@@ -733,7 +738,9 @@
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
           (set (-> p dynamic) 0)
           (set (-> p declared) 0)
-          (set (-> p pattrs) 0)
+          ;; the program's definition of a taken name abolished: a call of
+          ;; it raises, as swipl's, and is not the library's (4.0.0)
+          (set (-> p pattrs) (? (!= (-> p taken) 0) 16384 0))
           ;; and what predicate_property/2 told of it (3.41.0), and the
           ;; spec its calls were qualified by (3.46.0): `pattrs' 0 above
           ;; forgets the call, so the next declaration is the step's again,
@@ -750,6 +757,11 @@
           (if (or (coco_store_is_muted st) (== (-> st on_dynamic) nil)) (return 1))
           (set (nth 0 (-> st write_err)) (cast char 0))
           (let ((int ok . #'((-> st on_dynamic) st (-> st ctx) pi)))
+            ;; and that the name was the program's (4.0.0, `own')
+            (if (and ok (and (!= (-> p taken) 0) (and (!= (-> st own) nil) (!= (-> st name_m) nil))))
+                (set ok ((-> st own) st (-> st ctx)
+                                     (coco_atom_name (cast (coco_machine *) (-> st name_m)) (-> p name))
+                                     (-> p arity) 0)))
             (if ok (return 1)))
           (if (== (nth 0 (-> st write_err)) (cast char 0))
               (snprintf (-> st write_err) 256 "the knowledge base refused to forget the declaration"))
@@ -791,7 +803,7 @@
   ;;; one, which a call then finds with no clauses -- unless a library's
   ;;; load muted the store -- save by an attribute alone, which leaves it
   ;;; the system's, as swipl's public/1 does. 1 declared, 0 out of memory,
-  ;;; -1 the backend refused it (`write_err').
+  ;;; -1 the backend refused it (`write_err'), -2 refused as imported.
   ;;; A NON-TERMINAL (3.14.0), swipl's predicate attribute: set by a grammar
   ;;; rule a load translates and by non_terminal/1, asked by expand_term/2
   ;;; before it gives a rule its declaration (`'$nt_known'/1'), told by
@@ -800,6 +812,35 @@
         (let ((size_t pi . #'(coco_pred_intern st nid n)))
           (if (>= pi (-> st npreds)) (return 0))
           (set ($ (coco-pred-at (-> st predp) pi) pattrs) (bitor ($ (coco-pred-at (-> st predp) pi) pattrs) 16))
+          (return 1)))
+
+  ;;; THE WARNING A DECLARATION KEPT (4.0.0, `own_warn'), said where the
+  ;;; store is in no change: at the directive's place while a load runs it,
+  ;;; and with none for a goal's, as swipl's
+  (func coco_own_say ((coco_store * st) (coco_machine * m))
+        (if (== (nth 0 (-> st own_warn)) (cast char 0)) (return))
+        (if (!= (-> m sloc_file) nil)
+            (coco_load_message "Warning" (-> m sloc_file) (-> m sloc_line) (-> st own_warn))
+            (coco_load_note "Warning" nil 0 (-> st own_warn)))
+        (set (nth 0 (-> st own_warn)) (cast char 0)))
+
+  ;;; WHETHER A DEFINITION OF THE PROGRAM'S OF NID/N IS REFUSED, one cocolog
+  ;;; defines that the program imported by name or by calling it (4.0.0): 1,
+  ;;; the module in `own_mod'
+  (func coco_own_refuses ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n)) (out int)
+        (let ((const char * into . #'(? (and (> (-> m lreads) 0) (!= (-> m ssu_mod) 0))
+                                        (coco_atom_name m (- (-> m ssu_mod) 1)) nil))
+              (const char * home . nil) (int imp . 0) (size_t pi . #'(coco_pred_find st nid n)))
+          (if (or (== coco_libhome_hook nil) (and (coco_store_is_muted st) (not (-> st ownload)))) (return 0))
+          ;; the program's own already
+          (if (and (< pi (-> st npreds))
+                   (and (!= ($ (coco-pred-at (-> st predp) pi) taken) 0)
+                        (== 0 (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 32768))))
+              (return 0))
+          (if (and (!= into nil) (== 0 (strcmp into "user"))) (set into nil))
+          (set home (coco_libhome_hook (coco_atom_name m nid) n into (aof imp)))
+          (if (or (== home nil) (< imp 2)) (return 0))
+          (snprintf (-> st own_mod) (sizeof (-> st own_mod)) "%s" (? (== imp 3) "" home))
           (return 1)))
 
   ;;; WHETHER A DECLARATION OF NID/N FINDS IT DEFINED (3.78.1,
@@ -815,11 +856,45 @@
                   (return 1))))
         (return (coco_pred_defined st (coco_pred_find st nid n))))
 
+  ;;; A NAME A LIBRARY OF COCOLOG'S DEFINES IS THE PROGRAM'S SO TOO (4.0.0,
+  ;;; `coco_assert_own'), as swipl's `:- dynamic edges/2.' makes a user's
+  ;;; edges/2 beside lists of ugraphs': one the program imported by name, or
+  ;;; called, is refused (-2, `own_mod'), and one imported with its library
+  ;;; warned of (`own_warn', `coco_own_say'). The declaration of a library's
+  ;;; own read is the library's predicate's (`coco_lib_decl').
   (func coco_decl_pi ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n) (int kind)) (out int)
-        (let ((size_t pi . 0) (int ok . 1) (size_t head . 0)
+        (let ((size_t pi . 0) (int ok . 1)
               ;; defined before this declaration, read before it sets anything
               (int known . #'(? (and (!= (-> m sfcur) 0) (<= kind 2))
                                 (coco_pred_known st m nid n) 0)))
+          (set (nth 0 (-> st own_warn)) (cast char 0))
+          (set (-> st kind_err) 0)
+          (set pi (coco_pred_intern st nid n))
+          (if (>= pi (-> st npreds)) (return 0))
+          (if (and (coco_store_is_muted st) (and (not (-> st ownload)) (> (-> m lreads) 0)))
+              (block
+                (set pi (coco_lib_decl st m pi (or (== kind 0) (or (== kind 2) (== kind 6)))))
+                (set nid ($ (coco-pred-at (-> st predp) pi) name)))
+              (if (and (or (<= kind 2) (== kind 6)) (== ($ (coco-pred-at (-> st predp) pi) taken) 0))
+                  (let ((int claim . #'(coco_claim_kind m nid n)) (int own . 1))
+                    (cond
+                      ((== claim 1)
+                       (set own (coco_assert_own st m pi 1 2 (-> st own_warn) (sizeof (-> st own_warn)))))
+                      ((coco-lib-static (coco-pred-at (-> st predp) pi))
+                       (set own (coco_assert_own st m pi 2 2 (-> st own_warn) (sizeof (-> st own_warn)))))
+                      ((and (== ($ (coco-pred-at (-> st predp) pi) nclauses) 0)
+                            (and (not ($ (coco-pred-at (-> st predp) pi) dynamic))
+                                 (== ($ (coco-pred-at (-> st predp) pi) declared) 0)))
+                       (set own (coco_assert_own st m pi 3 2 (-> st own_warn) (sizeof (-> st own_warn))))))
+                    (if (not own) (return (? (== (-> st kind_err) 2) -2 -1))))
+                ;; one the knowledge base alone took, asked as a clause's is
+                (if (and (or (<= kind 2) (== kind 6))
+                         (!= 0 (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 32768)))
+                    (block
+                      (if (not (coco_own_import st m pi 2 (-> st own_warn) (sizeof (-> st own_warn))))
+                          (return -2))
+                      (set ($ (coco-pred-at (-> st predp) pi) pattrs)
+                           (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) -32769))))))
           (cond
             ((or (== kind 0) (== kind 6))
              (set ok (coco_pred_dynamic st nid n))
@@ -863,19 +938,6 @@
                 (if (and (== ($ (coco-pred-at (-> st predp) pi) pmod) 0)
                          (== ($ (coco-pred-at (-> st predp) pi) nclauses) 0))
                     (coco_pred_note_mod st m pi))))
-          (if (and (or (not (coco_store_is_muted st)) (-> st ownload))
-                   (== (coco_claim_kind m nid n) 1))
-              (block
-                (set pi (coco_pred_intern st nid n))
-                (if (>= pi (-> st npreds)) (return 0))
-                (if (not ($ (coco-pred-at (-> st predp) pi) taken))
-                    (block
-                      (if (== n 0)
-                          (set head (coco_new_atom_id m nid))
-                          (set head (coco_push_struct m (coco-cell FUN (coco_functor_id m nid n)) n)))
-                      (if (and (> n 0) (== head 0)) (return 0))
-                      (coco_pred_take_over st m pi head
-                                           (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 96))))))
           ;; dynamic, discontiguous and multifile define (3.6.0, `ldefs'),
           ;; as swipl's; the other four do not
           (if (<= kind 2) (set (-> m ldefs) (+ (-> m ldefs) 1)))
@@ -886,16 +948,16 @@
   ;;; 255 at most, none of swipl's ISO predicates, its lists proper ones.
   ;;; Anything else goes the goal's way (`'$decl_directive'/2'), which says
   ;;; what is wrong with each part in swipl's words and declares the rest.
-  (func coco_decl_plain ((coco_machine * m) (size_t spec)) (out int)
+  (func coco_decl_plain ((coco_store * st) (coco_machine * m) (size_t spec)) (out int)
         (set spec (coco_deref m spec))
         (if (coco-tag-is REF (nth spec (-> m heap))) (return 0))
         (if (or (coco_is_compound2 m spec ",") (coco_is_cons m spec))
             (block
-              (if (not (coco_decl_plain m (coco_arg m spec 0))) (return 0))
-              (return (coco_decl_plain m (coco_arg m spec 1)))))
+              (if (not (coco_decl_plain st m (coco_arg m spec 0))) (return 0))
+              (return (coco_decl_plain st m (coco_arg m spec 1)))))
         (if (coco_is_nil m spec) (return 1))
         (if (coco_is_compound2 m spec ":")
-            (return (coco_decl_plain m (coco_arg m spec 1))))
+            (return (coco_decl_plain st m (coco_arg m spec 1))))
         (if (and (not (coco_is_compound2 m spec "/")) (not (coco_is_compound2 m spec "//")))
             (return 0))
         (let ((size_t nm . #'(coco_deref m (coco_arg m spec 0)))
@@ -908,6 +970,8 @@
           (if (coco_is_compound2 m spec "//") (set n (+ n 2)))
           (if (> n 255) (return 0))
           (if (coco_iso_predicate (coco_atom_name m (coco_name_of m nm)) (cast u32 n)) (return 0))
+          ;; one of a library's the program imported by name (4.0.0)
+          (if (coco_own_refuses st m (coco_name_of m nm) (cast u32 n)) (return 0))
           (return 1)))
 
   ;;; True when T is the compound NAME of arity one -- `:- G' and nothing else,
@@ -981,8 +1045,19 @@
                                  (coco_decl_kind kind) (coco_atom_name m (coco_name_of m nm))
                                  (cast unsigned n))
                        (return 0)))
+            ;; the module the spec names, which says whose predicate a
+            ;; library's name is (4.0.0, `coco_own_qualified')
+            (set (-> st aqual) (? (and (!= md (cast size_t -1)) (coco-tag-is ATOM (nth md (-> m heap))))
+                                  (+ (coco_name_of m md) 1) 0))
             (let ((int ok . #'(coco_decl_pi st m (coco_hook_nid m md (coco_name_of m nm) (cast u32 n))
                                              (cast u32 n) kind)))
+              (coco_own_say st m)
+              (if (== ok -2)
+                  (block (snprintf err errlen "%s/1: No permission to redefine imported_procedure `%s%s%s/%u'"
+                                   (coco_decl_kind kind) (-> st own_mod)
+                                   (? (== (nth 0 (-> st own_mod)) (cast char 0)) "" ":")
+                                   (coco_atom_name m (coco_name_of m nm)) (cast unsigned n))
+                         (return 0)))
               (if (== ok 0)
                   (block (snprintf err errlen "%s: out of memory" (coco_decl_kind kind)) (return 0)))
               (if (< ok 0)
@@ -1066,6 +1141,18 @@
           (set (nth k s) (cast char 0))
           (set pi (coco_pred_make st (coco_name_of m t) k))
           (if (>= pi (-> st npreds)) (block (free s) (return)))
+          ;; A LIBRARY'S IS THE LIBRARY'S PREDICATE'S, kept where the program
+          ;; defines the name, and THE PROGRAM'S OF A LIBRARY'S NAME ITS OWN
+          ;; (4.0.0): the spec the library declared stays the library's
+          (if (and (coco_store_is_muted st) (and (not (-> st ownload)) (> (-> m lreads) 0)))
+              (set pi (coco_lib_decl st m pi 0))
+              (if (coco-lib-static (coco-pred-at (-> st predp) pi))
+                  (block
+                    (set (nth 0 (-> st own_warn)) (cast char 0))
+                    (set (-> st aqual) 0)
+                    (if (not (coco_assert_own st m pi 2 2 (-> st own_warn) (sizeof (-> st own_warn))))
+                        (block (free s) (return)))
+                    (coco_own_say st m))))
           ;; the file being read registers it, as swipl's (3.78.0), where it
           ;; is undefined or the file's already (3.78.1): a meta_predicate/1
           ;; declaration defines nothing, so what it finds is what was before
@@ -1115,7 +1202,8 @@
   ;;; an unbound head, 2 one that is no callable term, 3 an ISO
   ;;; predicate's, 4 an unbound argument, 5 an integer or an atom that is
   ;;; no specifier, 6 any other argument, 7 an integer past a C int, 8 the
-  ;;; list's end, which the goal fails at (3.47.0)
+  ;;; list's end, which the goal fails at (3.47.0), 9 a library's predicate
+  ;;; the program imported by name (4.0.0)
   (static)
   (func coco_pred_meta_head ((coco_store * st) (coco_machine * m) (size_t h) (int note)
                              (size_t * bad)) (out int)
@@ -1130,6 +1218,8 @@
         (if (coco_is_nil m h) (return 8))
         (if (not (coco_is_callable m h)) (return 2))
         (if (coco_iso_predicate (coco_atom_name m (coco_name_of m h)) (coco_arity m h)) (return 3))
+        ;; a library's predicate the program imported by name (4.0.0)
+        (if (coco_own_refuses st m (coco_name_of m h) (coco_arity m h)) (return 9))
         (for ((u32 i . 0)) (< i (coco_arity m h)) ((++ i))
           (let ((size_t a . #'(coco_deref m (coco_arg m h i))) (u64 c . 0))
             (set c (nth a (-> m heap)))
@@ -1210,7 +1300,7 @@
               (let ((int kind . #'(coco_decl_kind_of name)))
                 (if (>= kind 0)
                     (block
-                      (if (or (and (!= kind 6) (coco_decl_plain m (coco_arg m g 0)))
+                      (if (or (and (!= kind 6) (coco_decl_plain st m (coco_arg m g 0)))
                               (== coco_goal_hook nil))
                           (return (coco_dynamic_spec st m (coco_arg m g 0) kind err errlen)))
                       ;; nothing of the term is read after it, so it may

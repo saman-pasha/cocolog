@@ -16,9 +16,10 @@
 %% exists because the failure it catches is SILENT or nearly so -- a loud
 %% failure needs no linter, because the interpreter already names it. A
 %% program that writes `"abc"' for a string is handed a list of codes; one
-%% that defines `step/4' merges its clauses into a library's; one that
-%% branches on `current_prolog_flag(occurs_check, B)' takes the other
-%% branch, the flag being none here. None of the three says so.
+%% that loads library(json) and defines `json_parse/2' adds its clauses to
+%% the library's; one that branches on `current_prolog_flag(occurs_check, B)'
+%% takes the other branch, the flag being none here. None of the three says
+%% so.
 %%
 %% WHAT THIS LESSON CLAIMS. Nine sections, every claim a must/3:
 %%
@@ -147,8 +148,8 @@ t37_rules :-
     findall(R-S, cl_severity(R, S), Sevs),
     length(Sevs, NRules),
     must('every rule, with the severity of each', NRules, 9),
-    ( memberchk(n2-hard, Sevs) -> N2 = hard ; N2 = other ),
-    must('N2 -- dead clauses under a loaded module\'s name -- is HARD', N2, hard),
+    ( memberchk(n1-hard, Sevs) -> Hn1 = hard ; Hn1 = other ),
+    must('N1 -- clauses that join a library file\'s -- is HARD', Hn1, hard),
     ( memberchk(t1-warn, Sevs) -> T1 = warn ; T1 = other ),
     must('T1 -- an import that does nothing -- is a WARN', T1, warn),
 
@@ -276,12 +277,12 @@ t37_card :-
     read_file_to_codes('tools/cocolint/traps.jsonl', TrapCodes),
     t37_rows(TrapCodes, Rows),
     length(Rows, NRows),
-    must('rows in the card', NRows, 23),
+    must('rows in the card', NRows, 21),
     findall(Id, ( member(R, Rows), t37_field(R, id, Id) ), Ids),
     sort(Ids, SortedIds),
     length(SortedIds, NIds),
-    must('every id distinct', NIds, 23),
-    %% FIVE OF THE TWENTY-THREE CARRY A PATTERN, and the gap is the point
+    must('every id distinct', NIds, 21),
+    %% FIVE OF THE TWENTY-ONE CARRY A PATTERN, and the gap is the point
     %% of the card: a row documents a divergence, and only some divergences
     %% are things a linter can SEE in a source file. `X3' can be matched --
     %% a predicate cocolog leaves out on purpose is right there in the text
@@ -315,7 +316,11 @@ t37_card :-
     %% it ended only that search. And twenty-four until 3.66.0, when X2
     %% went with its pattern: a first call of open/3, read_term/2 and their
     %% kin loads library(stream), as swipl has them built in, where X2
-    %% flagged every one in a file that had not loaded it.)
+    %% flagged every one in a file that had not loaded it. And twenty-three
+    %% until 4.0.0, when N2 and N4 went: a program's own append/3, digit//1
+    %% or tcp_connect/2 is the program's alone, as in swipl, where a
+    %% library's clauses joined it and a loaded module's name was never
+    %% called.)
     %%
     %% IT WAS SEVENTEEN, AND THE STRING TYPE TOOK TWO OF THEM. Row X1 said
     %% the string predicates did not exist and flagged every call to one;
@@ -350,7 +355,7 @@ t37_running :-
     format("~n-- 9. RUNNING IT FOR REAL~n"),
     format("   This lesson loaded the reader and the rules and called them~n"),
     format("   directly, which needs nothing generated. The COLLISION rules~n"),
-    format("   -- N1, N2, N3 -- need a blocklist extracted from this~n"),
+    format("   -- N1, N3, N5 -- need a blocklist extracted from this~n"),
     format("   checkout, and lint.sh makes one for you:~n"),
     format("~n       sh tools/cocolint/lint.sh myprogram.pl~n~n"),
     format("   It exits 1 if there is a HARD finding: `cocolog run FILE GOAL'~n"),

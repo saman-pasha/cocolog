@@ -73,8 +73,13 @@ ob_list(Raw) :-
     zigurat_kb(KB),
     zigurat_call('cocolog::outbox_list', [KB], Raw).
 
+%% a body is a text the engine wrote: a "..." in it is a string, whatever
+%% the program's double_quotes says (4.0.0)
 ob_body(BT, Body) :-
-    catch(term_to_atom(Body, BT), _, Body = BT).
+    current_prolog_flag(double_quotes, DQ),
+    setup_call_cleanup(set_prolog_flag(double_quotes, string),
+                       catch(term_to_atom(Body, BT), _, Body = BT),
+                       set_prolog_flag(double_quotes, DQ)).
 
 ob_state('-', waiting) :- !.
 ob_state(Note, done) :- atom_concat(done, _, Note), !.

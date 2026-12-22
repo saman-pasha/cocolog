@@ -260,6 +260,8 @@
   ;;; loaded earlier -- needs no file found for it.
   (decl) (func coco_module_find ((const char * name)) (out const coco_module *))
   (decl) (func coco_module_is_library ((const char * name)) (out int))
+  ;;; and whether a loaded object holds NAME/ARITY (4.0.0, its `names')
+  (decl) (func coco_module_foreign_has ((const char * name) (u32 arity)) (out int))
 
   ;;; Marks the module NAME as a file of the program's own (`own'), which
   ;;; `use_module' does for a path it loads (lib/library.cicili).
@@ -914,6 +916,9 @@
                    (set (-> st libs) (+ i 1))
                    (if (!= (-> mod init) nil)
                        (if (not ((-> mod init) e)) (set ok 0)))
+                   ;; its C predicates the program defined already (4.0.0)
+                   (if ($ (nth i coco_modules) foreign)
+                       (coco_own_names st m ($ (nth i coco_modules) names)))
                    (if (and (== ok 1) (!= (-> mod prolog) nil))
                        (let ((int cr . 0) (int ow . #'(-> st ownload))
                              (u64 outer . #'(-> m ldefs)))
@@ -949,13 +954,24 @@
                          ;; aggregate, ordsets) or swipl defines it in system
                          ;; mode; a library file a program loads takes the
                          ;; flag the program left, as swipl's load does
-                         (let ((int nx . #'(-> st noexp)) (int nd . #'(-> m nodbg)))
+                         ;; AND ITS WARNINGS ARE SAID ONCE A PROCESS (4.0.0):
+                         ;; a text another store has read -- a thread's, an
+                         ;; isolated run's store reads each module again --
+                         ;; is read with no style to warn by (`lagain').
+                         ;; Through 3.93.3 a singleton in an `-s' file was
+                         ;; said again by each thread the program made
+                         (let ((int nx . #'(-> st noexp)) (int nd . #'(-> m nodbg))
+                               (int la . #'(-> m lagain)) (int sty . #'(-> m style)))
+                           (set (-> m lagain) (? (> (-> mod reads) 0) 1 0))
+                           (if (-> m lagain) (set (-> m style) 0))
                            (set (-> st noexp) (? (or (== (-> mod file) nil) (-> mod noexp)) 1 0))
                            (if (or (== (-> mod file) nil) (-> mod noexp)) (set (-> m nodbg) 0))
                            (set (-> m lcls) (-> mod cls))
                            (set cr (coco_consult_owner st m (-> mod prolog)
                                                        (? (== (-> mod file) nil) (-> mod name) (-> mod file))
                                                        (-> mod real) 0 err (sizeof err)))
+                           (set (-> m lagain) la)
+                           (set (-> m style) sty)
                            (set (-> m nodbg) nd)
                            (set (-> st noexp) nx))
                          (set (-> st ownload) ow)
@@ -993,6 +1009,8 @@
         (coco_extern_install coco_module_call coco_module_load)
         (coco_extern_install_resolve coco_module_call_resolving coco_module_call_at)
         (coco_extern_install_library coco_module_is_library)
+        ;; and for a program's own definition of a library's name (4.0.0)
+        (coco_libmod_install coco_module_is_library coco_module_foreign_has)
         (coco_extern_install_names coco_module_name_at))
 
   (func coco_module_free ()
@@ -1029,8 +1047,10 @@
           (set (-> slot init) init))
         (set coco_nmodules (+ coco_nmodules 1))
         ;; a name nobody owned may be this module's now: every functor's
-        ;; remembered owner is asked again (solve.cicili, `dmod')
+        ;; remembered owner is asked again (solve.cicili, `dmod'), and what a
+        ;; program file's clause claims (4.0.0)
         (set coco_extern_generation (+ coco_extern_generation 1))
+        (coco_claims_moved)
         (return 1))
 
   (func coco_module_count () (out size_t) (return coco_nmodules))
@@ -1045,6 +1065,22 @@
           (if (== 0 (strcmp name ($ (nth i coco_modules) name)))
               (return (aof (nth i coco_modules)))))
         (return nil))
+
+  ;;; WHETHER A LOADED OBJECT HOLDS NAME/ARITY (4.0.0, `names'): its C
+  ;;; predicate, which a program file's clause of the name takes over as it
+  ;;; does a builtin's (`coco_claim_kind'). The registry's `names' are read
+  ;;; as library(builtins)' near names read them (`coco_dwim_foreign_has')
+  (func coco_module_foreign_has ((const char * name) (u32 arity)) (out int)
+        (for ((size_t i . 0)) (< i coco_nmodules) ((++ i))
+          (let ((const char * p . #'($ (nth i coco_modules) names)))
+            (if (and ($ (nth i coco_modules) foreign) (!= p nil))
+                (while (!= (nth 0 p) (cast char 0))
+                  (let ((const char * nm . p) (long ar . 0))
+                    (set p (+ p (+ (strlen p) 1)))
+                    (set ar (strtol p nil 10))
+                    (set p (+ p (+ (strlen p) 1)))
+                    (if (and (== ar (cast long arity)) (== 0 (strcmp nm name))) (return 1)))))))
+        (return 0))
 
   ;;; A module of that name registered and no program file's (3.1.0, the
   ;;; seam's `coco_extern_library')
@@ -1112,7 +1148,8 @@
                           (if (== (nth j c) (cast char 47))
                               (block (set (nth j c) (cast char 0)) (break)))))
                       (set w (+ k 1))))))
-            (set ($ (nth i coco_modules) names) c))))
+            (set ($ (nth i coco_modules) names) c)))
+        (coco_claims_moved))
 
   (func coco_module_set_failed ((const char * name) (int failed))
         (if (== name nil) (return))
@@ -1369,7 +1406,8 @@
   (func coco_m_read_term ((coco_engine * e) (const char * src)) (out size_t)
         (let ((size_t t . 0))
           (if (== src nil) (return 0))
-          (if (not (coco_read_term_from (-> e m) src (aof t))) (return 0))
+          ;; a text `coco_m_term_text' wrote: a string in it a string (4.0.0)
+          (if (not (coco_read_canonical (-> e m) src (aof t))) (return 0))
           (return t)))
 
   (func coco_m_read_short ((coco_engine * e)) (out int)
@@ -1650,7 +1688,7 @@
                          (char * err) (size_t errlen) (char ** ball)) (out int)
         (let ((size_t g . 0) (int rc . 0) (int out . 0))
           (if (!= ball nil) (set (cof ball) nil))
-          (if (not (coco_read_term_from m src (aof g)))
+          (if (not (coco_read_canonical m src (aof g)))
               (block
                ;; a goal too deep for the C stack to read (3.60.0) is the
                ;; run's raise of resource_error(c_stack), as the goal's own

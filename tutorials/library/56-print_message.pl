@@ -38,7 +38,7 @@
 
 %% the text of a term of this lesson's own
 :- multifile prolog:message//1.
-prolog:message(lesson_greeting(Name)) --> [ 'Hello, ~w'-[Name] ].   % cocolint: N1 -- a clause of the multifile hook prolog:message, which library(random) adds to as well: no message/3 of user's
+prolog:message(lesson_greeting(Name)) --> [ 'Hello, ~w'-[Name] ].   % a clause of the multifile hook prolog:message, which library(random) adds to as well: no message/3 of user's
 prolog:message(lesson_two_lines(N)) --> [ 'first line ~w'-[N], nl, 'second line' ].
 
 %% a hook that keeps what it took: lesson_seen(Term, Kind, Lines)
