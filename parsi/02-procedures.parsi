@@ -188,16 +188,21 @@ END
 -- (12s empty, 60s aged, 16s after one pass here).
 --
 -- TRUNCATE frees only rows that are committed as deleted and that no running
--- transaction can still be entitled to. Live rows are untouched, which is why
--- it is a vacuum rather than an emptying. NOT SAFE BESIDE OTHER SESSIONS,
--- though this said it was through 3.93.3: each index is dropped and rebuilt,
--- and the rebuilt entries reach it at this transaction's commit, so until
--- then every other session's read through one finds nothing (NOTDONE.md).
--- It is NOT per knowledge base, and cannot be: a dead row
--- has no kb to belong to any more. And it spends the store's point-in-time
--- reads -- the reclaimed versions are what SNAPSHOT and
--- rollback_transaction_to read from -- which is why reaching it from Prolog
--- (`vacuum_kb/0') is gated behind the operator's `--vacuum'.
+-- statement or snapshot is still entitled to. Live rows are untouched, which
+-- is why it is a vacuum rather than an emptying.
+--
+-- SAFE BESIDE OTHER SESSIONS SINCE ZiguratIP 1.0.5. Each table is one hold of
+-- the store's guard: whoever else reads or writes waits for it, and finds the
+-- table as it was or as it is. Through 1.0.4 the rebuilt entries of every
+-- index waited for this transaction's commit, and until then every other
+-- session's read through one found nothing: 346 reads of 356 of a knowledge
+-- base nobody was writing raised `Unknown procedure'. Rolled back, or with the
+-- client gone before its commit, it left the indexes empty.
+--
+-- It is NOT per knowledge base, and cannot be: a dead row has no kb to belong
+-- to any more. And it spends the store's point-in-time reads -- a version it
+-- reclaims can be asked for by nobody afterwards -- which is why reaching it
+-- from Prolog (`vacuum_kb/0') is gated behind the operator's `--vacuum'.
 --
 -- TRUNCATE IS A STATEMENT AND NOT AN EXPRESSION, so it cannot be added up: the
 -- engine knows how many rows it reclaimed and Parsi has no way to ask. The
@@ -206,7 +211,7 @@ END
 -- the same is what says there was nothing left to reclaim.
 PROCEDURE cocolog::vacuum()
 RETURNS Long
-REQUIRES cocolog::clauses, cocolog::props, cocolog::machines, cocolog::machine_state, cocolog::tensors, cocolog::answers, cocolog::hungry
+REQUIRES cocolog::clauses, cocolog::props, cocolog::machines, cocolog::machine_state, cocolog::tensors, cocolog::answers, cocolog::hungry, cocolog::outbox
 BEGIN
     DECLARE total AS Long = 0;
 
@@ -219,6 +224,7 @@ BEGIN
     TRUNCATE cocolog::tensors;
     TRUNCATE cocolog::answers;
     TRUNCATE cocolog::hungry;
+    TRUNCATE cocolog::outbox;
 
     SELECT total = total + 1 FROM cocolog::clauses;
     SELECT total = total + 1 FROM cocolog::props;
@@ -227,6 +233,7 @@ BEGIN
     SELECT total = total + 1 FROM cocolog::tensors;
     SELECT total = total + 1 FROM cocolog::answers;
     SELECT total = total + 1 FROM cocolog::hungry;
+    SELECT total = total + 1 FROM cocolog::outbox;
 
     RETURN total;
 END

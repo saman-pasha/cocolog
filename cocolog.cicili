@@ -480,7 +480,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.0.0"))
+  (func coco_version_text () (out const char *) (return "4.0.1"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -3504,9 +3504,11 @@
   ;;; and in README's "A worked store slows down. Truncate it."; the short
   ;;; form is that it frees only rows committed as deleted that no running
   ;;; transaction can still be entitled to -- a vacuum, not an emptying,
-  ;;; safe against a knowledge base in use -- and that the price is the
-  ;;; store's point-in-time reads. It is store-wide and not per kb, because
-  ;;; a dead row has no kb to belong to any more.
+  ;;; safe against a knowledge base in use since ZiguratIP 1.0.5 (through
+  ;;; 1.0.4 everybody else's indexed reads found nothing until it committed)
+  ;;; -- and that the price is the store's point-in-time reads. It is
+  ;;; store-wide and not per kb, because a dead row has no kb to belong to
+  ;;; any more.
   (func cmd_vacuum () (out int)
         (let ((zg_result_t r) (char cols [256]) (i64 live . 0))
           (if ($ opts local)

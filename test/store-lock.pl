@@ -883,19 +883,35 @@ rr_cursor(D, Shim) :-
 %% A B-TREE'S APPEND HINT THERE IS NO MEMORY FOR IS NO HINT (3.62.7,
 %% ZiguratIP 1.0.4, `bt_tail_put'): the hint is a cache, and its refusal
 %% threw out of the map of an entry already in the tree, which refused the
-%% write. Its first two growths, of 56 and 112 bytes, are the only requests
-%% of those sizes the writes make; each refused, the writes are made and
-%% read back
+%% write. Its first two growths are of 56 and 112 bytes -- a green task's
+%% write makes both, the owner's assert the first --; each refused, the
+%% writes are made and read back. WHOSE A REQUEST IS, ITS BACKTRACE SAYS, not
+%% its size: since ZiguratIP 1.0.5 the note of an entry that waits for its
+%% commit (`idx_pending_push') is of 112 too, and refused, that one does
+%% refuse the write
 rr_hint(D, Shim) :-
     cocolog(C),
     atom_concat(D, '/rwh.pl', Fw),
     rr_rw_fixture(Fw),
     atom_concat(D, '/rdh.pl', Fd),
     rr_rd_fixture(Fd),
-    findall(Why, ( member(Kind-Fx-World-Want, [rw-Fw-'COCOLOG_GREEN_WORKERS=2'-'rows(2)', rd-Fd-''-'rows(1)']),
-                   member(Size, [56, 112]),
-                   rr_size_bad(C, Shim, D, Kind, Fx, World, Size, Want, Why) ), Bad),
-    check('each of a B-tree hint''s two requests refused, the writes are made and read back', Bad, []).
+    findall(Said, ( member(Kind-Fx-World-Want, [rw-Fw-'COCOLOG_GREEN_WORKERS=2'-'rows(2)', rd-Fd-''-'rows(1)']),
+                    member(Size, [56, 112]), between(1, 4, N),
+                    rr_hint_said(C, Shim, D, Kind, Fx, World, Size, N, Want, Said) ), Runs),
+    check('each of a B-tree hint''s requests refused, the writes are made and read back', Runs,
+          [made(rw, 56), made(rw, 112), made(rd, 56)]).
+
+%% the run of fixture FX with its N-th request of SIZE bytes refused, where
+%% that is a hint's: made(Kind, Size), or what it said and what its store
+%% reads back as
+rr_hint_said(C, Shim, D, Kind, Fx, World, Size, N, Want, Said) :-
+    format(atom(KB), '~w/kbi_~w_~w_~w', [D, Kind, Size, N]),
+    format(atom(Cmd), 'env ~w LD_PRELOAD=~w REFUSE_BT=1 REFUSE_SIZE=~w REFUSE_N=~w REFUSE_RUN=1 ~w --embed ~w query "use_module(''~w''), main" 2>&1',
+           [World, Shim, Size, N, C, KB, Fx]),
+    shell(Cmd, Text, _, 15000),
+    once(sub_atom(Text, _, _, _, bt_tail_put)),
+    rr_read_back(C, KB, Back),
+    ( sub_atom(Back, 0, _, _, Want) -> Said = made(Kind, Size) ; Said = said(Kind, Size, Text, Back) ).
 
 %% A COMMIT'S TAIL THERE IS NO MEMORY FOR REFUSES NO COMMIT (3.62.7,
 %% ZiguratIP 1.0.4, `log_after_sync'): once a commit's intention is on disk
@@ -1229,10 +1245,14 @@ rr_size_bad(C, Shim, D, Kind, Fx, World, Size, Want, sized(Kind, Size, Text, Bac
     format(atom(Cmd), 'env ~w LD_PRELOAD=~w REFUSE_SIZE=~w REFUSE_N=1 REFUSE_RUN=1 ~w --embed ~w query "use_module(''~w''), main" 2>&1',
            [World, Shim, Size, C, KB, Fx]),
     shell(Cmd, Text, _, 15000),
+    rr_read_back(C, KB, Back),
+    \+ sub_atom(Back, 0, _, _, Want).
+
+%% how many clauses of the fixtures' three predicates a second process reads
+rr_read_back(C, KB, Back) :-
     format(atom(Rd), '~w --embed ~w query "findall(P, ( member(P, [gw1(_), gw2(_), gd(_)]), catch(P, _, fail) ), L), length(L, N), write(rows(N)), nl" 2>&1',
            [C, KB]),
-    shell(Rd, Back, _, 15000),
-    \+ sub_atom(Back, 0, _, _, Want).
+    shell(Rd, Back, _, 15000).
 
 %% each ENV of ENVS run over the fixture FX in a store of its own, and that
 %% store read by a second process after: the run's text, its exit status and
@@ -1243,9 +1263,7 @@ rr_back_runs(Shim, C, KB0, Fx, [Env|Envs], I, [run(Env, Text, Exit, Back)|Runs])
     format(atom(Cmd), 'env ~w LD_PRELOAD=~w ~w --embed ~w query "use_module(''~w''), main" 2>&1',
            [Env, Shim, C, KB, Fx]),
     shell(Cmd, Text, Exit, 15000),
-    format(atom(Rd), '~w --embed ~w query "findall(P, ( member(P, [gw1(_), gw2(_), gd(_)]), catch(P, _, fail) ), L), length(L, N), write(rows(N)), nl" 2>&1',
-           [C, KB]),
-    shell(Rd, Back, _, 15000),
+    rr_read_back(C, KB, Back),
     I1 is I + 1,
     rr_back_runs(Shim, C, KB0, Fx, Envs, I1, Runs).
 

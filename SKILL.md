@@ -289,8 +289,8 @@ process and who else can see it.
   predicates steer it from inside: `zigurat_begin/0`, `zigurat_commit/0`,
   `zigurat_rollback/0`, `zigurat_isolation/1`. Under `--local` they raise.
 - A writing process rewrites the whole predicate and the old rows stay dead
-  until `vacuum`. A store that has grown slow wants a vacuum, run while nobody
-  else uses the server: until it commits, other sessions' reads find nothing.
+  until `vacuum`. A store that has grown slow wants a vacuum. Others may go on
+  using the server meanwhile: they wait for it, a fraction of a second.
 - The first call of a predicate fetches all its clauses. A predicate the store
   cannot read raises `resource_error(knowledge_base)`, and so does a write it
   refuses, in `assertz/1`, `retract/1` and `retractall/1`, the program left

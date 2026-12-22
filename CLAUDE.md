@@ -99,8 +99,9 @@ said `--version` 3.1.0, the checkout's system under the copy's script, and
 guard's writer preference, the page list, the chunked grow, the commit clock
 settle, the open's hexmap read a page at a time -- 1.0.1; a row's chain
 read inside its page's hexmap slice, so a reader whose mapping a writer
-shrank under it takes no SIGBUS -- 1.0.2). After touching
-it: rebuild it, then `make schema` here. A change to
+shrank under it takes no SIGBUS -- 1.0.2; a TRUNCATE beside other sessions,
+each index built beside itself and moved with one write -- 1.0.5). After
+touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and
@@ -1104,10 +1105,12 @@ expansion can be read.
   (two seconds; check `pgrep -fl 'cocolog -s test/'` so you break nobody's
   run). If a restart does not help, it is the store ageing: deleted rows stay
   under MVCC; `cocolog vacuum` reclaims them (`groups` and `ruler` vacuum in
-  setup), or restart on a fresh `data/`. **Vacuum a server only while nobody
-  else uses it**: until it commits, every other session's reads through an
-  index find nothing (346 of 356 beside one, NOTDONE.md). So cases run at
-  once against one server fail beside `kbs`, whose kb_fresh/2 vacuums.
+  setup), or restart on a fresh `data/`. **A vacuum is safe beside other
+  sessions since ZiguratIP 1.0.5** (4.0.1): they wait for each table's
+  rebuild, a fraction of a second, and find it as it was or as it is. A
+  server built from 1.0.4 or before is vacuumed alone: until the vacuum
+  commits, every other session's indexed reads find nothing (346 of 356
+  beside one), and one that never commits leaves the indexes empty.
 * **A store wiped under a server that is still dying answers writes and keeps
   none.** `pgrep ziguratip` must print nothing before `rm -rf
   home/data/*`; a clean restart afterwards is the whole cure.

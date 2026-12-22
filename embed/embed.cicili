@@ -1680,12 +1680,15 @@
     (let ((int64_t * n . #'(cast (int64_t *) u)))
       (set (cof n) (+ (cof n) 1)) (return #t)))
 
-  ;; The engine's truncate over the five tables, then a count of what is
+  ;; The engine's truncate over every table, then a count of what is
   ;; left alive -- the same answer `cocolog::vacuum' returns on the wire,
   ;; for the same reason: run it twice and an unchanged answer says there
   ;; was nothing left to reclaim. Truncate frees only rows whose delete is
   ;; settled -- committed, unheld -- so a delete this session's open
   ;; transaction has made is not its business, exactly as on the server.
+  ;; Each table is one hold of the streams guard (ZiguratIP 1.0.5): another
+  ;; thread of this process, a swarm's, waits for it and finds the table as
+  ;; it was or as it is.
   (func run_vacuum ((CeSess * s)) (out void)
     (let ((int64_t live . 0))
       ;; machine_state before machines only so that the bulkiest table
@@ -3118,10 +3121,10 @@
               (IDX_COCOLOG_TENSORS_ID_attach (aof ce_mem))
               ;; the string-keyed indexes. An attach that answers 1 is an
               ;; index this store meets for the first time -- a store
-              ;; written before the indexes existed -- and its tree is
-              ;; built from the rows already there, inside the open
-              ;; transaction the commit below settles. None of these can
-              ;; refuse a row: they are not unique.
+              ;; written before the indexes existed -- and it is built from
+              ;; the rows already there, whole and in one move, nothing of
+              ;; it waiting for the commit below (ZiguratIP 1.0.5). None of
+              ;; these can hold two rows under one key: they are not unique.
               (if (== 1 (IDX_COCOLOG_CLAUSES_KB_NAME_ARITY_attach (aof ce_mem)))
                   (IDX_COCOLOG_CLAUSES_KB_NAME_ARITY_rebuild (aof ce_mem)))
               (if (== 1 (IDX_COCOLOG_PROPS_KB_NAME_attach (aof ce_mem)))
@@ -3179,8 +3182,7 @@
               (COCOLOG_PIECES_SEQ_attach (aof ce_mem))
               (COCOLOG_OUTBOX_SEQ_attach (aof ce_mem))
               ;; the open transaction the first session inherits is not
-              ;; wanted -- sessions begin their own; a rebuild above
-              ;; lands with it
+              ;; wanted -- sessions begin their own
               (commit_transaction (aof ce_mem)))
             (catch ((const ZiguratException & e))
               (if (and (!= err nil) (> errcap 0))

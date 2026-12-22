@@ -23,6 +23,18 @@
 %%   that is the operator's decision, not the program's. With `--vacuum' it
 %%   must succeed and answer the live count.
 %%
+%%   IT HAS EVERY TABLE. A row of the outbox is one more live row: through
+%%   4.0.0 the server's vacuum passed the outbox by, and only the embedded
+%%   store's took it.
+%%
+%%   NOBODY ELSE NOTICES IT (4.0.1, ZiguratIP 1.0.5). While a vacuum's
+%%   transaction is open, everybody else's reads find every clause and their
+%%   writes land; and so they do once it is rolled back, or its client is
+%%   gone. Through 4.0.0 the indexes a vacuum rebuilt reached the store at its
+%%   commit: beside one, 346 reads of 356 raised `Unknown procedure', and one
+%%   that never committed left them empty for good. The engine's own test,
+%%   ZiguratIP's MVCCS-cicili/vacuum-check.cpp, has the rest of it.
+%%
 %% The embedded half always runs, the store being in the one binary; the
 %% wire half is skipped without a server, because "no server here" and "the
 %% vacuum is wrong" are different findings.
@@ -37,7 +49,7 @@ main :-
     scratch(D),
     atom_concat(D, '/facts.pl', Facts),
     fixture(Facts, ['p(1).', 'p(2).', 'p(3).', 'q(a).', 'q(b).', ':- dynamic d/1.']),
-    embedded(D, Facts), wire(Facts),
+    embedded(D, Facts), wire(D, Facts),
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -95,6 +107,9 @@ exercise(Label, Prefix, Slow, Facts) :-
     verb(Slow, '--vacuum query "vacuum_kb(Live), integer(Live), write(allowed), nl"', Allowed),
     count('^allowed$', Allowed, N8),
     lbl(Label, 'and with --vacuum it answers the live count', L8), check(L8, N8, 1),
+    verb(Slow, '--vacuum query "vacuum_kb(N0), outbox_put(vk, vt, vb), vacuum_kb(N1), zigurat_rollback, D is N1 - N0, write(more(D)), nl"', Boxed),
+    count('^more\\(1\\)$', Boxed, N10),
+    lbl(Label, 'an outbox row is one of them', L10), check(L10, N10, 1),
     cocolog_run(Consult, _, _),
     verb(Slow, '--vacuum query "vacuum_kb, findall(X, p(X), L), write(L), nl"', After),
     count('^\\[1,2,3\\]$', After, N9),
@@ -107,9 +122,54 @@ embedded(D, Facts) :-
     section('the embedded arrangement'),
     sh_join(['--kb vacuum_test --embed ', D, '/store'], Prefix),
     %% In process, with no client timeout to give: the two prefixes are one.
-    exercise(embed, Prefix, Prefix, Facts).
+    exercise(embed, Prefix, Prefix, Facts),
+    beside_threads(Prefix, D, Facts).
 
-wire(Facts) :-
+%% what p/1 holds to a process that has read nothing yet: PS, or not
+holds(Prefix, Ps, YN) :-
+    verb(Prefix, 'query "findall(X, p(X), L), write(p(L)), nl"', Text),
+    sh_join(['^p\\(\\[', Ps, '\\]\\)$'], Pat), count(Pat, Text, N),
+    ( N =:= 1 -> YN = yes ; YN = no(Text) ).
+
+%% An embedded store is one process's, so another session of it is another
+%% thread's: LOOK reads p/1 in a store of its own, and the main thread asks it
+%% with its vacuum's transaction open and then with it rolled back.
+beside_threads(Prefix, D, Facts) :-
+    section('the embedded arrangement: another thread beside a vacuum'),
+    sh_join([Prefix, ' consult ', Facts, ' >/dev/null 2>&1'], Consult), cocolog_run(Consult, _, _),
+    atom_concat(D, '/beside.pl', Prog),
+    fixture(Prog, [ ':- use_module(library(thread)).',
+                    'look :- findall(X, p(X), [1, 2, 3]).',
+                    'seen(R) :- thread_create(look, T), thread_join(T, S), ( S == true -> R = every ; R = S ).',
+                    'main :- vacuum_kb, seen(A), write(open(A)), nl, zigurat_rollback, seen(B), write(back(B)), nl.' ]),
+    sh_join([Prefix, ' --vacuum -s ', Prog, ' 2>&1'], Run), cocolog_run(Run, Text, _),
+    count('^open\\(every\\)$', Text, T1), check('embed: with its transaction open, another thread reads every clause', T1, 1),
+    count('^back\\(every\\)$', Text, T2), check('embed: and with it rolled back', T2, 1),
+    holds(Prefix, '1,2,3', T3), check('embed: and so does the next process', T3, yes),
+    verb(Prefix, 'forget >/dev/null', _).
+
+%% The same over the wire, where the vacuum is another client's: it says when
+%% its pass is done and then sits in its transaction, and it never commits --
+%% it is killed.
+beside_clients(Prefix, Slow, D, Facts) :-
+    section('the wire arrangement: another client beside a vacuum'),
+    sh_join([Prefix, ' consult ', Facts, ' >/dev/null 2>&1'], Consult), cocolog_run(Consult, _, _),
+    cocolog(C), atom_concat(D, '/open.txt', Said),
+    sh_join([C, ' ', Slow, ' --vacuum query "vacuum_kb, write(open), nl, flush_output, sleep(60)" > ', Said, ' 2>&1'], Hold),
+    spawn(Hold, Pid),
+    sh_join(['grep -q ''^open'' ', Said], Open),
+    ( proc_until(sh_exit(Open, 0), 180000, 50) -> W1 = open ; W1 = never ),
+    check('wire: a vacuum is done and its transaction is open', W1, open),
+    holds(Prefix, '1,2,3', W2), check('wire: another client reads every clause', W2, yes),
+    verb(Prefix, 'query "assertz(p(4))" >/dev/null', _),
+    holds(Prefix, '1,2,3,4', W3), check('wire: and what another client writes then is kept', W3, yes),
+    proc_kill(Pid, 9), ( proc_wait(Pid, 5000, _) -> true ; true ),
+    %% the server hears of it and rolls the transaction back
+    proc_sleep(500),
+    holds(Prefix, '1,2,3,4', W4), check('wire: its client killed, every clause is still read', W4, yes),
+    verb(Prefix, forget, Gone), count('^forgot ', Gone, W5), check('wire: and forgotten', W5, 1).
+
+wire(D, Facts) :-
     section('the wire arrangement'),
     ( getenv('ZIGURAT_HOST', Host) -> true ; Host = '127.0.0.1' ),
     ( getenv('ZIGURAT_PORT', Port) -> true ; Port = 2160 ),
@@ -118,6 +178,7 @@ wire(Facts) :-
     (   sh_exit(Probe, 0)
     ->  sh_join(['--kb vacuum_test --host ', Host, ' --tcp ', Port, ' --timeout 10'], Prefix),
         sh_join(['--kb vacuum_test --host ', Host, ' --tcp ', Port, ' --timeout 180'], Slow),
-        exercise(wire, Prefix, Slow, Facts)
+        exercise(wire, Prefix, Slow, Facts),
+        beside_clients(Prefix, Slow, D, Facts)
     ;   format("     (skipped: no Zigurat server at ~w:~w)~n", [Host, Port])
     ).
