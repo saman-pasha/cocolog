@@ -91,6 +91,9 @@
     (member size_t *     dirty)
     (member size_t       ndirty)
     (member size_t       dirty_cap)
+    ;; whether any predicate's record says what was done since the last
+    ;; commit (`coco_zg_turn_note')
+    (member int          turned)
     (member char         err [256])
     ;; THE ID OF THE MACHINE THIS ATTACHMENT IS WORKING ON, 0 for none.
     ;; Set by `coco_zg_load' out of the header it just read and by
@@ -141,6 +144,13 @@
   ;;; the transaction is going away and writing first would only make rows
   ;;; for the server to throw out.
   (decl) (func coco_zg_forget_dirty ((coco_zg * z)))
+
+  ;;; THE CONNECTION'S TRANSACTION HAS ENDED, and this store goes on: it was
+  ;;; committed, or it was rolled back -- by the program, or where a commit was
+  ;;; refused -- and what goals did to the program's predicates in it is taken
+  ;;; back here as well (4.2.0).
+  (decl) (func coco_zg_committed ((coco_zg * z)))
+  (decl) (func coco_zg_rolled_back ((coco_zg * z)))
 
   ;;; The `z' a store is riding, or null for an arrangement that is not on
   ;;; one. What it is FOR is `library(zigurat)': `zigurat_commit' and
@@ -427,6 +437,87 @@
   ;;; and a growth refused leaves the rows not known: the next sync writes
   ;;; the whole predicate, as it always did. Every act runs under the green
   ;;; world's write barrier, or with no world: the hooks' callers hold it.
+  ;; a record for each of the store's predicates: 0 where there is no memory
+  (static)
+  (func coco_zg_rows_room ((coco_store * st)) (out int)
+        (let ((size_t cap . #'(+ (+ (-> st npreds) (/ (-> st npreds) 2)) 16))
+              (coco_wrows * grown . #'(cast (coco_wrows *)
+                                        (realloc (cast (void *) (-> st wr))
+                                                 (* cap (sizeof coco_wrows))))))
+          (if (== grown nil) (return 0))
+          (memset (cast (void *) (aof (nth (-> st wrcap) grown))) 0
+                  (* (- cap (-> st wrcap)) (sizeof coco_wrows)))
+          (set (-> st wr) grown)
+          (set (-> st wrcap) cap)
+          (return 1)))
+
+  ;;; ---- a transaction that was rolled back (4.2.0) --------------------
+  ;;;
+  ;;; WHAT A ROLLBACK TAKES FROM THE KNOWLEDGE BASE IT TAKES FROM THE PROGRAM.
+  ;;; A predicate a goal asserted into or retracted from since the last commit
+  ;;; is dropped here and read again by whoever asks for it next, as it is
+  ;;; committed. Through 4.1.1 only the list of what was to be written was
+  ;;; emptied, and the clauses stayed in this process; and a predicate is
+  ;;; written back whole. So `assertz(order(1))' whose commit the disk refused,
+  ;;; rolled back, stood in the knowledge base after the next
+  ;;; `assertz(order(2))' -- without the outbox's letter that was written
+  ;;; beside it, and though its caller had been told that none of it was kept.
+  ;;; And a retract that was rolled back was made after all.
+  ;;;
+  ;;; A PREDICATE THAT A FILE'S LOAD HAS CHANGED SINCE THE LAST COMMIT IS LEFT
+  ;;; AS IT IS: its clauses are the program's text, and a `run FILE' whose goal
+  ;;; rolls back goes on calling them. The load is the reading of the file and
+  ;;; its directives; what its initialization/1 goals write is the program's,
+  ;;; `initialization(main, main)''s for its whole life (`lrun'). So is a name the program took from the
+  ;;; system or a library (4.0.0), which would be the library's in between.
+  ;;;
+  ;;; A call that is open on the predicate keeps the clauses it began with, as
+  ;;; under abolish/1. BIT is `coco_wrows''s.
+  (static)
+  (func coco_zg_turn_note ((coco_zg * z) (size_t pi) (int bit))
+        (let ((coco_store * st . #'(-> z st)))
+          ;; another thread's write is committed where it is made, and one that
+          ;; was refused is taken back by the assert itself
+          (if (not (zg_owns (-> z db))) (return))
+          (if (>= pi (-> st npreds)) (return))
+          (if (>= pi (-> st wrcap))
+              (if (not (coco_zg_rows_room st)) (return)))
+          (let ((coco_wrows * r . #'(aof (nth pi (-> st wr)))))
+            (set (-> r turn) (bitor (-> r turn) (? (> (-> (-> z m) lreads) (-> (-> z m) lrun)) 2 bit)))
+            (set (-> z turned) 1))))
+
+  (func coco_zg_committed ((coco_zg * z))
+        (if (not (-> z turned)) (return))
+        (if (not (zg_owns (-> z db))) (return))
+        (let ((coco_store * st . #'(-> z st)))
+          (for ((size_t i . 0)) (< i (-> st wrcap)) ((++ i))
+            (set ($ (nth i (-> st wr)) turn) 0))
+          (set (-> z turned) 0)))
+
+  (func coco_zg_rolled_back ((coco_zg * z))
+        (coco_zg_forget_dirty z)
+        (if (not (-> z turned)) (return))
+        (if (not (zg_owns (-> z db))) (return))
+        (with-green-write nil
+         (let ((coco_store * st . #'(-> z st)) (int was . #'(-> z write_through)))
+          ;; what goes is told to nobody: the rows are gone already
+          (set (-> z write_through) 0)
+          (for ((size_t i . 0)) (and (< i (-> st wrcap)) (< i (-> st npreds))) ((++ i))
+            (let ((int turn . #'($ (nth i (-> st wr)) turn))
+                  (coco_pred * p . #'(aof (coco-pred-at (-> st predp) i))))
+              (if (and (and (!= turn 0) (== (bitand turn 2) 0)) (== (-> p taken) 0))
+                  (block
+                    (if (!= (bitand turn 1) 0)
+                        (coco_pred_roll_back st (-> z m) i))
+                    ;; the declaration's row went with the rest, so the next
+                    ;; assert makes another
+                    (if (!= (bitand turn 4) 0)
+                        (block (set (-> p dynamic) 0)
+                               (coco_dynamic_forget (coco_atom_name (-> z m) (-> p name)) (-> p arity))))
+                    (set ($ (nth i (-> st wr)) ok) 0)))))
+          (set (-> z write_through) was)
+          (coco_zg_committed z))))
+
   (static)
   (func coco_zg_rows ((coco_zg * z) (size_t pi) (int act) (i64 arg)) (out int)
         (let ((coco_store * st . #'(-> z st))
@@ -437,15 +528,7 @@
           (if (>= pi (-> st wrcap))
               (block
                 (if (!= act 1) (return 0))
-                (let ((size_t cap . #'(+ (+ (-> st npreds) (/ (-> st npreds) 2)) 16))
-                      (coco_wrows * grown . #'(cast (coco_wrows *)
-                                                (realloc (cast (void *) (-> st wr))
-                                                         (* cap (sizeof coco_wrows))))))
-                  (if (== grown nil) (return 0))
-                  (memset (cast (void *) (aof (nth (-> st wrcap) grown))) 0
-                          (* (- cap (-> st wrcap)) (sizeof coco_wrows)))
-                  (set (-> st wr) grown)
-                  (set (-> st wrcap) cap))))
+                (if (not (coco_zg_rows_room st)) (return 0))))
           (set r (aof (nth pi (-> st wr))))
           (if (== act 1)
               (block (set (-> r ok) 1)
@@ -817,6 +900,7 @@
                   ;; (3.63.1): asked of every write, batched or not, as the
                   ;; next sync reads it
                   (coco_zg_rows z pi 2 (cast i64 clause))
+                  (coco_zg_turn_note z pi 1)
                   (if (< pi ($ (cof (-> z st)) npreds))
                       ;; A THREAD THAT IS NOT THE STORE'S NEVER BATCHES: its
                       ;; session's transaction is committed where the write
@@ -879,8 +963,11 @@
                   (set ok 0))))
           (return ok)))
 
+  ;; the owner's list: a thread that is not the owner has none, and one of its
+  ;; own to roll back (4.2.0). Through 4.1.1 a green task's zigurat_rollback/0
+  ;; emptied it, and what its host had asserted by then was never written
   (func coco_zg_forget_dirty ((coco_zg * z))
-        (set (-> z ndirty) 0))
+        (if (zg_owns (-> z db)) (set (-> z ndirty) 0)))
 
   (func coco_zg_of ((coco_store * st)) (out coco_zg *)
         (if (== st nil) (return nil))
@@ -1012,7 +1099,10 @@
           ;; without its package (3.36.1: 3.36.0 said
           ;; `cocolog::declare_dynamic', and test/store-lock.pl went red)
           (if (not ($ (coco-pred-at (-> st predp) pi) dynamic))
-              (block (set proc "cocolog::forget") (set what "forget")))
+              (block (set proc "cocolog::forget") (set what "forget")
+                     (coco_zg_turn_note z pi 1))
+            ;; (a load's declaration is the program's text, and no clause)
+            (if (<= (-> (-> z m) lreads) (-> (-> z m) lrun)) (coco_zg_turn_note z pi 4)))
           (if (not (zg_call (-> z db) proc))
               (return (coco_zg_dynamic_fail st z what)))
           (if (not (zg_write_string (-> z db) (-> z kb)))
@@ -1253,6 +1343,7 @@
           (if (not (-> z write_through)) (return 1))
           ;; a clause gone: the rows are the whole predicate again (3.63.1)
           (coco_zg_rows z pi 3 0)
+          (coco_zg_turn_note z pi 1)
           (if (and (-> z batch) (zg_owns (-> z db)))
               (return (coco_zg_mark_dirty z pi)))
           (if (not (coco_zg_sync_pred z pi)) (return 0))

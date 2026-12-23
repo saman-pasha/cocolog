@@ -75,6 +75,7 @@ extern int  ce_engine_open(const char *dir, char *err, size_t errcap) CE_WEAK;
 extern void ce_engine_close(void) CE_WEAK;
 extern void *ce_session_new(void) CE_WEAK;
 extern void ce_session_free(void *s) CE_WEAK;
+extern void ce_thread_end(void) CE_WEAK;
 extern const char *ce_error(void *s) CE_WEAK;
 extern int  ce_call(void *s, const char *proc) CE_WEAK;
 extern int  ce_write_num(void *s, int tag, long long v) CE_WEAK;
@@ -203,6 +204,7 @@ static void ce_thread_slots_free(void *p)
     if (ce_session_free) ce_session_free(s->ce);
     free(s);
   }
+  if (ce_thread_end) ce_thread_end();
 }
 
 static void ce_key_make(void)
@@ -240,6 +242,10 @@ static void ce_forget(zg_conn *c)
       if (ce_session_free) ce_session_free(s->ce);
       free(s);
       pthread_setspecific(ce_key, ce_slots);
+      /* a thread that has none left may be about to end, and the key's
+       * destructor is not run for it: what the engine keeps for it goes
+       * now, and is made again where it opens another */
+      if (ce_slots == NULL && ce_thread_end) ce_thread_end();
       return;
     }
     pp = &s->next;

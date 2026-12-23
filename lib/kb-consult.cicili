@@ -992,6 +992,42 @@
         (if (== origin 0) (return 0))
         (return (coco_pred_forget_where st m pi origin (coco_store_is_muted st))))
 
+  ;;; A ROLLBACK TAKES PI'S CLAUSES (4.2.0, `coco_zg_rolled_back'): the
+  ;;; program's go, to be read again as they are committed. With a call or a
+  ;;; walk open on the predicate they die in place, for it to see still; and
+  ;;; each says that it was no retract that took it (its origin COCO_ROLLED,
+  ;;; which no file has), for retract/1's walk to ask (`coco_pred_rolled_twin')
+  (func coco_pred_roll_back ((coco_store * st) (coco_machine * m) (size_t pi))
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (int gone . #'(coco_pred_forget_where st m pi 0 3)))
+          (set (-> p loaded) 0)
+          (if (and (> gone 0) (!= (-> p ntomb) 0))
+              (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+                (if (and (== (nth i (-> p tomb)) (-> p tera)) (== (nth i (-> p muted)) 0))
+                    (set (nth i (-> p origins)) (coco-rolled)))))))
+
+  ;;; WHERE CLAUSE IX OF PI, which a rollback took, STANDS NOW: the first live
+  ;;; clause of the program's that is a variant of it, the predicate read again
+  ;;; where nobody has yet; its cells in SPAN. NCLAUSES where there is none --
+  ;;; it was never committed, or another process has taken it -- and -1 where
+  ;;; the knowledge base could not be read
+  (func coco_pred_rolled_twin ((coco_store * st) (coco_machine * m) (size_t pi) (size_t ix)
+                               (size_t * span)) (out size_t)
+        (if (not (coco_pred_ensure st pi)) (return (cast size_t -1)))
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (size_t mark . #'(-> m heap_len))
+              (size_t was . #'(coco_store_get_span m st (nth ix (-> p clauses)) span))
+              (u64 h . #'(coco_reload_hash m st (nth ix (-> p clauses)) 1))
+              (size_t at . #'(-> p nclauses)))
+          (for ((size_t i . 0)) (and (< i (-> p nclauses)) (== at (-> p nclauses))) ((++ i))
+            (if (and (== (nth i (-> p keys)) (nth ix (-> p keys)))
+                     (and (== (nth i (-> p muted)) 0) (not (coco_pred_dead p i))))
+                (if (== (coco_reload_hash m st (nth i (-> p clauses)) 1) h)
+                    (if (coco_reload_variant m st was (nth i (-> p clauses))) (set at i)))))
+          (if (< at (-> p nclauses)) (coco_store_get_span m st (nth at (-> p clauses)) span))
+          (set (-> m heap_len) mark)
+          (return at)))
+
   ;;; A LIBRARY'S OWN CLAUSES OF A PREDICATE A PROGRAM FILE TOOK OVER
   ;;; (3.1.0, `coco_pred_take_over'): every muted clause of PI, whatever
   ;;; its file -- a compiled-in module's Prolog half beside its C row
@@ -6207,7 +6243,12 @@
                       (set pushed (coco_heap_pos_push m (aof bp) (aof bl)))
                       (if main (set (-> st muted) 0))
                       (set (-> m dgc) (? pushed vouch 0))
-                      (set gr (coco_goal_hook st m goal (? main 2 1) err errlen))
+                      ;; what it writes is the program's, and a rollback's to
+                      ;; take back (4.2.0, `coco_zg_turn_note')
+                      (let ((int run . #'(-> m lrun)))
+                        (set (-> m lrun) (-> m lreads))
+                        (set gr (coco_goal_hook st m goal (? main 2 1) err errlen))
+                        (set (-> m lrun) run))
                       (set (-> m dgc) 0)
                       (if pushed (coco_heap_root_pop m))
                       (set (-> st muted) was))

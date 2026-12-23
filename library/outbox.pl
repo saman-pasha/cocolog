@@ -53,6 +53,16 @@
 %% lease(Secs) (60), outbox_deliver/4's option. State is waiting, held or
 %% done.
 %%
+%% WHERE THE STORE REFUSES A COMMIT -- its disk is full, its standby is not
+%% there -- the round ends with that error, rolled back, and the next one goes
+%% on (4.1.0). A letter that was in hand then is delivered again by it, this
+%% process's own claim or not (4.2.0).
+%%
+%% WHAT A HANDLER THAT FAILS OR RAISES HAD WRITTEN IS ROLLED BACK with its
+%% delivery (4.2.0), so a handler may note the key, `assertz(sent(Key))', and
+%% then send: the note stands when the letter was sent. A handler that wants
+%% something kept of a delivery that fails commits it itself (zigurat_commit/0).
+%%
 %% Topic is an atom; Body is any term, kept as its canonical text and read
 %% back as a term. A row is a page at most: a body longer than a clause
 %% may be is refused by the store.
@@ -100,7 +110,7 @@ outbox_deliver(Worker, Handler, Report) :-
 %% handed to Handler, and marked done or given back
 outbox_deliver(Worker, Handler, Report, Options) :-
     (   memberchk(lease(Lease), Options) -> true ; Lease = 60 ),
-    zigurat_commit,
+    ob_commit,
     ob_list(Raw0),
     msort(Raw0, Raw),
     zigurat_incarnation(Inc),
@@ -111,15 +121,21 @@ ob_round([], _, _, _, _, R, R).
 ob_round([[Id, Key, Topic, BT, Note]|Rows], Worker, Inc, Lease, Handler, R0, R) :-
     (   ob_state(Note, done)
     ->  R1 = R0
-    ;   ob_takeable(Note, Lease)
+    ;   ob_takeable(Id, Note, Lease)
     ->  ob_take(Id, Key, Topic, BT, Note, Worker, Inc, Handler, R0, R1)
     ;   R0 = D-F-H0, H1 is H0 + 1, R1 = D-F-H1
     ),
     ob_round(Rows, Worker, Inc, Lease, Handler, R1, R).
 
-%% a row nobody holds, or held by a dispatcher that is gone
-ob_takeable('-', _) :- !.
-ob_takeable(Note, Lease) :-
+%% a row nobody holds, or held by a dispatcher that is gone, or by a round of
+%% this process's that ended with the letter in hand
+ob_takeable(_, '-', _) :- !.
+ob_takeable(Id, Note, _) :-
+    ob_left(Id, Key),
+    get_flag(Key, Left),
+    Left == Note,
+    !.
+ob_takeable(_, Note, Lease) :-
     atomic_list_concat([Head, Inc], ' inc=', Note),
     atom_concat('by:', _, Head),
     (   zigurat_alive(Inc, dead)
@@ -141,22 +157,52 @@ ob_take(Id, Key, Topic, BT, Note, Worker, Inc, Handler, D0-F0-H0, R) :-
     ob_commit,
     (   Got =:= 0
     ->  H1 is H0 + 1, R = D0-F0-H1          % another dispatcher took it first
-    ;   ob_body(BT, Body),
-        (   catch(call(Handler, Key, Topic, Body), _, fail)
-        ->  get_time(Then),
-            T is truncate(Then),
-            format(atom(Done), "done@~d", [T]),
-            zigurat_call('cocolog::outbox_mark', [Id, Mine, Done], _),
-            ob_commit,
-            D1 is D0 + 1, R = D1-F0-H0
-        ;   zigurat_call('cocolog::outbox_mark', [Id, Mine, '-'], _),
-            ob_commit,
-            F1 is F0 + 1, R = D0-F1-H0
+    ;   catch(ob_hand(Id, Key, Topic, BT, Mine, Handler, Done), E,
+              ( ob_leave(Id, Mine), throw(E) )),
+        (   Done == true
+        ->  D1 is D0 + 1, R = D1-F0-H0
+        ;   F1 is F0 + 1, R = D0-F1-H0
         )
     ).
 
-%% a mark's own transaction: refused, it is rolled back before the program hears
-%% of it, so that its next round is not refused for this one (4.1.0)
+%% the letter in hand: delivered, and marked so, or given back. WHAT A HANDLER
+%% THAT FAILED HAD WRITTEN IS ROLLED BACK FIRST (4.2.0): one that notes the key
+%% and then sends -- `( sent(K) -> true ; assertz(sent(K)), send_mail(B) )' --
+%% had its note committed with the letter's return, and the next round took the
+%% letter for sent. What such a handler wants kept it commits itself. And one
+%% that was refused a commit of its own has left the store refusing every
+%% commit until a rollback
+ob_hand(Id, Key, Topic, BT, Mine, Handler, Done) :-
+    ob_body(BT, Body),
+    (   catch(call(Handler, Key, Topic, Body), _, fail)
+    ->  get_time(Then),
+        T is truncate(Then),
+        format(atom(Mark), "done@~d", [T]),
+        ob_mark(Id, Mine, Mark),
+        Done = true
+    ;   catch(zigurat_rollback, _, true),
+        ob_mark(Id, Mine, '-'),
+        Done = false
+    ).
+
+ob_mark(Id, From, To) :-
+    ob_call('cocolog::outbox_mark', [Id, From, To]),
+    ob_commit.
+
+ob_call(Proc, Args) :-
+    catch(zigurat_call(Proc, Args, _), E,
+          ( catch(zigurat_rollback, _, true), throw(E) )).
+
+%% A CLAIM NOBODY IS AT WORK ON (4.2.0), the store having refused its mark: the
+%% note names a process that lives, this one, and through 4.1.1 the letter
+%% waited for it to end. Kept as a flag, which is the process's: two
+%% dispatchers of one process are two threads, and the note is one round's
+ob_left(Id, Key) :- format(atom(Key), "$outbox_left ~w", [Id]).
+
+ob_leave(Id, Note) :- ob_left(Id, Key), set_flag(Key, Note).
+
+%% a commit of this library's: refused, it is rolled back before the program
+%% hears of it, so that its next round is not refused for this one (4.1.0)
 ob_commit :-
     catch(zigurat_commit, E, ( catch(zigurat_rollback, _, true), throw(E) )).
 
@@ -164,5 +210,5 @@ ob_commit :-
 
 outbox_forget_done :-
     zigurat_kb(KB),
-    zigurat_call('cocolog::outbox_forget', [KB, 1], _),
-    zigurat_commit.
+    ob_call('cocolog::outbox_forget', [KB, 1]),
+    ob_commit.

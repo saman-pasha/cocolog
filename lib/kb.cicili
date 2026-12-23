@@ -63,6 +63,9 @@
 ;;; by realloc, and the pointer named freed memory (`coco_preds_block').
 ;;; One load more than the array's own address and no multiply: a table of
 ;;; blocks, its shift, mask and multiply, cost naive reverse 0.8 %.
+(DEFMACRO coco-rolled ()
+  ;; the origin of a clause a rollback took under a call (`coco_pred_roll_back')
+  `(cast u64 -1))
 (DEFMACRO coco-pred-at (tab i)
   `(cof (nth ,i ,tab)))
 
@@ -1337,8 +1340,11 @@
   ;;; MAX, and every slot from W on an assertz it was told of -- so long as
   ;;; the predicate's TVER is VER, its NCLAUSES N and the connection's
   ;;; `zg_unsure' RB. A sync then writes the slots from W alone, where it
-  ;;; wrote the whole predicate again.
+  ;;; wrote the whole predicate again. TURN is what has been done to it since
+  ;;; the connection's last commit (4.2.0, `coco_zg_rolled_back'): 1 a goal
+  ;;; changed it, 2 a file's load did, 4 a goal declared it dynamic.
   (struct coco_wrows
+    (member int      turn)
     (member int      ok)
     (member u32      ver)
     (member u32      rb)
@@ -2579,6 +2585,9 @@
   (decl) (func coco_dynamic_forget ((const char * name) (u32 arity)))
   ;;; The live clauses of PI a forget takes (lib/kb-consult.cicili): MUTE 0
   ;;; or 1 ORIGIN's of that mute, 2 any muted one, 3 any unmuted, 4 all.
+  (decl) (func coco_pred_roll_back ((coco_store * st) (coco_machine * m) (size_t pi)))
+  (decl) (func coco_pred_rolled_twin ((coco_store * st) (coco_machine * m) (size_t pi) (size_t ix)
+                                      (size_t * span)) (out size_t))
   (decl) (func coco_pred_forget_where ((coco_store * st) (coco_machine * m) (size_t pi)
                                        (u64 origin) (int mute)) (out int))
 

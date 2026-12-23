@@ -407,7 +407,7 @@ abolished(D) :-
     check('and a second process finds neither predicate, declared or not', G2,
           answer(existence_error(procedure, ab/1)-existence_error(procedure, ae/1)-no)),
     sh_join(['--kb abolished --embed ', S, ' query "use_module(library(thread)), ',
-             '( catch(ai(_), _, fail) -> true ; true ), abolish(ai/1), ',
+             '( catch(ai(_), _, fail) -> true ; true ), abolish(ai/1), zigurat_commit, ',
              'run_isolated(( catch(ai(_), error(E, _), true), ',
              '( E = existence_error(procedure, ai/1) -> true ; throw(wrong(E)) ) ), St), ',
              'write(answer(St)), nl"'], A3),

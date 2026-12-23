@@ -480,7 +480,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.1.1"))
+  (func coco_version_text () (out const char *) (return "4.2.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -924,11 +924,14 @@
           (if ($ opts local) (return 0))
           (set saved db)
           (set db nil)
+          ;; ONE THERE IS AND THAT DID NOT OPEN IS (4.2.0): -1, and the goal
+          ;; is not run (`coco_m_kb_unopened'). Through 4.1.1 the two were one
+          ;; answer
           (if (not (open_connection))
-              (block (set db saved) (return 0)))
+              (block (set db saved) (return -1)))
           (set k (cast (thread_kb *) (malloc (sizeof thread_kb))))
           (if (== k nil)
-              (block (if (!= db nil) (zg_close db)) (set db saved) (return 0)))
+              (block (if (!= db nil) (zg_close db)) (set db saved) (return -1)))
           (memset k 0 (sizeof thread_kb))
           (set (-> k prev) saved)
           (attach (aof (-> k z)) (aof (-> k zt)) m st)
@@ -945,6 +948,8 @@
   ;;; the run answered true.
   (func thread_kb_close ((void * ctx) (int ok) (char * why) (size_t whylen)) (out int)
         (let ((thread_kb * k . #'(cast (thread_kb *) ctx)) (int kept . 1))
+          ;; none was opened: the connection there may be is another's
+          (if (== k nil) (return 1))
           (if (!= db nil)
               (if ok
                   (if (not (zg_commit db))
@@ -954,8 +959,8 @@
                 (zg_rollback db)))
           (if (!= db nil) (zg_close db))
           ;; back to whoever had it, which is null unless this was nested
-          (set db (? (== k nil) nil (-> k prev)))
-          (if (!= k nil) (free (cast (void *) k)))
+          (set db (-> k prev))
+          (free (cast (void *) k))
           (return kept)))
 
   ;;; -s FILE -- the SCRIPT runner: load FILE as a module (so its
@@ -1895,8 +1900,11 @@
                        ;; one goal, one transaction -- as `query' has it
                        (if (!= db nil)
                            (block
+                            ;; what a rollback takes from the store it takes
+                            ;; from the session (4.2.0, `coco_zg_rolled_back')
                             (if (== grc -1)
-                                (block (batch_drop (aof z) batched) (zg_rollback db))
+                                (block (batch_drop (aof z) batched)
+                                       (if (zg_rollback db) (coco_zg_rolled_back (aof z))))
                               ;; a goal whose commit is refused is rolled back,
                               ;; or the store would refuse the next goal's for
                               ;; this one (4.1.0)
@@ -1905,7 +1913,9 @@
                                     (fprintf stderr "cocolog: commit failed: %s\n"
                                              (zg_error db))
                                     (batch_drop (aof z) batched)
-                                    (if (zg_is_open db) (zg_rollback db)))))
+                                    (if (zg_is_open db)
+                                        (if (zg_rollback db) (coco_zg_rolled_back (aof z)))))
+                                (coco_zg_committed (aof z))))
                             ;; and the next goal gets a batch of its own
                             (set batched (batch_open (aof z))))))))
                   (coco_reader_free (aof r))))
@@ -2251,6 +2261,16 @@
                     (set ok 0))))
           (machine_names_free v n)
           (return ok)))
+
+  ;;; Whether a machine is named NAME: 1, 0, or -1 when the call broke.
+  (func machine_named ((const char * name)) (out int)
+        (let ((char ** v . nil) (int idle . 0) (int n . #'(machine_names (aof v) (aof idle)))
+              (int there . 0))
+          (if (< n 0) (return -1))
+          (for ((int i . 0)) (< i n) ((++ i))
+            (if (== 0 (strcmp (nth i v) name)) (set there 1)))
+          (machine_names_free v n)
+          (return there)))
 
   ;;; How many machines GROUP still has -- itself and its pieces -- or -1.
   (func group_left ((const char * grp)) (out int)
@@ -3653,10 +3673,12 @@
                      (zg_rollback db) (return 1)))
           ;; and a query's pieces with it (3.79.0): `drop job' is the end of
           ;; `job', wherever its search was. A piece dropped by its own name
-          ;; is that piece alone
-          (if (and (== (strchr name 35) nil) (not (drop_pieces name)))
-              (block (fprintf stderr "cocolog: drop: %s\n" (zg_error db))
-                     (zg_rollback db) (return 1)))
+          ;; is that piece alone; and where two machines had the name (before
+          ;; 4.0.4), the pieces are left to the one that is left (4.2.0)
+          (let ((int twin . #'(? (== (strchr name 35) nil) (machine_named name) 0)))
+            (if (or (< twin 0) (and (and (== twin 0) (== (strchr name 35) nil)) (not (drop_pieces name))))
+                (block (fprintf stderr "cocolog: drop: %s\n" (zg_error db))
+                       (zg_rollback db) (return 1))))
           (if (not (zg_commit db))
               (block (fprintf stderr "cocolog: commit failed: %s\n" (zg_error db)) (return 1)))
           (printf "dropped '%s'\n" name)

@@ -181,8 +181,7 @@ holds every other task's core.
 **Store lanes** — N green threads probing one durable store, against Go
 goroutines over SQLite: 8 units x 20,000 keyed lookups over 10,000 rows,
 the store seeded outside the timed region and the rows fetched AND
-COMPILED once by the host before the world starts (`store_warm`; a
-worker's first fetch inside `--embed`/`--kb` crashes, below):
+COMPILED once by the host before the world starts (`store_warm`):
 
 | lane | wall | per lookup |
 |---|---|---|
@@ -746,8 +745,8 @@ host state to leave.
   it reads the store. A call that touches the store must not declare itself
   this way, and a worker in an undeclared long foreign call still holds
   the barrier. Since 3.64.4 every wait the tree's modules make is declared
-  (the section above lists them); a write to a pipe whose reader falls
-  behind is not. A write a task makes after the main task has ended is
+  (the section above lists them), and since 3.92.0 a write that may wait,
+  to a pipe, a FIFO, a socket or a terminal. A write a task makes after the main task has ended is
   stopped for as any other is, by the workers still in their loops
   (3.62.1; through 3.62.0 it took no barrier, or one that counted workers
   already gone, and `async_run/1` could hang in its join); once
@@ -764,12 +763,9 @@ host state to leave.
   `resource_error(memory)` or the end of its run, in what the sweeps reach:
   the world's own builtins, and the engine's puts, copies, unifications,
   reads and text builtins under them. Not swept, and not claimed: the
-  engine's own start under a ceiling; a builtin's scratch other than a
-  text's; the store's backends (a predicate's write to an `--embed` store
-  or a server sends the text it has); `library(stream)`'s reads, which say
-  a syntax error where the text builtins say `resource_error(memory)`; and
-  a consult a task runs, which goes on past a clause there was no memory
-  to read, its ERROR said and the clause left out.
+  engine's own start under a ceiling, and a builtin's scratch other than a
+  text's. A write to the store whose text was refused fails and sends no row
+  (3.64.6), and a load short of memory ends where it stands (3.63.2).
 * 1024 tasks and 64 channels a world; a spawn copies nothing; a deadlock is
   the world's error. A world is as wide as the threads the system gave it
   (3.62.1): a worker refused its thread ends the count, and

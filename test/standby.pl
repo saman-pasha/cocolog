@@ -205,6 +205,10 @@ standbys(D, Port, Port2) :-
             first_cut(D, Port2),
             thousands(D, Port),
             silent(D, Port),
+            inside(D, Port),
+            as_committed(D, Port),
+            unread_replica(D, Port),
+            other_counts(D, Port),
             killed_primary(D, Port),
             promotion(D, Port, Port2),
             pinned(D, Port2)
@@ -395,6 +399,114 @@ silent(D, Port) :-
 %% killed -9 part way, the last it said is in the standby -- or the one
 %% after it, made and not yet said -- and nothing the primary holds is
 %% missing there: the standby is never behind
+%% A RUN INSIDE A TURN (4.2.0). run_isolated/2's connection has a transaction
+%% of its own; through 4.1.1 it shared its caller's, and as it opened forgot
+%% what of that was still to be shipped: the caller's letter was on the primary
+%% alone, the two stores in step by their counts
+inside(D, Port) :-
+    section('what a turn wrote before a run_isolated/2 is shipped with it'),
+    (   \+ exists_file('library/thread.so')
+    ->  format("     (skipped: no library/thread.so; sh modules/thread/build.sh)~n", [])
+    ;   store(D, in_p, P), store(D, in_s, S),
+        standby_up(D, in_s, Port, '', Pid, St),
+        check('the standby is up', St, up),
+        run(P, ['replicate 127.0.0.1:', Port], _, X1), check('replicate', X1, 0),
+        run(P, 'query "use_module(library(thread)), outbox_put(mail, one), run_isolated(true, _)"', _, X2),
+        run(P, 'query "use_module(library(thread)), outbox_put(mail, two), run_isolated(assertz(in(2)), _), assertz(out(2))"', _, X3),
+        run(P, 'query "use_module(library(thread)), outbox_put(mail, three), run_isolated(fail, _)"', _, X4),
+        check('  three turns, each with one inside', [X2, X3, X4], [0, 0, 0]),
+        proc_stop(Pid),
+        outbox_lines(S, Rows), length(Rows, N5), check('  the standby has the three letters', N5, 3),
+        same_store(D, P, S, Same6), check('  the two dump the same bytes', Same6, same)
+    ).
+
+%% THE WHOLE STORE IS SHIPPED AS IT IS COMMITTED (4.2.0), whatever the level of
+%% the transaction whose commit carries it. The turn reads as of its beginning;
+%% a thread's commit after that is in both stores; the standby is another by the
+%% turn's own commit, an empty one, and is sent the whole store. Through 4.1.1
+%% it was what the turn could see. And a turn at REPEATABLE READ, whose reads
+%% wait for a row that another thread has in hand: that one could not commit
+%% meanwhile, and what the wait threw in the end nobody took
+as_committed(D, Port) :-
+    section('a standby is sent the store as it is committed'),
+    (   \+ exists_file('library/thread.so')
+    ->  format("     (skipped: no library/thread.so; sh modules/thread/build.sh)~n", [])
+    ;   as_committed_at(D, Port, snapshot, 'assertz(c(1))', ''),
+        as_committed_at(D, Port, repeatable_read,
+                        '(zigurat_kb(B), zigurat_call(\'cocolog::outbox_list\', [B], [[I|_]|_]), zigurat_call(\'cocolog::outbox_mark\', [I, -, held], [1]), sleep(4))',
+                        'sleep(1), ')
+    ).
+
+as_committed_at(D, Port, Level, Work, Wait) :-
+    atom_concat(sn_p_, Level, PN), atom_concat(sn_s_, Level, S1N), atom_concat(sn_t_, Level, S2N),
+    store(D, PN, P), store(D, S2N, S2),
+    standby_up(D, S1N, Port, '', Pid1, St1),
+    check('the standby is up', St1, up),
+    run(P, ['replicate 127.0.0.1:', Port], _, X1), check('replicate', X1, 0),
+    run(P, 'query "assertz(a(0)), outbox_put(mail, one)"', _, X2), check('  and a commit', X2, 0),
+    cocolog(C),
+    sh_join([D, '/sn.pl'], File), sh_join([D, '/', S2N, '.log'], Log),
+    sh_join(['other :- shell(\'kill ', Pid1, '; while lsof -iTCP:', Port, ' -sTCP:LISTEN >/dev/null 2>&1; do sleep 0.1; done; ',
+             C, ' --embed ', D, '/', S2N, ' standby 127.0.0.1:', Port, ' > ', Log, ' 2>&1 & for i in $(seq 1 100); do grep -q "standby on" ', Log, ' 2>/dev/null && break; sleep 0.1; done\').'], Other),
+    ( Wait == '' -> Join = 'thread_join(T, W), ' , After = '' ; Join = '', After = 'thread_join(T, W), ' ),
+    sh_join(['main :- zigurat_isolation(', Level, '), findall(X, a(X), _), outbox_put(mail, ', Level, '), thread_create(', Work, ', T), ',
+             Wait, Join, 'other, assertz(b(1)), get_time(T0), catch(( zigurat_commit, R = stands ), _, R = refused), get_time(T1), ( T1 - T0 < 3 -> L = at_once ; L = waited ), ',
+             After, 'format("~w ~w ~w~n", [R, L, W]).'], Main),
+    fixture(File, [':- use_module(library(thread)).', Other, Main]),
+    run(P, ['run ', File, ' main'], O3, _),
+    ( sub_atom(O3, _, _, _, 'stands at_once true') -> R3 = stands ; R3 = O3 ),
+    sh_join(['a turn at ', Level, ' commits through one that has nothing yet'], Label),
+    check(Label, R3, stands),
+    sh_join(['kill $(lsof -tiTCP:', Port, ' -sTCP:LISTEN) 2>/dev/null; while lsof -iTCP:', Port, ' -sTCP:LISTEN >/dev/null 2>&1; do sleep 0.1; done'], Stop),
+    shl([Stop]),
+    same_store(D, P, S2, Same4), check('  the two dump the same bytes', Same4, same).
+
+%% WHETHER A STORE REPLICATES IS IN A FILE BESIDE IT, and one that is there and
+%% cannot be read is no missing one (4.2.0). Through 4.1.1 a primary whose file
+%% could not be opened -- no file handle left, no memory -- committed in its own
+%% store alone, and said nothing
+unread_replica(D, Port) :-
+    section('a primary whose `replica'' cannot be read is not opened'),
+    store(D, ur_p, P), store(D, ur_s, S),
+    standby_up(D, ur_s, Port, '', Pid, St), check('the standby is up', St, up),
+    run(P, ['replicate 127.0.0.1:', Port], _, X1), check('replicate', X1, 0),
+    sh_join([D, '/ur_p/replica'], F),
+    forall(member(Kind-Make, ['a loop of links'-'ln -s replica', 'a directory'-'mkdir']),
+           ( sh_join(['mv ', F, ' ', F, '.kept; cd ', D, '/ur_p && ', Make, ' replica'], Do), shl([Do]),
+             run(P, 'query "assertz(lost(1))" 2>&1', Out, X), check(Kind, X, 1),
+             ( sub_atom(Out, _, _, _, 'whether it replicates is not known') -> Said = said ; Said = Out ), check('  and is told so', Said, said),
+             sh_join(['rm -r ', F, '; mv ', F, '.kept ', F], Undo), shl([Undo]) )),
+    run(P, 'query "assertz(a(1))"', _, X2), check('  the file put back, it commits', X2, 0),
+    proc_stop(Pid),
+    same_store(D, P, S, Same), check('  and the two dump the same bytes', Same, same).
+
+%% A COUNT THAT ANOTHER RELEASE KEPT (4.2.0). Through 4.0.6 it was a line of
+%% DIR/replica, written after the commit, so a standby killed between them holds
+%% one it does not count; what was not its primary's stands here for that one.
+%% Its count is taken for none, and the first commit brings the whole store
+other_counts(D, Port) :-
+    section('a standby that an older release counted for'),
+    store(D, oc_p, P), store(D, oc_s, S),
+    standby_up(D, oc_s, Port, '', Pid1, St1),
+    check('the standby is up', St1, up),
+    run(P, ['replicate 127.0.0.1:', Port], _, X1), check('replicate', X1, 0),
+    run(P, 'query "assertz(a(1))"', _, X2), check('  and a commit', X2, 0),
+    proc_stop(Pid1),
+    info(P, IP), memberchk(position-Pos, IP), memberchk(store-Name, IP),
+    sh_join(['grep "^position" ', D, '/oc_p/replica ', D, '/oc_s/replica | sed "s/.* //" | paste -sd " "'], Left),
+    shl_atom([Left], Counts), check('  the files leave an older release two counts that differ', Counts, '-1 -2'),
+    %% a commit of the standby's own, and the file as 4.0.6 wrote it
+    sh_join(['rm ', D, '/oc_s/replica'], Rm), shl([Rm]),
+    run(S, 'query "assertz(theirs(1))"', _, X3), check('  one more than it counted', X3, 0),
+    sh_join(['printf "cocolog replica 1\\nstore -\\nrole standby\\nstandby -\\nfollows ', Name, '\\nposition ', Pos, '\\n" > ', D, '/oc_s/replica'], Old),
+    shl([Old]),
+    %% and none that a primary has whose file 4.1.1 read (-1, above)
+    info(S, IS), memberchk(position-PosS, IS), check('its count, opened by this release, is nobody''s', PosS, '-3'),
+    standby_up(D, oc_s, Port, '', Pid2, St2), check('the standby is up', St2, up),
+    run(P, 'query "assertz(a(2))"', _, X4), check('  the primary commits', X4, 0),
+    proc_stop(Pid2),
+    same_store(D, P, S, Same5), check('  and the two dump the same bytes', Same5, same).
+
 killed_primary(D, Port) :-
     section('a primary killed mid-work: its standby holds every commit it reported'),
     store(D, p, P),

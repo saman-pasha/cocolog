@@ -915,6 +915,11 @@ stored_(D) :-
     cocolog_run(A3, _, Rc3),
     ( Rc3 =:= 0 -> S3 = stored ; S3 = absent ),
     check('the program''s clauses were never written into the store, as under -s', S3, absent),
+    %% a store that ships its commits to a standby would have its copies ship
+    %% theirs, in its name: a window's copy is one that ships to nobody (4.2.0)
+    flow_dbg_window_cmd(true, B, [embed(KB)], out, log, Cmd6),
+    ( sub_atom(Cmd6, _, _, _, '/replica && ') -> S6 = forgotten ; S6 = Cmd6 ),
+    check('a window''s copy of the store forgets whom it ships to', S6, forgotten),
     flow_debug(below(_), B, [source(P)], R4),
     R4 = run(How4, _, _, _, _, _, _, _),
     ( How4 = exception(error(E4, _)) -> true ; E4 = How4 ),

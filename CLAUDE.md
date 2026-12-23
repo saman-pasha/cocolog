@@ -120,7 +120,10 @@ transaction -- 1.0.11; a WHERE that says the same by a key and without one --
 the disk refuses refused -- 1.1.0, which cocolog 4.1.0 needs; rows that 1.0.8
 doubled counted by every TRUNCATE and made one where a transaction asks
 (`engine_truncate_found`, `engine_settle_forks`) -- 1.2.0, which cocolog 4.1.1's
-vacuum asks). After touching it: rebuild it, then `make schema` here. A change to
+vacuum asks; what a review of the two found, a refused sync, a clock set back, the
+forks' roads, `TRANSACTION BEGIN ... END` on its caller's thread, and a thread's
+transaction set aside (`apart_take`) -- 1.2.1, which cocolog 4.2.0's sessions
+need; random bytes by getentropy(3), no file held open for them -- 1.2.2). After touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and
@@ -775,7 +778,9 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     embedded store (a MACHINE of `-` is a pool worker's under `--split`,
     `swarm_thread`), the answers read back from `cocolog answers`.
   - **An embedded procedure that can WAIT on a row lock takes no guard of
-    its own** (`ce_write_intent` answers 2 for it, the claims 0). Through
+    its own** (`ce_write_intent` answers 0 for it, and for the claims:
+    whether a call wrote is the engine's count of rows, never the name's,
+    4.2.0). Through
     ZiguratIP 1.0.8 the write guard `ce_dispatch` takes for a procedure's
     whole body was not the one a wait handed back, and the lock's holder
     needs the streams to commit -- every such wait was the engine's whole
@@ -895,8 +900,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 71 `.pl` cases in `pl_names/1`
--- **78 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 72 `.pl` cases in `pl_names/1`
+-- **79 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -1295,10 +1300,13 @@ expansion can be read.
   two files are one private image a process, written from it at a checkpoint
   (64 MB, `ZIGURATIP_JOURNAL_LIMIT`) and at the close; `ZIGURATIP_JOURNAL=0`
   maps them shared as before. What a session must keep:
-  - **hexmap.bin, data.bin, journal.bin and byteorder.bin are one store**: a
-    copy of a store takes all of them, and one without its journal after a
-    kill is refused (byteorder.bin says `JOURNAL`), as is a backup's beside a
-    journal of another. A new file of the store that is written in place goes
+  - **hexmap.bin, data.bin, journal.bin, byteorder.bin and pagesize are one
+    store**: copy the directory whole, with no cocolog in it. One without its
+    journal after a kill is refused (byteorder.bin says `JOURNAL`), as are a
+    backup's files beside a journal of another moment. **One without `pagesize`
+    is NOT refused**: it is read as a store of 8192-byte pages, and rewritten.
+    And DIR/replica makes a copy ship its commits to the original's standby, in
+    the original's name: delete it from the copy first. A new file of the store that is written in place goes
     through `store_mark_write`, or a stop can empty it.
   - **A commit can be refused by the disk, and a refused commit holds every
     one after it until a rollback** (`ce_refused` 2, embed/embed.cicili): a
@@ -1306,12 +1314,45 @@ expansion can be read.
     library that commits for itself rolls back and rethrows (`ob_commit` in
     library/outbox.pl). `CUT_FULL=FILE` refuses a commit's write while FILE
     is there.
+  - **A rollback is the program's too** (4.2.0, `coco_zg_rolled_back` in
+    lib/zigurat-kb.cicili, test/rollback.pl): each predicate a goal changed
+    since the last commit (`coco_wrows`' `turn`, noted by the write hooks) is
+    dropped and read again. So **a host that goes on after a transaction says
+    how it ended**: `coco_zg_committed` after a commit that stood, or the next
+    rollback takes back what is committed from memory (it is read again, no
+    more), and `coco_zg_rolled_back` after a rollback, or what was rolled back
+    comes to the store with the predicate's next change. What a file's load
+    changed is left alone (`lreads`) -- and the goals a load put off, an
+    initialization(main, main)'s program among them, are no load's (the
+    machine's `lrun`, the reads under way as they began): **a new site that
+    runs a program's goal inside a read sets it**, or that program's rollbacks
+    take nothing from its memory. **A clause a rollback took dies with the
+    origin `coco-rolled`**, and retract/1's open walk that meets one takes the
+    clause that was read again in its place (`coco_db_rolled`): a queue drained
+    by `forall(retract(job(X)), ...)` goes on over a job whose turn was rolled
+    back, where any other clause dead since is an answer that takes nothing.
+    A green task's rollback on a thread that is not the connection's owner is
+    its own session's, and forgets nothing of the host's (`zg_owns`).
+  - **A run whose connection could not be opened is not made** (4.2.0):
+    `thread_kb_open` answers -1, apart from 0 for an arrangement with no
+    database, and `run_isolated/2` and a thread's run end `the knowledge base
+    could not be opened`, the goal not run; library(httpd) answers 503 for
+    such a request (`httpd_run_told/3`).
+  - **Each session of a thread has a transaction of its own** (4.2.0, `ce_on`):
+    a verb that touches the engine's thread state or this file's (`CeOwn`)
+    calls `ce_on` first, and **a new thread-local of embed.cicili that is a
+    session's goes into `CeOwn`**, of the engine's into ZiguratIP's
+    `ApartState`, or run_isolated/2 finds its caller's.
   - **A path kept past the open is made from `ce_home`**, never from the name
     the store was given: working_directory/2 moves the process.
   - **A count or a fact that must agree with the rows is a row, written in
     their transaction**, never a file beside the store nor a sequence, which
     a checkpoint may put on the disk without the commit
     (`COCOLOG::REPLICA`).
+  - **A hexmap whose data file is gone is refused** (4.2.0, `ce_files_there`),
+    as a data file whose hexmap is gone always was: through 4.1.1 the open
+    took the two for a new store and emptied the hexmap, and the data file put
+    back was all free pages. The refusal writes nothing.
   - After a change to a StreamIO header of ZiguratIP, its `make` relinks and
     does not compile again: `make clean` first, or the libraries read each
     other's classes at the wrong places (a contention test ten checks red).

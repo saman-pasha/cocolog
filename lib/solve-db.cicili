@@ -645,6 +645,22 @@
         (return (? (== kpos 0) (coco_pred_next_clause st p key from)
                    (coco_pred_next_at st m p kpos key from))))
 
+  ;;; CLAUSE IX OF PI, which a rollback took under a walk of retract/1's: taken
+  ;;; out where it stands now. 1; 0 where it stands nowhere; 3 where the
+  ;;; knowledge base could not be read, or refused the write (`coco_db_from')
+  (weak) (cold)
+  (func coco_db_rolled ((coco_engine * e) (size_t pi) (size_t ix)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
+              (size_t span . 0) (size_t at . 0))
+          (with-green-write e
+            (set at (coco_pred_rolled_twin st m pi ix (aof span)))
+            (if (== at (cast size_t -1))
+                (block (snprintf (-> st write_err) 256 "%s" (-> st fetch_err)) (return 3)))
+            (if (>= at ($ (coco-pred-at (-> st predp) pi) nclauses)) (return 0))
+            (if (== (coco_retract_at st m pi at span) -2) (return 3))
+            (coco_store_maybe_compact st m))
+          (return 1)))
+
   ;;; THE CANDIDATES OF PI FROM IX ON, short of CEND and keyed on argument
   ;;; KPOS (KEY), the walk's DB frame at CI where FR says it has one: the
   ;;; first that matches is the answer -- the frame on to the next, or gone
@@ -652,19 +668,39 @@
   ;;; where it still stands, after the frame is gone. 1 an answer; 0 none,
   ;;; the frame gone; 3 an answer retract/1 could not write (3.64.7), the
   ;;; clause where it stood, for the caller to raise.
+  ;;;
+  ;;; A CLAUSE THAT A ROLLBACK TOOK UNDER THE WALK IS NOT TAKEN ALREADY
+  ;;; (4.2.0): it is there, read again as it is committed, and that one is
+  ;;; taken out (`coco_pred_rolled_twin'); where there is none it was never
+  ;;; kept, and is no answer. A drain -- `retract(job(X)), ( work(X) ->
+  ;;; zigurat_commit ; zigurat_rollback ), fail' -- would else answer for
+  ;;; every job after the first that failed, and take none of them out.
   (static)
   (func coco_db_from ((coco_engine * e) (size_t pi) (u32 kpos) (u64 key) (size_t ix) (u32 cend)
                       (int mode) (size_t h) (size_t bd) (int fr) (size_t ci)) (out int)
         (let ((coco_machine * m . #'(-> e m))
               (coco_store * st . #'(-> e st))
-              (size_t span . 0) (size_t nx . 0) (u32 fera . 0))
+              (size_t span . 0) (size_t nx . 0) (u32 fera . 0)
+              (size_t mark . 0) (size_t tmark . 0))
           (if fr (set fera ($ (nth ci (-> e choices)) fera)))
           (while (< ix (cast size_t cend))
             (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
               (set nx (coco_db_next st m p kpos key (+ ix 1) cend fera))
               (if fr (set ($ (nth ci (-> e choices)) clause_ix) (+ ix 1)))
+              (set mark (-> m heap_len))
+              (set tmark (-> m trail_len))
               (if (coco_db_try e p ix mode h bd (aof span))
                   (block
+                   (if (and (== mode 1) (and (coco_pred_dead p ix) (== (nth ix (-> p origins)) (coco-rolled))))
+                       (let ((int r . #'(coco_db_rolled e pi ix)))
+                         (if (== r 0)
+                             (block
+                               (coco_undo_to m tmark)
+                               (set (-> m heap_len) mark)
+                               (set ix nx)
+                               continue))
+                         (if (and fr (>= nx (cast size_t cend))) (set (-> e nchoices) ci))
+                         (return r)))
                    (if (and fr (>= nx (cast size_t cend))) (set (-> e nchoices) ci))
                    ;; one retracted since the walk began is an answer, and
                    ;; taken already; one whose write the knowledge base

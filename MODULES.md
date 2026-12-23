@@ -331,10 +331,18 @@ store's `conn` hook rather than a second socket:
 
 Under `--local` every one of them throws `error(cocolog_error(...), _)` —
 a local store has no connection to steer. `--http` likewise. An embedded
-store answers the transaction verbs; a `/3` Reply is the wire's alone,
-because only the wire's fields carry the type descriptors a generic
-reader needs. `test/zigurat-lib.pl` is the proof, commit and rollback
+store answers the transaction verbs, and `zigurat_call/2,3` with its Reply
+(3.82.0) for the procedures cocolog itself defines: it has no compiler and
+holds no others. `test/zigurat-lib.pl` is the proof, commit and rollback
 across processes included.
+
+`zigurat_rollback/0` takes the uncommitted work back in the program as well
+(4.2.0): a predicate that goals have asserted into or retracted from since the
+last commit is read again, as it is committed, by whoever asks for it next. The
+program's text stays, and a call that is open goes on over what it began with.
+One exception: what a file's load changed in the same transaction is left as it
+is, and so is what goals did since to a predicate the file has clauses of, until
+the first commit after the load (NOTDONE.md).
 
 ## The rules a module predicate must obey
 

@@ -162,13 +162,25 @@
   ;;; the batch would cross the boundary and be committed on the wrong side of
   ;;; it: `test/zigurat-lib.sh' has a goal that asserts and rolls itself back,
   ;;; and a second process could see the assertion.
+  ;;;
+  ;;; REFUSED ON A THREAD THAT IS NOT THE CONNECTION'S, IT IS ROLLED BACK HERE
+  ;;; (4.2.0), as every write of such a thread is (`coco_zg_fail'). A refused
+  ;;; commit holds those after it until somebody rolls back, and a green
+  ;;; worker's next task is another program's: a page whose zigurat_commit was
+  ;;; refused once was a 500 to every visitor that worker had from then on
   (func zm_commit_now ((coco_engine * e) (zg_conn * db)) (out int)
         (let ((coco_zg * z . #'(coco_zg_of (-> e st))))
           (if (!= z nil)
               (if (not (coco_zg_flush z))
                   (return (coco_m_error e "zigurat"
                                         "writing the goal's clauses before the commit"))))
-          (if (not (zg_commit db)) (return (zm_wire e db)))
+          (if (not (zg_commit db))
+              (let ((char why [512]))
+                (if (zg_owns db) (return (zm_wire e db)))
+                (snprintf why 512 "%s" (zg_error db))
+                (zg_rollback db)
+                (return (coco_m_error e "zigurat" why))))
+          (if (!= z nil) (coco_zg_committed z))
           (return 1)))
 
   (func zm_commit ((coco_engine * e) (size_t g)) (out int)
@@ -182,9 +194,13 @@
         (let ((zg_conn * db . #'(zm_conn e))
               (coco_zg * z . #'(coco_zg_of (-> e st))))
           (if (== db nil) (return (zm_refuse e)))
-          ;; what the goal asserted goes with the transaction it asserted in
+          ;; what the goal asserted goes with the transaction it asserted in,
+          ;; from the list of what is to be written and from the program; from
+          ;; the program not where the connection is gone, which has nothing
+          ;; to read it again from
           (if (!= z nil) (coco_zg_forget_dirty z))
           (if (not (zg_rollback db)) (return (zm_wire e db)))
+          (if (!= z nil) (coco_zg_rolled_back z))
           (return 1)))
 
   (func zm_isolation ((coco_engine * e) (size_t g)) (out int)

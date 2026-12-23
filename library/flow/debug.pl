@@ -493,7 +493,9 @@ flow_dbg_cpus(J) :-
 %% and taken away when it ends: a store is one process's at a time, and
 %% jobs(J) windows run at once -- over the one store they would take turns,
 %% and before 3.0.3 they wrote over each other's records in it -- and each
-%% window's run begins from the store as it was
+%% window's run begins from the store as it was. A copy of a store that ships
+%% its commits to a standby ships its own there, in the store's name: it is
+%% made to forget whom it has (4.2.0)
 flow_dbg_window_cmd(Goal, Base, Opts0, Out, Log, Cmd) :-
     current_prolog_flag(executable, Exe),
     flow_dbg_shq(Exe, QExe),
@@ -502,7 +504,7 @@ flow_dbg_window_cmd(Goal, Base, Opts0, Out, Log, Cmd) :-
     ->  tmp_file(flowstore, Copy),
         flow_dbg_shq(Dir, QDir),
         flow_dbg_shq(Copy, QCopy),
-        atomic_list_concat(['rm -rf ', QCopy, '; cp -R ', QDir, ' ', QCopy, ' 2> ', QLog, ' && '], Pre),
+        atomic_list_concat(['rm -rf ', QCopy, '; cp -R ', QDir, ' ', QCopy, ' 2> ', QLog, ' && rm -f ', QCopy, '/replica && '], Pre),
         atomic_list_concat(['; x=$?; rm -rf ', QCopy, '; exit $x'], Post)
     ;   Opts = Opts0, Pre = '', Post = ''
     ),

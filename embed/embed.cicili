@@ -14,7 +14,8 @@
 ;;;;
 ;;;; SESSIONS ARE THREADS. The engine keeps its transaction thread-local
 ;;;; (tl_txn), so one ce_session belongs to the thread that made it and
-;;;; may not cross to another. One process opens the store once
+;;;; may not cross to another. A thread may have several, each with a
+;;;; transaction of its own (4.2.0, `ce_on'). One process opens the store once
 ;;;; (refcounted); every session shares the one Memory, exactly like the
 ;;;; server's connection threads share one store.
 ;;;;
@@ -177,6 +178,12 @@
     (member size_t cap)
     (member int lost))
 
+  (func ce_buf_init ((CeBuf * b)) (out void)
+    (set (-> b p) nil)
+    (set (-> b n) 0)
+    (set (-> b cap) 0)
+    (set (-> b lost) 0))
+
   ;;; room for MORE bytes; 0, the buffer marked lost, when memory refused
   (func ce_buf_room ((CeBuf * b) (size_t more)) (out int)
     (if (-> b lost) (return 0))
@@ -212,6 +219,13 @@
     (set (-> b n) 0)
     (set (-> b cap) 0)
     (set (-> b lost) 0))
+
+  ;;; B's bytes given back however its holder is left (4.2.0): what walks the
+  ;;; store to fill one is left by a throw where a row will not be read
+  (struct CeBufHold
+    (member CeBuf * b_)
+    (ctor ((CeBuf * b)) (init (b_ b)))
+    (dtor () (ce_buf_free ($ this b_))))
 
   ;;; one change: OP, the table TBL, and ROW as its table packs it
   (func ce_buf_row ((CeBuf * b) (int op) (int tbl) (BaseTable * row)) (out void)
@@ -333,6 +347,16 @@
   (var const uint8_t CE_CLOSE  . 3)
   (var const uint8_t CE_RETURN . 4)
 
+  ;; what of this file's a thread keeps for the session it runs in: whether a
+  ;; call was refused and why, whether it has written, whether its begin was
+  ;; refused, and what it owes a standby (`ce_on')
+  (struct CeOwn
+    (member int refused)
+    (member char why [512])
+    (member int wrote)
+    (member int unbegun)
+    (member CeBuf cap))
+
   (struct CeSess
     (member char err [512])
     (member char proc [160])
@@ -351,14 +375,18 @@
     ;; the wire sends it (3.82.0): its token, the next element, how many left
     (member int vtok)
     (member uint32_t vat)
-    (member uint32_t vleft))
+    (member uint32_t vleft)
+    ;; the engine's part of the thread and this file's, while another session
+    ;; of the thread runs; and the thread's next one
+    (member ApartState eng)
+    (member CeOwn own)
+    (member CeSess * next))
 
   ;; A CALL THAT FAILED SINCE THE THREAD'S LAST COMMIT OR ROLLBACK (3.62.6),
   ;; and why, in the first failure's words: `ce_exec' rolled the transaction
   ;; back, so the commit refuses (`ce_commit'). THE THREAD'S, as the
-  ;; transaction is (the engine's `tl_txn'): a second session on a thread
-  ;; -- run_isolated/2's under a query's -- continues the transaction the
-  ;; first began, and a refusal in either rolled back both.
+  ;; transaction is (the engine's `tl_txn'), and the session's that runs on it
+  ;; (`ce_on').
   ;;
   ;; UNTIL THE PROGRAM ROLLS BACK (4.1.0): 1 noted, 2 a commit has said so.
   ;; What a refusal takes with it nobody can put back -- the clauses are
@@ -370,8 +398,8 @@
   ;; refusal; and here a rollback, a reopen or the session's end clears it
   (thread-local) (var int ce_refused . 0)
   (thread-local) (var char ce_refused_why [512])
-  ;; AND WHETHER THE TRANSACTION HAS WRITTEN: set by a writing call that
-  ;; answered (`ce_dispatch'), cleared where the transaction ends
+  ;; AND WHETHER THE TRANSACTION HAS WRITTEN: set by a call that answered and
+  ;; wrote a row (`ce_exec'), cleared where the transaction ends
   (thread-local) (var int ce_wrote . 0)
 
   ;;; A FAILED CALL IS NOTED (3.62.6): a refusal in the engine, whose
@@ -1847,8 +1875,8 @@
     ;; wait gives back what the thread holds, whoever's it is.) Its write asks
     ;; the row, so it needs no guard over the look.
     ;;
-    ;; NOR THE HUNGRY WORKERS' TWO DELETES, FOR THE SAME REASON (3.80.0):
-    ;; 2, a write with no guard of its own. A busy worker's `hungry_take'
+    ;; NOR THE HUNGRY WORKERS' TWO DELETES, FOR THE SAME REASON (3.80.0).
+    ;; A busy worker's `hungry_take'
     ;; deletes the row a hungry worker's turn deleted already
     ;; (`hungry_clear', as the turn begins) and holds to its commit, and
     ;; under this wrapper the take waited with the streams in hand while
@@ -1861,36 +1889,26 @@
     ;; here: a row the take's walk found that another delete took since is
     ;; deleted by nobody twice -- `hungry_delete' looks it up by id first
     ;; -- and a row set since is the next take's, as on the server.
-    (if (== 0 (strcmp p "cocolog::hungry_clear"))    (return 2))
-    (if (== 0 (strcmp p "cocolog::hungry_take"))     (return 2))
+    ;;
     ;; 3.82.0's: a put finds its key and inserts under the guard, as
-    ;; hungry_set does; a note set and a forget may wait on a row a turn or a
-    ;; dispatcher holds, so they are 2; a mark is a claim, 0
+    ;; hungry_set does; a mark, a note set and a forget may wait on a row a
+    ;; turn or a dispatcher holds, and take none.
+    ;;
+    ;; WHETHER A CALL WROTE IS NOT ASKED HERE (4.2.0, `ce_exec'): through
+    ;; 4.1.1 it was, and the claims, a piece of an answer or a tensor and a
+    ;; chunk of a machine were taken for reads. A call refused after one of
+    ;; them rolled the claim back, and the commit was told that it stood: a
+    ;; second worker took the machine meanwhile, and both ran its turn.
     (if (== 0 (strcmp p "cocolog::outbox_put"))       (return 1))
-    (if (== 0 (strcmp p "cocolog::outbox_forget"))    (return 2))
-    (if (== 0 (strcmp p "cocolog::outbox_forget_key")) (return 2))
-    (if (== 0 (strcmp p "cocolog::machine_note_set")) (return 2))
     (return 0))
 
   (decl) (func ce_run ((const char * p) (CeSess * s)) (out int))
 
-  ;; a write that answered is noted where its guard is taken (`ce_wrote'):
-  ;; the first cut asked ce_write_intent again after the call, 16 more
-  ;; instructions an assert
   (func ce_dispatch ((CeSess * s)) (out int)
-    (let ((const char * p . #'(-> s proc))
-          (int w . #'(ce_write_intent p)))
-      (if (== 1 w)
+    (let ((const char * p . #'(-> s proc)))
+      (if (== 1 (ce_write_intent p))
           (letin* ((streams (Streams (aof ce_mem))))
-            (let ((int ok . #'(ce_run p s)))
-              (if ok (set ce_wrote 1))
-              (return ok))))
-      ;; a write that may wait, its delete's own guard handed back while it
-      ;; does, noted as a guarded one is
-      (if (== 2 w)
-          (let ((int ok . #'(ce_run p s)))
-            (if ok (set ce_wrote 1))
-            (return ok)))
+            (return (ce_run p s))))
       (return (ce_run p s))))
 
   (func ce_run ((const char * p) (CeSess * s)) (out int)
@@ -1994,6 +2012,11 @@
   (func ce_begin () (out int)
     ;; a transaction begun has written nothing a standby is owed
     (ce_cap_clear)
+    ;; nor the disk: what the last one drew of the sequences was put there by its
+    ;; commit, or went with it. The engine leaves that debt to a body's caller,
+    ;; and a session that another waits for looks like one: a page whose writes
+    ;; were refused and rolled back was refused its empty end as well (4.2.0)
+    (set tl_drawn 0)
     (try
       (block
         (begin_transaction (aof ce_mem))
@@ -2031,10 +2054,12 @@
                     "out of memory: no transaction could be begun for the call")
           (ce_args_clear s)
           (return 0)))
-    (let ((int ok . 0))
+    (let ((int ok . 0) (int64_t rows . tl_rows_written))
       (try
         (block
-          (set ok (ce_dispatch s)))
+          (set ok (ce_dispatch s))
+          ;; a row made, changed or deleted: what a refusal after it would lose
+          (if (and ok (!= rows tl_rows_written)) (set ce_wrote 1)))
         (catch ((const ZiguratException & e))
           (ce_toks_clear s)
           (if (ce_damage_said (($ e what)))
@@ -2063,6 +2088,79 @@
       (ce_args_clear s)
       (return ok)))
 
+  ;; ---- the sessions of one thread -----------------------------------
+  ;;;
+  ;;; EACH HAS A TRANSACTION OF ITS OWN (4.2.0), as each connection to a
+  ;;; server has: run_isolated/2 opens a connection inside its caller's turn,
+  ;;; and a green worker has one to the store beside it. The engine keeps one
+  ;;; transaction a thread, so the session that is spoken to is put on the
+  ;;; thread and the one that was there taken off it, with everything of it
+  ;;; that is the thread's: the engine's (ZiguratIP 1.2.1's `apart_take') and
+  ;;; this file's (`CeOwn').
+  ;;;
+  ;;; Through 4.1.1 they shared the one there was. run_isolated/2 of a goal
+  ;;; that failed rolled back what its caller had written, an outbox's letter
+  ;;; say, and the caller's commit was told that it stood; of one that did
+  ;;; not, it committed that half of its caller's turn, which the caller might
+  ;;; roll back after; and what was kept of it for the standby was dropped, so
+  ;;; that the row was on the primary alone, the two stores in step by their
+  ;;; counts.
+  ;;;
+  ;;; NONE OF THEM CAN WAIT FOR ANOTHER, which does nothing while the thread
+  ;;; is here: a row that another of the thread's sessions has in hand is
+  ;;; refused at once (`transaction_calls', by the chain made here), where a
+  ;;; server's second connection waits for the lock until it gives up.
+  (thread-local) (var CeSess * ce_active . nil)
+  (thread-local) (var CeSess * ce_sessions . nil)
+
+  ;;; the one that runs, first; each of the others waits for the one before it
+  (func ce_chain () (out void)
+    (let ((Transaction * before . tl_txn))
+      (if (!= before nil)
+          (cast void (transaction_waits (-> before id) (cast size_t 0))))
+      (for ((CeSess * s . ce_sessions)) (!= s nil) ((set s (-> s next)))
+        (if (and (!= s ce_active) (!= ($ (-> s eng) txn) nil))
+            (block
+              (if (!= before nil)
+                  (block
+                    (set (-> before outer) ($ (-> s eng) txn))
+                    (cast void (transaction_waits (-> ($ (-> s eng) txn) id) (-> before id)))))
+              (set before ($ (-> s eng) txn)))))
+      (if (!= before nil) (set (-> before outer) nil))))
+
+  ;;; this file's part of the thread as one that has begun nothing
+  (func ce_own_none () (out void)
+    (set ce_refused 0)
+    (set ce_wrote 0)
+    (set ce_unbegun 0)
+    (ce_buf_init (aof ce_cap)))
+
+  ;;; the session that runs taken off the thread, where there is one
+  (func ce_off () (out void)
+    (let ((CeSess * s . ce_active))
+      (if (== s nil) (return))
+      (apart_take (aof (-> s eng)))
+      (set ($ (-> s own) refused) ce_refused)
+      (snprintf ($ (-> s own) why) 512 "%s" ce_refused_why)
+      (set ($ (-> s own) wrote) ce_wrote)
+      (set ($ (-> s own) unbegun) ce_unbegun)
+      (set ($ (-> s own) cap) ce_cap)
+      (ce_own_none)
+      (set ce_active nil)))
+
+  ;;; and S put on it
+  (func ce_on ((CeSess * s)) (out void)
+    (if (== s ce_active) (return))
+    (ce_off)
+    (apart_put (aof (-> s eng)))
+    (set ce_refused ($ (-> s own) refused))
+    (snprintf ce_refused_why 512 "%s" ($ (-> s own) why))
+    (set ce_wrote ($ (-> s own) wrote))
+    (set ce_unbegun ($ (-> s own) unbegun))
+    (set ce_cap ($ (-> s own) cap))
+    (set ce_active s)
+    (ce_chain))
+
   ;; ==================================================================
   ;; ---- a standby: synchronous replication (3.82.0) ------------------
   ;; ==================================================================
@@ -2086,17 +2184,18 @@
   ;;; standby follows this store at this store's position, each commit
   ;;; carries its own changes, else -- a new standby, one a crash left a
   ;;; commit apart, a primary whose own commit failed after the standby
-  ;;; took it -- the commit carries the WHOLE STORE as its transaction sees
-  ;;; it, which the standby takes in place of everything it holds. The
+  ;;; took it -- the commit carries the WHOLE STORE as it is committed, with
+  ;;; the transaction's own rows, which the standby takes in place of
+  ;;; everything it holds. The
   ;;; standby applies each in one transaction of its own, so it is the old
   ;;; state or the new, never a mixture; and it refuses a change whose row
   ;;; is not there, which sends the primary back to the whole store.
   ;;;
-  ;;; THE STATE IS A FILE BESIDE THE STORE, DIR/replica, written after the
-  ;;; commit it counts: a crash between the two leaves the count behind,
-  ;;; never ahead, and behind costs one whole store, never a wrong one.
-  ;;; Not in a row: a primary's every commit would write the one row, and
-  ;;; two threads' transactions would wait on each other for it.
+  ;;; WHO THE STORE IS AND WHOM IT FOLLOWS IS A FILE BESIDE IT, DIR/replica;
+  ;;; THE POSITION IS A ROW OF THE STORE'S (4.1.0, `ce_repl_count'), written in
+  ;;; the transaction it counts, under this lock, so that the two cannot be
+  ;;; apart. Through 4.0.6 it was a line of the file, written after the commit:
+  ;;; a crash between the two left it behind.
   ;;;
   ;;; NOT CARRIED: a store of another byte order (refused at the greeting:
   ;;; a row is packed in this machine's), and the server arrangement --
@@ -2121,12 +2220,6 @@
   (decl) (func zg_net_recv ((int fd) (void * p) (size_t n)) (out int))
   (decl) (func zg_net_close ((int fd)) (out void))
   (decl) (func ce_now_ms () (out llong))
-
-  (func ce_buf_init ((CeBuf * b)) (out void)
-    (set (-> b p) nil)
-    (set (-> b n) 0)
-    (set (-> b cap) 0)
-    (set (-> b lost) 0))
 
   ;;; a short text: a byte of its length, then its bytes
   (func ce_buf_id ((CeBuf * b) (const char * s)) (out void)
@@ -2399,7 +2492,17 @@
   ;;; DIR/replica read into the state, the defaults where there is none, and
   ;;; the count from its row, in the open's own transaction. 1 where the file
   ;;; still holds the count, as 4.0.6 and older wrote it, which is put into
-  ;;; the row: the file is written again without it once that is committed
+  ;;; the row: the file is written again without it once that is committed.
+  ;;;
+  ;;; A FILE THAT IS THERE AND CANNOT BE READ IS NO MISSING ONE (4.2.0): the
+  ;;; store is not opened. Through 4.1.1 a primary with no file handle left, or
+  ;;; no memory, was taken for a store that replicates with nobody, and what it
+  ;;; committed was in one store alone
+  (func ce_repl_unread () (out void)
+    (let ((char why [256]))
+      (snprintf why 256 "whether it replicates is not known, its file `replica' cannot be read (%s)" (strerror errno))
+      (throw* (MemoryException why))))
+
   (func ce_repl_load ((const char * dir)) (out int)
     (let ((char path [600]) (FILE * f . nil) (char line [400]) (int counted . 0))
       (set (nth 0 ce_repl_store) (cast char 0))
@@ -2411,6 +2514,7 @@
       (set ce_repl_instep 0)
       (snprintf path 600 "%s/replica" dir)
       (set f (fopen path "r"))
+      (if (and (== f nil) (!= errno ENOENT)) (ce_repl_unread))
       (if (!= f nil)
           (block
             (while (!= (fgets line 400 f) nil)
@@ -2428,9 +2532,19 @@
                       ((== 0 (strncmp line "follows " 8))
                        (snprintf ce_repl_follows 40 "%s" (+ line 8)))
                       ((== 0 (strncmp line "position " 9))
-                       (set counted 1)
-                       (set ce_repl_pos (cast int64_t (strtoll (+ line 9) nil 10)))))))
-            (fclose f)))
+                       (set ce_repl_pos (cast int64_t (strtoll (+ line 9) nil 10)))
+                       (set counted (>= ce_repl_pos 0))))))
+            (let ((int bad . #'(ferror f)) (int e . errno))
+              (fclose f)
+              (if (!= bad 0) (block (set errno e) (ce_repl_unread))))))
+      ;; A COUNT OF THE FILE'S IS NOT THE ROW'S (4.2.0). 4.0.6 and older wrote it
+      ;; after the commit: a standby killed between the two holds one that it
+      ;; does not count, and taken over as it stood the count was believed for
+      ;; ever. So a standby's is none that a primary has, and the first commit
+      ;; brings the whole store. And a store that such a release opens after
+      ;; this one finds counts in the file that no two stores share
+      ;; (`ce_repl_save'), where it found none, and both sides at 0
+      (if (and counted (== 0 (strcmp ce_repl_role "standby"))) (set ce_repl_pos -3))
       (ce_repl_settle)
       (if counted (ce_repl_count ce_repl_pos)
         (set ce_repl_pos (ce_repl_counted)))
@@ -2445,8 +2559,10 @@
     (let ((char path [600]) (char tmp [620]) (char text [500]) (int n . 0))
       (snprintf path 600 "%s/replica" ce_home)
       (snprintf tmp 620 "%s.tmp" path)
-      (set n (snprintf text 500 "cocolog replica 1\nstore %s\nrole %s\nstandby %s\nfollows %s\n"
-                       ce_repl_store ce_repl_role ce_repl_standby ce_repl_follows))
+      (set n (snprintf text 500 "cocolog replica 1\nstore %s\nrole %s\nstandby %s\nfollows %s\nposition %d\n"
+                       ce_repl_store ce_repl_role ce_repl_standby ce_repl_follows
+                       ;; for a release that counts here (`ce_repl_load')
+                       (? (== 0 (strcmp ce_repl_role "standby")) -2 -1)))
       (if (or (not (store_mark_write tmp (cast (const void *) text) (cast size_t n)))
               (!= 0 (rename tmp path)))
           (let ((int e . errno))
@@ -2603,18 +2719,22 @@
                    (ce_repl_drop)
                    (return 0))))
       (ce_buf_free (aof in))
-      (set ce_repl_instep (and (== 0 (strcmp follows ce_repl_store)) (== spos ce_repl_pos)))
+      ;; a count below 0 is of no commits shared (`ce_repl_load'), on either
+      ;; side: two of them that are the same say nothing
+      (set ce_repl_instep (and (== 0 (strcmp follows ce_repl_store))
+                               (and (== spos ce_repl_pos) (>= spos 0))))
       (return 1)))
 
   ;;; ONE COMMIT TO THE STANDBY: KIND 68 (D) this thread's changes, 66 (B)
-  ;;; the whole store as the transaction sees it, every sequence after
-  ;;; them, at the next position. 1 the standby holds it, -1 it is out of
+  ;;; the whole store as it is committed, with this transaction's own rows
+  ;;; (`ce-ship-tried'), every sequence after them, at the next position. 1 the standby holds it, -1 it is out of
   ;;; step, 0 the connection broke or the standby refused it (WHY).
   (func ce_repl_send ((int kind) (char * why) (size_t cap)) (out int)
     (let ((CeBuf b) (CeBuf in) (int type . 0) (int ok . 0) (int rc . 0)
           (int64_t next . #'(+ ce_repl_pos 1)))
       (ce_buf_init (aof b))
       (ce_buf_init (aof in))
+      (letin* ((hb (CeBufHold (aof b))) (hin (CeBufHold (aof in))))
       (ce_buf_i64 (aof b) next)
       (ce_buf_id (aof b) ce_repl_store)
       (if (== kind 66)
@@ -2647,13 +2767,13 @@
                (snprintf why cap "the standby at %s refused the commit: %s" ce_repl_standby said))))
           (#t (snprintf why cap "the standby at %s answered something else" ce_repl_standby))))
       (ce_buf_free (aof in))
-      (return rc)))
+      (return rc))))
 
   ;;; THE STANDBY TAKES THIS THREAD'S TRANSACTION, under `ce_repl_mx': its
   ;;; changes where the standby is in step, else the whole store. A
   ;;; connection kept from an earlier commit that has broken since -- the
   ;;; standby restarted -- is greeted afresh once. 1, or 0 with WHY.
-  (func ce_repl_ship ((char * why) (size_t cap)) (out int)
+  (func ce_repl_ship_to ((char * why) (size_t cap)) (out int)
     (let ((int tries . #'(? (>= ce_repl_fd 0) 2 1)) (int r . 0))
       (while (> tries 0)
         (set tries (- tries 1))
@@ -2671,6 +2791,47 @@
                   (snprintf why cap "the standby at %s would not take this store whole" ce_repl_standby))
               (ce_repl_drop))))
       (return 0)))
+
+  ;;; ...THE WHOLE STORE AS IT IS COMMITTED (4.2.0), with this transaction's
+  ;;; own rows, whatever level it has: nobody commits a write meanwhile, the
+  ;;; lock being this one's. A SNAPSHOT transaction's own view was sent
+  ;;; through 4.1.1, and a commit made since it began, which both stores
+  ;;; held, was gone from the standby; and a REPEATABLE READ one's reads
+  ;;; waited for rows whose holder waited for this lock. AND WHAT THE ENGINE
+  ;;; THROWS IS A REFUSAL: a row it would not read, memory refused. Nothing
+  ;;; took it, and the process ended
+  (DEFMACRO ce-ship-tried (&REST body)
+    `(try
+       (block
+         (if (!= tl_txn nil) (set (-> tl_txn isolation_level) READ_COMMITTED))
+         ,@body)
+       (catch ((const ZiguratException & e))
+         (snprintf why cap "%s" (($ e what)))
+         (ce_repl_drop)
+         (return 0))
+       (catch ((const std::exception & e))
+         (cast void e)
+         (snprintf why cap "%s" "out of memory putting the store together for the standby")
+         (ce_repl_drop)
+         (return 0))))
+
+  (func ce_repl_ship ((char * why) (size_t cap)) (out int)
+    (ce-ship-tried (return (ce_repl_ship_to why cap)))
+    (return 0))
+
+  ;;; the whole of it, and nothing else, to a standby that is greeted anew
+  (func ce_repl_ship_whole ((char * why) (size_t cap)) (out int)
+    (ce-ship-tried
+      (ce_repl_drop)
+      (if (not (ce_repl_hello why cap)) (return 0))
+      (set ce_repl_instep 0)
+      (let ((int r . #'(ce_repl_send 66 why cap)))
+        (if (== r 1) (return 1))
+        (if (== r -1)
+            (snprintf why cap "the standby at %s would not take this store whole" ce_repl_standby))
+        (ce_repl_drop)
+        (return 0)))
+    (return 0))
 
   ;;; THE LOCAL COMMIT, as `ce_commit' always made it: 1, or 0 with the
   ;;; session's error said. COUNT, when it is not -1, is the store's count of
@@ -2759,16 +2920,7 @@
   ;;; the two verbs were on the primary alone for ever. Under the lock.
   (func ce_repl_sync_now ((char * why) (size_t cap)) (out int)
     (letin* ((g (MutexGuard (aof ce_repl_mx))))
-      (ce_repl_drop)
-      (if (not (ce_repl_hello why cap)) (return 0))
-      (set ce_repl_instep 0)
-      (let ((int r . #'(ce_repl_send 66 why cap)))
-        (if (!= r 1)
-            (block
-              (if (== r -1)
-                  (snprintf why cap "the standby at %s would not take this store whole" ce_repl_standby))
-              (ce_repl_drop)
-              (return 0))))
+      (if (not (ce_repl_ship_whole why cap)) (return 0))
       ;; not counted here, the standby is one ahead and is sent it all again
       (if (not (ce_repl_count_now (+ ce_repl_pos 1)))
           (block (snprintf why cap "%s" "the store would not keep the count of what its standby holds")
@@ -2871,7 +3023,8 @@
           (return (ce_repl_nak out 2 "this standby takes no commit of that store")))
       (if (== type 68)
           (block
-            (if (or (!= 0 (strcmp ce_repl_follows store)) (!= pos (+ ce_repl_pos 1)))
+            (if (or (!= 0 (strcmp ce_repl_follows store))
+                    (or (< ce_repl_pos 0) (!= pos (+ ce_repl_pos 1))))
                 (return (ce_repl_nak out 1 "out of step"))))
         (if (and (!= 0 (strcmp ce_repl_follows "-")) (!= 0 (strcmp ce_repl_follows store)))
             (return (ce_repl_nak out 2 "this standby follows another store"))))
@@ -3042,13 +3195,22 @@
       (close fd)
       (return content)))
 
-  ;;; ITS HEXMAP IS THERE, or its data file holds nothing: 1, else 0 and ERR
-  ;;; saying so. Asked before the journal's open, which makes a file that is
-  ;;; not there
-  (func ce_hexmap_there ((const char * dir) (char * err) (size_t errcap)) (out int)
+  ;;; NEITHER OF ITS TWO FILES IS GONE WHERE THE OTHER HOLDS ANYTHING: 1, else 0
+  ;;; and ERR saying so. Asked before the journal's open, which makes a file
+  ;;; that is not there. A store whose data file was out of its place -- moved,
+  ;;; or not copied back yet -- was taken for a new one through 4.1.1: any
+  ;;; command emptied its hexmap, and with the data file put back every page
+  ;;; was free
+  (func ce_files_there ((const char * dir) (char * err) (size_t errcap)) (out int)
     (let ((char hexpath [600]) (char datapath [600]) (int64_t datalen . 0))
       (snprintf datapath 600 "%s/data.bin" dir)
       (snprintf hexpath 600 "%s/hexmap.bin" dir)
+      (if (and (!= 0 (access datapath F_OK)) (> (ce_file_length hexpath) 0))
+          (block
+            (if (and (!= err nil) (> errcap 0))
+                (snprintf err errcap "the store in %s is damaged: its hexmap holds %lld bytes and its data file is gone"
+                          dir (cast llong (ce_file_length hexpath))))
+            (return 0)))
       (if (== 0 (access hexpath F_OK)) (return 1))
       (set datalen (ce_file_length datapath))
       (if (<= datalen 0) (return 1))
@@ -3383,7 +3545,7 @@
                 (pthread_mutex_unlock (aof ce_open_access))
                 (return 0))))
         ;; AND ITS JOURNAL, before its files are asked anything (`ce_journal_open')
-        (if (or (and (== fresh 0) (not (ce_hexmap_there dir err errcap)))
+        (if (or (not (ce_files_there dir err errcap))
                 (not (ce_journal_open dir fresh err errcap)))
             (block
               (ce_store_unlock)
@@ -3591,38 +3753,55 @@
       (pthread_mutex_unlock (aof ce_open_access)))
 
     (func ce_session_new () (out void *)
-      (let ((CeSess * s . #'(cast (CeSess *) (calloc 1 (sizeof CeSess)))))
+      (let ((CeSess * s . #'(cast (CeSess *) (calloc 1 (sizeof CeSess))))
+            (CeSess * was . ce_active) (int ok . 1))
         (if (== s nil) (return nil))
+        ;; (the first of a thread goes on with what the open began there)
+        (ce_off)
         (try
           (begin_transaction (aof ce_mem))
-          (catch ((const ZiguratException & e))
-            (cast void e)
-            (free (cast (void *) s))
-            (return nil))
-          (catch ((const std::bad_alloc & e))
-            (cast void e)
-            (free (cast (void *) s))
-            (return nil)))
+          (catch ((const ZiguratException & e)) (cast void e) (set ok 0))
+          (catch ((const std::bad_alloc & e)) (cast void e) (set ok 0)))
+        (if (not ok)
+            (block
+              (free (cast (void *) s))
+              (if (!= was nil)
+                  (block (engine_transaction_end (aof ce_mem)) (ce_on was)))
+              (return nil)))
         (set ce_unbegun 0)
         (ce_cap_clear)
+        (set (-> s next) ce_sessions)
+        (set ce_sessions s)
+        (set ce_active s)
+        (ce_chain)
         (return (cast (void *) s))))
 
     (func ce_session_free ((void * sp)) (out void)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
         (if (== s nil) (return))
-        (try (rollback_transaction (aof ce_mem))
-             (catch ((const ZiguratException & e)) (cast void e))
-             (catch ((const std::bad_alloc & e)) (cast void e)))
-        (set ce_unbegun 0)
-        ;; the thread's transaction is gone, and the refusal with it, and
-        ;; what it kept for a standby
-        (set ce_refused 0)
-        (set ce_wrote 0)
+        (ce_on s)
+        ;; its transaction is gone, and the refusal with it, and what it kept
+        ;; for a standby; the thread's other sessions have their own
+        (engine_transaction_end (aof ce_mem))
         (ce_buf_free (aof ce_cap))
+        (ce_own_none)
+        (if (== ce_sessions s) (set ce_sessions (-> s next))
+          (for ((CeSess * o . ce_sessions)) (!= o nil) ((set o (-> o next)))
+            (if (== (-> o next) s) (set (-> o next) (-> s next)))))
+        (set ce_active nil)
+        ;; (the engine's list of who waits for whom has nobody that is gone)
+        (if (!= ce_sessions nil) (ce_on ce_sessions))
         (ce_toks_clear s)
         (ce_args_clear s)
         (if (!= (-> s toks) nil) (free (cast (void *) (-> s toks))))
         (free (cast (void *) s))))
+
+    ;;; THE THREAD HAS NO SESSION LEFT: what the engine keeps for a thread,
+    ;;; its private readers of the store's files, is let go (4.2.0, ZiguratIP
+    ;;; 1.2.1's engine_thread_end). Without a journal every thread that had
+    ;;; ended left two descriptors and two mappings behind
+    (func ce_thread_end () (out void)
+      (if (== ce_sessions nil) (engine_thread_end (aof ce_mem))))
 
     (func ce_error ((void * sp)) (out const char *)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
@@ -3631,6 +3810,7 @@
 
     (func ce_call ((void * sp) (const char * proc)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
+        (ce_on s)
         (ce_toks_clear s)
         (ce_args_clear s)
         (set (nth 0 (-> s err)) 0)
@@ -3786,6 +3966,7 @@
     ;;; reopen (`ce_reset') or the end of the session (4.1.0, `ce_refused').
     (func ce_commit ((void * sp)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
+        (ce_on s)
         (if ce_refused
             (block
               (snprintf (-> s err) 512
@@ -3815,6 +3996,7 @@
 
     (func ce_rollback ((void * sp)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
+        (ce_on s)
         (set ce_refused 0)
         (set ce_wrote 0)
         (try
@@ -3832,6 +4014,7 @@
 
     (func ce_isolate ((void * sp) (int level)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
+        (ce_on s)
         (try
           (set_isolation_level (txn) (cast IsolationLevel level))
           (catch ((const ZiguratException & e))
@@ -3902,6 +4085,7 @@
       (let ((CeSess * s . #'(cast (CeSess *) sp))
             (char role [16]) (char standby [256]) (char follows [40]) (char store [40])
             (int64_t pos . ce_repl_pos) (char why [400]))
+        (ce_on s)
         (snprintf role 16 "%s" ce_repl_role)
         (snprintf standby 256 "%s" ce_repl_standby)
         (snprintf follows 40 "%s" ce_repl_follows)
@@ -3967,6 +4151,7 @@
     ;;; Answers only when it can listen no more.
     (func ce_repl_serve ((void * sp) (const char * spec) (const char * follow)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)) (int lfd . -1))
+        (ce_on s)
         (if (ce_repl_ships)
             (return (ce_fail s "this store ships its commits to a standby: `replicate off' first")))
         (set lfd (zg_net_listen spec (-> s err) 512))
@@ -3994,6 +4179,7 @@
     ;; session gets a fresh transaction, like a socket reopened
     (func ce_reset ((void * sp)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
+        (ce_on s)
         (ce_toks_clear s)
         (ce_args_clear s)
         (set (nth 0 (-> s err)) 0)

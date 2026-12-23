@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 4.0.1, 2026-12-22.
+As of cocolog 4.2.0, 2026-12-23.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -125,7 +125,9 @@ that entry has the detail.
     Nothing in the tree does this.
   - Each library(flow/debug) window over `embed(Dir)` gives its child a copy
     of the store, so with `windows=N` every window running at once holds a
-    copy of the store's size on disk.
+    copy of the store's size on disk. The copy ships its commits to nobody
+    (4.2.0). A copy made by hand of a store that replicates does, to the
+    original's standby: delete `replica` from it first.
 - **Deep expressions** (3.61.0). Past an expression's 101st compound, the
   evaluator walks the whole expression to ask whether it is cyclic. Only a
   raise, or a run that never ends, distinguishes a cyclic expression
@@ -150,7 +152,15 @@ that entry has the detail.
 - **Two rows of one key that a release before 4.0.4 let in** are two rows still
   (4.1.1). `cocolog vacuum` counts them and `cocolog list` names the machines,
   and nothing chooses between them: which one is right is not in the store.
-  `cocolog drop NAME` drops one. An outbox row with a twin is listed twice.
+  `cocolog drop NAME` drops one, and leaves the query's pieces to the other.
+- **The outbox's key is not UNIQUE** (3.82.0): two transactions that put one key
+  at one moment both write it, in this release too. The vacuum does not count
+  them, and `cocolog outbox` lists both.
+- **A rollback leaves what a file's load changed in the same transaction**
+  (4.2.0): a fact of a file that was consulted since the last commit, and what a
+  goal did to it since, stay in the program's memory, and come to the store with
+  the predicate's next change. So does what a goal did to a predicate whose name
+  the program took from the system or a library.
 - **`vacuum_kb/0,1`** (3.63.1). It still flushes the host's dirty list
   before its pass (`coco_zg_vacuum` in lib/zigurat-kb.cicili). A green task
   that then changes a predicate the turn changed, by anything but an

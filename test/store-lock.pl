@@ -248,6 +248,8 @@ damaged(D) :-
     damage(KB, cut, Half, ['its hexmap describes'], 'a data file cut to half its length'),
     damage(KB, emptied, 0, ['its hexmap describes'], 'a data file emptied'),
     damage(KB, gone, 0, ['its data file holds', 'and its hexmap is gone'], 'a data file whose hexmap is gone'),
+    damage(KB, away, 0, ['its hexmap holds', 'and its data file is gone'], 'a hexmap whose data file is gone'),
+    put_back(KB, F),
     torn(D, KB, F).
 
 %% a copy of the store in KB damaged as HOW says, opened: refused (exit 1)
@@ -259,6 +261,8 @@ damage(KB, How, N, [Says|More], Label) :-
     ->  format(atom(Do), 'head -c ~w ~w/data.bin > ~w/cut && mv ~w/cut ~w/data.bin', [N, Copy, Copy, Copy, Copy])
     ;   How == emptied
     ->  format(atom(Do), ': > ~w/data.bin', [Copy])
+    ;   How == away
+    ->  format(atom(Do), 'mv ~w/data.bin ~w/data.away', [Copy, Copy])
     ;   format(atom(Do), 'rm -f ~w/hexmap.bin', [Copy])
     ),
     shl([Do]),
@@ -269,6 +273,19 @@ damage(KB, How, N, [Says|More], Label) :-
     format(atom(Named), 'the store in ~w is damaged: ~w', [Copy, Says]),
     has('...is refused at its open, said to be damaged', Named, Text),
     forall(member(M, More), has('...in so many words', M, Text)).
+
+%% and the data file put back, the store is whole: a refusal has written
+%% nothing (through 4.1.1 the open took the store for a new one and emptied
+%% its hexmap, and every page of the data file was free)
+put_back(KB, F) :-
+    cocolog(C),
+    format(atom(Do), 'cd ~w_away && mv data.away data.bin', [KB]),
+    shl([Do]),
+    format(atom(Read), '~w --embed ~w_away query "ensure_loaded(''~w''), r(1)" 2>&1', [C, KB, F]),
+    shell(Read, Text, _, 60000),
+    format(atom(Read0), '~w --embed ~w query "ensure_loaded(''~w''), r(1)" 2>&1', [C, KB, F]),
+    shell(Read0, Text0, _, 60000),
+    check('...and put back, it is what it was', Text, Text0).
 
 copy_store(KB, How, Copy) :-
     atomic_list_concat([KB, '_', How], Copy),
@@ -848,36 +865,38 @@ rr_any(D, Shim) :-
     check('...and each of any size the owner''s assert makes: the same',
           BadD, []).
 
-%% A PAGE WALK REFUSED ITS SNAPSHOT GIVES ITS CURSOR BACK (3.62.7, ZiguratIP
-%% 1.0.4, `CursorCount'): a thread holds sixteen cursors at most, and a walk
-%% that threw kept the one it took, so after sixteen refused walks every
-%% walk on the thread was refused, `maximum cursor count', with memory to
-%% spare. Every request of 16 bytes -- a walk's page snapshot over a store
-%% this small -- is refused while the first query of a REPL asserts twenty
-%% new predicates, which leaves its transaction refused; the second query's
-%% write, made after the refusals, is committed and read back by a second
-%% process. THE QUERY WRITES FIRST, by a procedure call of its own: a
-%% transaction that has written nothing holds no commit (3.62.6), and since
-%% 3.63.1 a fetch writes nothing of the turn's (`coco_zg_fetch') -- through
-%% 3.63.0 each fetch wrote the asserts before it, and the walks after them
-%% found a transaction that had written
+%% A QUERY WHOSE WRITES WERE REFUSED THEIR MEMORY IS REFUSED ITS COMMIT, AND
+%% THE NEXT ONE GOES ON. Every request of 32 bytes -- the page list's entry of
+%% each table's first page -- is refused while the first query of a REPL
+%% asserts twenty new predicates, which leaves its transaction refused; the
+%% second query's write, made after the refusals, is committed and read back
+%% by a second process. THE QUERY WRITES FIRST, by a procedure call of its
+%% own: a transaction that has written nothing holds no commit (3.62.6). A
+%% ROW, since 4.2.0: the call here was `forget_clauses' of a predicate that
+%% is not there, a write by its name alone.
+%%
+%% What was refused was a walk's page snapshot, 16 bytes, through 4.1.1: a
+%% thread holds sixteen cursors at most, and a walk that threw kept the one
+%% it took (3.62.7, ZiguratIP 1.0.4, `CursorCount'). A sequence is found
+%% without such a walk since ZiguratIP 1.2.1, and no other is made here; the
+%% engine's own update-check.cpp has forty that throw, and one after them
 rr_cursor(D, Shim) :-
     cocolog(C),
     atom_concat(D, '/rcw.pl', Fx),
     fixture(Fx, ['rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
                  'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
                  'wr(I) :- atom_concat(q, I, P), T =.. [P, I], catch(assertz(T), _, true).',
-                 'main :- zigurat_call(''cocolog::forget_clauses'', [main, rs, 1]), rf_mark(''REFUSE_ON''), forall(between(1, 20, I), wr(I)), rf_off.']),
+                 'main :- zigurat_call(''cocolog::outbox_put'', [main, rs, t, text(b), text(\'-\')], _), rf_mark(''REFUSE_ON''), forall(between(1, 20, I), wr(I)), rf_off.']),
     atom_concat(D, '/kbcw', KB),
-    format(atom(Cmd), 'printf ''%s\\n'' "use_module(''~w''), main." "assertz(zc(1))." | env LD_PRELOAD=~w REFUSE_SIZE=16 REFUSE_N=1 REFUSE_RUN=0 ~w --embed ~w 2>&1',
+    format(atom(Cmd), 'printf ''%s\\n'' "use_module(''~w''), main." "assertz(zc(1))." | env LD_PRELOAD=~w REFUSE_SIZE=32 REFUSE_N=1 REFUSE_RUN=0 ~w --embed ~w 2>&1',
            [Fx, Shim, C, KB]),
     shell(Cmd, Text, _, 60000),
     ( sub_atom(Text, _, _, _, 'commit failed') -> Refused = refused ; Refused = Text ),
-    check('a REPL query whose walks were refused their memory is refused its commit', Refused, refused),
+    check('a REPL query whose writes were refused their memory is refused its commit', Refused, refused),
     format(atom(Rd), '~w --embed ~w query "findall(X, catch(zc(X), _, fail), L), write(L), nl" 2>&1', [C, KB]),
     shell(Rd, Back, _, 15000),
     ( sub_atom(Back, 0, _, _, '[1]') -> Kept = kept ; Kept = Text-Back ),
-    check('...and the next query''s write, its memory back, is committed: no walk is refused the cursor a refused walk took',
+    check('...and the next query''s write, its memory back, is committed',
           Kept, kept).
 
 %% A B-TREE'S APPEND HINT THERE IS NO MEMORY FOR IS NO HINT (3.62.7,

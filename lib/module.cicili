@@ -1744,6 +1744,18 @@
                   (set out -1)))))
           (return out)))
 
+  ;;; A RUN WHOSE KNOWLEDGE BASE COULD NOT BE OPENED IS NOT RUN (4.2.0): its
+  ;;; status says so, and the reason is on stderr, where the open said it.
+  ;;; Through 4.1.1 the goal ran on a store of its own with no knowledge base
+  ;;; under it, as under --local: what it asserted was kept nowhere, and an
+  ;;; httpd page that asserted an order while the server was away answered 200
+  (static)
+  (func coco_m_kb_unopened ((char * err) (size_t errlen) (char ** ball))
+        (if (!= err nil)
+            (snprintf err errlen "%s" "the knowledge base could not be opened"))
+        (if (!= ball nil)
+            (set (cof ball) (strdup "error(resource_error(knowledge_base),_)"))))
+
   (func coco_m_run_isolated ((const char * src) (char * err) (size_t errlen)) (out int)
         (let ((coco_machine m) (coco_store st) (coco_engine e)
               (int out . 0) (void * kb . nil))
@@ -1763,7 +1775,13 @@
           ;; happened before the attach would cache "no such predicate"
           ;; and the attach would come too late to matter.
           (if (!= coco_m_kb_open nil)
-              (coco_m_kb_open (aof m) (aof st) (aof kb)))
+              (if (< (coco_m_kb_open (aof m) (aof st) (aof kb)) 0)
+                  (block
+                    (coco_m_kb_unopened err errlen nil)
+                    (coco_engine_free (aof e))
+                    (coco_store_free (aof st))
+                    (coco_machine_free (aof m))
+                    (return -1))))
           (set out (coco_m_run_text (aof e) (aof m) src err errlen nil))
           ;; COMMIT OR ROLL BACK BEFORE THE STORE GOES, and tell it which:
           ;; `out' is 1 only when the goal actually proved. A commit the
@@ -1913,7 +1931,13 @@
           (coco_engine_init (aof e) (aof m) (aof st))
           (set ($ e gc) 1)
           (if (!= coco_m_kb_open nil)
-              (coco_m_kb_open (aof m) (aof st) (aof kb)))
+              (if (< (coco_m_kb_open (aof m) (aof st) (aof kb)) 0)
+                  (block
+                    (coco_m_kb_unopened err errlen ball)
+                    (coco_engine_free (aof e))
+                    (coco_store_free (aof st))
+                    (coco_machine_free (aof m))
+                    (return -1))))
           (if (not (coco_m_ti_snapshot (aof goals) (aof ng)))
               (block
                (if (!= err nil)

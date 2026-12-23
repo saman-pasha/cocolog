@@ -288,6 +288,15 @@ process and who else can see it.
 - Each finished goal is one committed transaction. `library(zigurat)`'s
   predicates steer it from inside: `zigurat_begin/0`, `zigurat_commit/0`,
   `zigurat_rollback/0`, `zigurat_isolation/1`. Under `--local` they raise.
+- `zigurat_rollback/0` takes back what goals asserted and retracted since the
+  last commit, in the store and in the program's memory. A commit the store
+  refused raises, and the store commits nothing more until you roll back: do
+  the turn's work again from its start. One exception: a predicate that the
+  file being run holds clauses of keeps what goals changed in it until the first
+  commit after the load, so keep the facts a program changes in predicates its
+  file has no clauses of (`:- dynamic seen/1.` is no clause).
+- `run_isolated/2` has a transaction of its own: its failure takes back nothing
+  of its caller's, and its commit keeps nothing of it.
 - A writing process rewrites the whole predicate and the old rows stay dead
   until `vacuum`. A store that has grown slow wants a vacuum. Others may go on
   using the server meanwhile: they wait for it, a fraction of a second.

@@ -82,6 +82,7 @@ happily as over a real one.
 | `test/directives.pl` | `:- G` is a GOAL, `initialization/1,2` puts one off, and a directive that fails or throws is REPORTED in SWI's shapes rather than ending the load — a syntax error being the only thing that still does. Its last section runs the same files under `swipl` and diffs what the programs printed. Since 1.11.9 a syntax error SAYS WHERE AND WHY in swipl's shape, `ERROR: FILE:LINE:COL: Syntax error: REASON` (the column from 0, in bytes as swipl counts it: two letters of two bytes move it four), from `run`, from `-s` naming the module's own file a directive loaded (a spec written without `.pl`) and from the load a goal's ask makes; a stray `endif` names its line; and the place is held to swipl's in two files -- where 1.11.8 said `syntax error at offset N`, and `-s` only that the top file's `clauses would not consult`. Each of five arms goes red: the error unplaced (7 checks), the module's reason not handed back (2), the module named by its spec (2), the column in characters (2), the other stops unplaced (1) |
 | `test/store-lock.pl` | an `--embed` store ONE PROCESS'S AT A TIME, and a damaged one SAYING SO (3.0.3, cicilang 0.240's three requests): cicilang's four writers at once over one fresh store, each reading its 40 rows of 3 500 characters back and exiting 0, and a fifth process finding all 160; the holder's process id in `DIR/lock`, `COCOLOG_STORE_WAIT=0` refused at once naming it and `=1` after its second; a waiter with no limit running when the holder is done, having said once whom it waited for; a holder that reads its own `DIR/lock` keeping it (a record lock went at that close); no lock left by a holder killed with SIGKILL, nor by a child it left running; a store whose data file was cut to half, emptied, or left without its hexmap refused at its open, `the store in DIR is damaged: ...`; and a store whose hexmap was cut to half said to be damaged at its first torn read, in a consulted `dynamic` directive (`dynamic: out of memory` through 3.0.2, cicilang's every later process) and in dynamic/1 as a goal (`representation_error(max_arity)` through 3.0.2). 37 checks; 31 red on a build without the change, and each of seven arms red (below) |
 | `test/store-kill.pl` | a cocolog killed in the middle of a write leaves a store the next one MENDS (4.0.2, ZiguratIP 1.0.6): seven kinds of work -- asserts with a retract, a consult that changes, drops and adds clauses, a forget, a vacuum, a machine's turn, a machine started, an assert that makes a page -- each run again and again and ended by `test/cut.c`, a preload, at a chosen write into the store (a hundred spread over all it makes, every other one with half of it made; for the page, wherever a file grows or is cut back), and sixty consults killed by the shell at any moment: after each the next cocolog's dump is the one of before or of after to the byte, every predicate and every machine reads by its name as it does there, a vacuum changes neither, and the store takes a write and gives it back. Six of the seven kinds are red on 4.0.1. The preload interposes glibc, so those sections skip by name on a Mac |
+| `test/rollback.pl` | what a rollback takes from the store it takes from the PROGRAM; a `run_isolated/2` has a transaction of its own; and over a disk that refuses a commit (test/cut.c), the dispatcher's next round, the visitor's 503 and the next one's 200 (4.2.0) |
 
 ### The suite is Prolog files now, one process a case, and no shell at all
 
@@ -28148,3 +28149,103 @@ three machines of one name that a build which allows it had made: said, dropped,
 dropped, silent, and the last one finished its query. `standby`'s section on `replicate
 off` had passed without its cure, its commits all to one predicate; it does not now. The
 cases of 4.1.0 again.
+
+## What a second reader found in 4.1.0 and 4.1.1 (4.2.0)
+
+Both were read again, with ZiguratIP 1.1.0 and 1.2.0 under them, by somebody who had not
+written them and had to give for each fault the steps to it; and the cures were read the
+same way before any was pushed. Each below was then made to happen on 4.1.1, and has a
+check that is red there.
+
+**A MINOR, SINCE FOUR THINGS ANSWER OTHERWISE:** `zigurat_rollback/0` takes back what
+goals asserted and retracted in the program's memory too; `run_isolated/2` over an
+embedded store no longer sees or ends its caller's transaction; library(httpd) answers
+503 where a request's writes were not kept; and what a handler of library(outbox) wrote
+before it failed is rolled back.
+
+**WHAT WAS ROLLED BACK CAME BACK WITH THE NEXT CHANGE.** 4.1.0 holds every commit after a
+refused one until the program rolls back, so that no half of a turn is kept. The program
+rolled back, and its next `assertz(f(2))` wrote f/1 back whole, as a predicate always is:
+with the f(1) that had been refused, and without the letter that went with it. A retract
+that was rolled back was made after all. A rollback is the program's now
+(`coco_zg_rolled_back`, lib/zigurat-kb.cicili): the predicates goals have changed since the
+last commit are dropped from memory and read again. The program's text stays: what a
+file's load changed is left as it is (NOTDONE.md). What the reading of that cure found:
+
+- A program that its file starts, `:- initialization(main, main).`, ran inside the file's
+  load, and all it changed was taken for text: its rollbacks took nothing from its memory.
+  The goals a load put off are no part of it now (the machine's `lrun`).
+- `forall(retract(job(X)), ...)`, one job of it rolled back: the clauses the walk had
+  still to visit were dropped and read again, and each of the old ones is an answer that
+  retracts nothing, so every job after it was done and left in the queue. The walk takes
+  the clause that is there in its place (`coco_db_rolled`).
+- A green task's rollback, on a thread that is not the connection's, forgot what its host
+  had changed and not yet written.
+
+**A RUN INSIDE A TURN SHARED ITS TRANSACTION**, in an embedded store, since threads have
+had connections of their own. `outbox_put(mail, hello), run_isolated(fail, _)` rolled the
+letter back, and the turn's commit was told that it stood; one that succeeded committed
+half of its caller's turn; one that was refused by the disk had its refusal forgotten as it
+closed; and on a store with a standby what the turn had written before it was never
+shipped, the two in step by their counts. Each session has its own transaction, as on a
+server (`ce_on`, embed/embed.cicili, over ZiguratIP 1.2.1's `apart_take`). A row that the
+caller has in hand is refused at once: neither can wait for the other.
+
+**A RUN WHOSE CONNECTION COULD NOT BE OPENED WAS MADE WITH NONE.** With no file handle
+left, or the server away, `run_isolated(assertz(f(2)), S)` answered `true` and wrote
+nothing; as it ended it closed its caller's connection, which had worked. It is not run,
+and its status is `the knowledge base could not be opened`; a pool's visitor gets a 503.
+
+**A STANDBY WAS SENT THE STORE AS THE TURN SAW IT**, where the whole of it goes: a turn at
+`SNAPSHOT` wiped from the standby what others had committed since it began. It is read as
+it is committed now. And what the engine threw meanwhile -- a lock's timeout at
+`REPEATABLE READ`, no memory -- nobody caught: the process aborted. It is a refused commit.
+
+**A COUNT OF THE FILE'S WAS TAKEN FOR THE ROW'S.** 4.1.0 made the count of shared commits a
+row because the line in DIR/replica could be one short, and took the line over as it stood.
+A standby's is taken for none now, and the first commit brings the whole store; and the
+line that this release leaves can be matched by no other's.
+
+**A PRIMARY THAT COULD NOT READ `DIR/replica` COMMITTED ALONE** (since 3.82.0). With no
+file handle left, or no memory, the file was taken for one that is not there: a store
+that replicates with nobody. Such a store is not opened now, and says why.
+
+**A STORE WHOSE DATA FILE WAS OUT OF ITS PLACE WAS EMPTIED.** Moved, or not copied back
+yet: any command took the directory for a new store and emptied the hexmap, and with
+`data.bin` put back every page of it was free. It is refused as damaged, as a data file
+without its hexmap always was, and nothing is written.
+
+**A CLAIM WAS NOT A WRITE.** Whether a transaction has written was decided by the called
+procedure's name, and the claims, a piece of an answer or a tensor and a chunk of a machine
+were not among them. A call refused after one rolled the claim back and the commit was told
+that it stood, so two workers could run one turn. The engine's count of rows written is
+asked instead.
+
+**AFTER A REFUSED COMMIT**, two libraries did not go on:
+
+- library(outbox): `outbox_forget_done/0` rolled nothing back, and no letter was delivered
+  by that process again; a letter whose mark was refused stayed with the living dispatcher
+  for good. The next round takes it. And a handler that notes the key and then sends,
+  `( sent(K) -> true ; assertz(sent(K)), send_mail(B) )`, had its note committed with the
+  letter's return where the sending failed: the next round took the letter for sent.
+- library(httpd): a green worker refused every later page that committed; and one at a time
+  or in a pool of threads the 200 was sent before the commit was asked for, and its refusal
+  dropped. A request there is committed, then answered: 503, and a line on stderr. In a
+  green pool each write is committed as it is made, and what a page wants kept together it
+  commits itself and answers for.
+
+**AND SMALLER:** `cocolog drop NAME` of one of two machines of a name dropped the pieces of
+the query with it, which the other had still to be joined with; a window's copy of a store,
+in library(flow/debug), shipped its commits to the original's standby; a thread that ended
+left the engine's readers of the store open; a commit to a standby that threw midway kept
+the memory of what it was sending. README.md, MODULES.md, CLAUDE.md, NOTDONE.md and
+library/async/README.md said seven things that were not so.
+
+**AND ONE THE SWEEP OF REFUSED REQUESTS FOUND IN THE CURES** (test/store-lock.pl): `start`
+ended by a signal where 32 bytes were refused at one place, ZiguratIP 1.2.1's own, which
+closed a thread's `/dev/urandom` as the thread ended. 1.2.2 holds none open.
+
+CHECKED. test/rollback.pl is new, 53 checks, 41 of them red on 4.1.1; so are four
+sections of test/standby.pl, one of test/zigurat-lib.pl and one of test/store-lock.pl. All
+but the server's are over embedded stores, the full disk's by test/cut.c. A store that
+4.1.1 last wrote, closed or killed, is opened whole by this release, and by 4.1.1 after it.

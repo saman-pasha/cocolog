@@ -620,9 +620,26 @@ httpd_accept_loop(_, _, _, _).
 httpd_worker(Ch, Options) :-
     channel_recv(Ch, conn(C)),
     !,
-    catch(run_isolated(httpd_one(C, Options), _), _, true),
+    catch(( run_isolated(httpd_one(C, Options), Status), httpd_run_told(Status, C, Options) ), _, true),
     httpd_worker(Ch, Options).
 httpd_worker(_, _).
+
+%% what a request wrote after its last reply -- a websocket's conversation --
+%% is committed as its run ends, with nobody left to be told but the operator.
+%% And one whose knowledge base could not be opened -- the server is away -- has
+%% not run at all, and its client waits: a 503 (4.2.0). Through 4.1.1 it ran with
+%% no knowledge base, and what it wrote was confirmed and kept nowhere
+httpd_run_told(true, _, _) :- !.
+httpd_run_told(false, _, _) :- !.
+httpd_run_told('the knowledge base could not be opened', C, Options) :-
+    !,
+    httpd_option(max_request(MR), Options, 65536),
+    httpd_option(read_timeout(RT), Options, 5000),
+    catch(( httpd_read_request(C, MR, RT, [], _, _) -> true ; true ), _, true),
+    http_response(503, ['Connection'-close], 'the server could not reach its knowledge base', Out),
+    catch(httpd_sock_write(C, Out), _, true),
+    catch(httpd_sock_close(C), _, true).
+httpd_run_told(Why, _, _) :- httpd_refused(Why).
 
 %% ---- the green pool ---------------------------------------------------
 
@@ -713,7 +730,7 @@ httpd_green_worker(_, _).
 %% a sibling task, preempted mid-request, may share. A request that must be
 %% one transaction is thread mode's or none mode's.
 httpd_green_one(C, Options) :-
-    catch(httpd_transact(C, Options), _, true),
+    catch(httpd_transact(C, [settled(no)|Options]), _, true),
     catch(httpd_sock_close(C), _, true).
 
 %% One connection, from inside its own turn. FAILING IS HOW THE ROLLBACK
@@ -755,8 +772,43 @@ httpd_one(C, Options) :-
 %%
 %% AND A COMMIT THAT WAS REFUSED IS ROLLED BACK (4.1.0), or the store would
 %% refuse the next visitor's for this one.
-httpd_settle(ok)    :- catch(( zigurat_commit,   zigurat_auto_commit(false) ), _, httpd_settle(broke)).
+httpd_settle(ok)    :- httpd_commit(_).
 httpd_settle(broke) :- catch(( zigurat_rollback, zigurat_auto_commit(false) ), _, true).
+
+%% A REQUEST IS COMMITTED BEFORE IT IS ANSWERED (4.2.0), in a pool's worker as
+%% in the single-threaded loop: the reply says that what it wrote is kept, so
+%% it is asked for first, and one the store will not keep -- its disk is full,
+%% its standby is not there -- is a 503, rolled back, with a line on stderr.
+%% Through 4.1.1 the page's 200 was on its way before anybody asked, the
+%% refusal was dropped, and an order that was in no store had been confirmed.
+%% Not in a green pool, whose tasks commit each write as they make it.
+httpd_kept(Options, _, Out, Out) :-
+    httpd_option(settled(no), Options, yes),
+    !.
+httpd_kept(_, Extra, Out0, Out) :-
+    httpd_commit(Kept),
+    (   Kept == true
+    ->  Out = Out0
+    ;   http_response(503, Extra, 'the server could not keep what this request wrote', Out)
+    ).
+
+%% true, or false for a commit that was refused; and true where there is no
+%% transaction to commit, under --local and --http
+httpd_commit(Kept) :-
+    catch(zigurat_commit, E, true),
+    (   var(E)
+    ->  Kept = true
+    ;   catch(zigurat_transaction_id(_), _, fail)
+    ->  httpd_refused(E),
+        catch(zigurat_rollback, _, true),
+        Kept = false
+    ;   Kept = true
+    ),
+    catch(zigurat_auto_commit(false), _, true).
+
+httpd_refused(E) :-
+    (   nonvar(E), E = error(cocolog_error(Why), _) -> true ; Why = E ),
+    catch(format(user_error, "httpd: a request's writes were refused and rolled back: ~w~n", [Why]), _, true).
 
 httpd_loop(_, _, 0) :- !.
 httpd_loop(S, Options, N) :-
@@ -812,8 +864,9 @@ httpd_conversation(C, Options, MR, RT, Buffered, N) :-
             %% answer is sent as it would be, and either way this is the
             %% last thing said on it as HTTP.
             httpd_route(Options, Identified, Reply),
-            httpd_upgrade(C, Identified, Rest, Reply)
-        ;   httpd_answer(Options, Identified, Extra, Out),
+            httpd_upgrade(C, Options, Identified, Rest, Reply)
+        ;   httpd_answer(Options, Identified, Extra, Out0),
+            httpd_kept(Options, Extra, Out0, Out),
             httpd_sock_write(C, Out),
             (   Keep == keep
             ->  httpd_option(keep_alive_timeout(KT), Options, 2000),
@@ -896,13 +949,14 @@ httpd_connection_is(Request, Token) :-
 %% AND IT IS ONE TRANSACTION, as a connection always is here: what a
 %% session writes is committed when it ends. A session that wants its
 %% writes seen sooner commits them itself (zigurat_commit/0).
-httpd_upgrade(C, Request, Rest, websocket(Goal)) :- !,
+httpd_upgrade(C, _, Request, Rest, websocket(Goal)) :- !,
     ws_accept(C, Request, Rest, Goal, []).
-httpd_upgrade(C, Request, Rest, websocket(Goal, WOptions)) :- !,
+httpd_upgrade(C, _, Request, Rest, websocket(Goal, WOptions)) :- !,
     ws_accept(C, Request, Rest, Goal, WOptions).
-httpd_upgrade(C, _, _, Reply) :-
+httpd_upgrade(C, Options, _, _, Reply) :-
     httpd_plain_reply(Reply, reply(S, Hs, Body)),
-    http_response(S, ['Connection'-close|Hs], Body, Out),
+    http_response(S, ['Connection'-close|Hs], Body, Out0),
+    httpd_kept(Options, ['Connection'-close], Out0, Out),
     httpd_sock_write(C, Out).
 
 %% A websocket answer to a request that did not ask to upgrade is 426, the

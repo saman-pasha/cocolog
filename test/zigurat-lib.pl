@@ -59,7 +59,7 @@ main :-
     port_is_tcp(Host, Port),
     sh_join([W, ' forget >/dev/null 2>&1'], Forget),
     cocolog_run(Forget, _, _),
-    the_verbs(W), commit(W), rollback(W), dml(W), lost_nothing(W), ddl(W),
+    the_verbs(W), commit(W), rollback(W), unreached(W), dml(W), lost_nothing(W), ddl(W),
     each_call(W, 'over the wire'),
     cocolog_run(Forget, _, _),
     scratch(Dir), sh_join(['--embed ', Dir], E),
@@ -111,7 +111,41 @@ rollback(W) :-
     %% predicate is not merely false, it is not there at all
     sh_join([W, ' query "catch(( zlib_r(_) -> write(seen) ; write(clean) ), error(existence_error(_, _), _), write(clean)), nl"'], A2),
     lines(A2, '^clean$', N),
-    check('an explicit rollback is invisible to a second process', N, 1).
+    check('an explicit rollback is invisible to a second process', N, 1),
+    %% and to the program (4.2.0): a predicate is written back whole, so what
+    %% the rollback had taken back came with the next change to it
+    sh_join([W, ' query "assertz(zlib_rb(1)), zigurat_commit, assertz(zlib_rb(2)), retract(zlib_rb(1)), zigurat_rollback, findall(X, zlib_rb(X), L), assertz(zlib_rb(3)), writeq(L), nl"'], A3),
+    lines(A3, '^\\[1\\]$', N3),
+    check('     and to the program that made it', N3, 1),
+    sh_join([W, ' query "findall(X, zlib_rb(X), L), writeq(L), nl"'], A4),
+    lines(A4, '^\\[1,3\\]$', N4),
+    check('     and does not come with the next change', N4, 1).
+
+%% A RUN THAT CANNOT REACH THE KNOWLEDGE BASE IS NOT MADE (4.2.0): its
+%% connection is one of its own, and where that could not be opened -- here no
+%% file is left to open it with -- the goal ran on a store with no backend,
+%% answered `true' and wrote nothing (through 4.1.1). Its caller goes on.
+unreached(W) :-
+    section('a run_isolated/2 that cannot open its connection'),
+    ( exists_file('library/stream.so'), exists_file('library/thread.so') -> unreached_run(W) ; format("   SKIP (library/stream.so and thread.so are not built)~n") ).
+
+unreached_run(W) :-
+    scratch(D), sh_join([D, '/unreached.pl'], P),
+    fixture(P,
+            [ ':- use_module(library(stream)).', ':- use_module(library(thread)).',
+              'opened([S|T]) :- catch(open(''/dev/null'', read, S), _, fail), !, opened(T).',
+              'opened([]).',
+              'main :- assertz(zlib_u(1)), opened(L), run_isolated(assertz(zlib_u(2)), S), forall(member(F, L), close(F)), run_isolated(assertz(zlib_v(3)), T), assertz(zlib_u(4)), writeq([S, T]), nl.' ]),
+    cocolog(C),
+    sh_join(['ulimit -n 40; ', C, ' ', W, ' run ', P, ' main 2>/dev/null | head -n 1'], Cmd),
+    shell(Cmd, Said, _, 60000),
+    check('is said, and the next one is made', Said, '[\'the knowledge base could not be opened\',true]'),
+    sh_join([W, ' query "findall(X, zlib_u(X), L), findall(X, zlib_v(X), M), writeq(L-M), nl"'], A),
+    lines(A, '^\\[1,4\\]-\\[3\\]$', N),
+    check('     and what its caller wrote is kept', N, 1),
+    shell_rm(D).
+
+shell_rm(D) :- sh_join(['rm -rf ', D], Rm), shell(Rm, _, _).
 
 dml(W) :-
     section('DML: a compiled procedure, called with typed arguments'),
