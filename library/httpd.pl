@@ -491,7 +491,7 @@ httpd_serve_mode(thread(W), Port, Options, Count) :-
 httpd_serve_mode(green(W), Port, Options, Count) :-
     httpd_green_pool(Port, Options, Count, W).
 
-%% PRE-WARMED BEFORE THE THREAD POOL STARTS, AND ONLY FOR IT. Every request
+%% PRE-WARMED BEFORE THE THREAD POOL STARTS. Every request
 %% through `httpd_pool/4' is a `run_isolated/2' proof on a FRESH store, and a
 %% fresh store asks the backend once per predicate the proof calls. Measured
 %% over the binary protocol on a page that reads one row: 52 predicates asked
@@ -501,11 +501,15 @@ httpd_serve_mode(green(W), Port, Options, Count) :-
 %%
 %% `prewarm/1' asks about those once, here, in the parent, and remembers the
 %% ones the backend had nothing for; lib/kb.cicili carries what it costs if
-%% the assumption is wrong. `httpd_alone/3' does not need it -- its store is
-%% the process's own and lives for the life of the server, so it asks once in
-%% any case.
+%% the assumption is wrong. `httpd_alone/3', whose store is the process's own
+%% and lives for the life of the server, would ask once in any case -- but a
+%% predicate that is called first when the knowledge base is away is asked for
+%% then, and raises: those that answer a visitor 503 and tell the operator why
+%% are such (4.2.1). Through 4.2.0 a server whose knowledge base went away
+%% closed every connection with no reply, and said nothing.
 
 httpd_alone(Port, Options, Count) :-
+    prewarm(_),
     httpd_transport(Options, T),
     httpd_sock_listen(T, Port, S),
     (   httpd_loop(S, Options, Count)
@@ -635,8 +639,8 @@ httpd_run_told('the knowledge base could not be opened', C, Options) :-
     !,
     httpd_option(max_request(MR), Options, 65536),
     httpd_option(read_timeout(RT), Options, 5000),
-    catch(( httpd_read_request(C, MR, RT, [], _, _) -> true ; true ), _, true),
-    http_response(503, ['Connection'-close], 'the server could not reach its knowledge base', Out),
+    catch(( httpd_read_request(C, MR, RT, [], Request, _) -> true ; true ), _, true),
+    httpd_response(Request, 503, ['Connection'-close], 'the server could not reach its knowledge base', Out),
     catch(httpd_sock_write(C, Out), _, true),
     catch(httpd_sock_close(C), _, true).
 httpd_run_told(Why, _, _) :- httpd_refused(Why).
@@ -772,6 +776,17 @@ httpd_one(C, Options) :-
 %%
 %% AND A COMMIT THAT WAS REFUSED IS ROLLED BACK (4.1.0), or the store would
 %% refuse the next visitor's for this one.
+%%
+%% ONE REFUSAL IS TOLD ONCE (4.2.1). Where the last reply was its 503, nothing of
+%% the conversation is left to commit, but of the server itself there may be: the
+%% file it was started from, whose clauses go with the first transaction that is
+%% rolled back, comes to the store with the next. It is tried, and is nobody's
+%% loss if the disk is full still.
+httpd_settle(ok) :-
+    catch(nb_getval('$httpd_kept', false), _, fail),
+    !,
+    nb_setval('$httpd_kept', true),
+    ( catch(zigurat_commit, _, fail) -> true ; catch(zigurat_rollback, _, true) ).
 httpd_settle(ok)    :- httpd_commit(_).
 httpd_settle(broke) :- catch(( zigurat_rollback, zigurat_auto_commit(false) ), _, true).
 
@@ -782,14 +797,15 @@ httpd_settle(broke) :- catch(( zigurat_rollback, zigurat_auto_commit(false) ), _
 %% Through 4.1.1 the page's 200 was on its way before anybody asked, the
 %% refusal was dropped, and an order that was in no store had been confirmed.
 %% Not in a green pool, whose tasks commit each write as they make it.
-httpd_kept(Options, _, Out, Out) :-
+httpd_kept(Options, _, _, Out, Out) :-
     httpd_option(settled(no), Options, yes),
     !.
-httpd_kept(_, Extra, Out0, Out) :-
+httpd_kept(_, Request, Extra, Out0, Out) :-
     httpd_commit(Kept),
+    nb_setval('$httpd_kept', Kept),
     (   Kept == true
     ->  Out = Out0
-    ;   http_response(503, Extra, 'the server could not keep what this request wrote', Out)
+    ;   httpd_response(Request, 503, Extra, 'the server could not keep what this request wrote', Out)
     ).
 
 %% true, or false for a commit that was refused; and true where there is no
@@ -866,7 +882,7 @@ httpd_conversation(C, Options, MR, RT, Buffered, N) :-
             httpd_route(Options, Identified, Reply),
             httpd_upgrade(C, Options, Identified, Rest, Reply)
         ;   httpd_answer(Options, Identified, Extra, Out0),
-            httpd_kept(Options, Extra, Out0, Out),
+            httpd_kept(Options, Identified, Extra, Out0, Out),
             httpd_sock_write(C, Out),
             (   Keep == keep
             ->  httpd_option(keep_alive_timeout(KT), Options, 2000),
@@ -950,13 +966,15 @@ httpd_connection_is(Request, Token) :-
 %% session writes is committed when it ends. A session that wants its
 %% writes seen sooner commits them itself (zigurat_commit/0).
 httpd_upgrade(C, _, Request, Rest, websocket(Goal)) :- !,
+    nb_setval('$httpd_kept', true),
     ws_accept(C, Request, Rest, Goal, []).
 httpd_upgrade(C, _, Request, Rest, websocket(Goal, WOptions)) :- !,
+    nb_setval('$httpd_kept', true),
     ws_accept(C, Request, Rest, Goal, WOptions).
-httpd_upgrade(C, Options, _, _, Reply) :-
+httpd_upgrade(C, Options, Request, _, Reply) :-
     httpd_plain_reply(Reply, reply(S, Hs, Body)),
     http_response(S, ['Connection'-close|Hs], Body, Out0),
-    httpd_kept(Options, ['Connection'-close], Out0, Out),
+    httpd_kept(Options, Request, ['Connection'-close], Out0, Out),
     httpd_sock_write(C, Out).
 
 %% A websocket answer to a request that did not ask to upgrade is 426, the
@@ -983,12 +1001,6 @@ httpd_connection_header(keep,  ['Connection'-'keep-alive']).
 %% from here with no listener and no client, which is how test/httpd.sh
 %% checks the path rules without opening a port.
 
-%% HEAD IS GET WITH THE BODY REMOVED, and removed at the END -- after
-%% Content-Length has been computed from the real body -- so the headers
-%% are byte for byte the ones GET would have sent. The split is arithmetic
-%% rather than a search for the blank line: http_response/4 appends the
-%% body last, so the head is everything but the final |Body| codes, and a
-%% body that happens to contain CRLFCRLF cannot confuse it.
 httpd_answer(Options, Request, Codes) :-
     httpd_answer(Options, Request, [], Codes).
 
@@ -1001,18 +1013,39 @@ httpd_answer(Options, request(head, P, Q, V, H, B), Extra, Codes) :-
     httpd_route(Options, request(get, P, Q, V, H, B), Reply),
     httpd_plain_reply(Reply, reply(S, Hs, Body)),
     append(Extra, Hs, All),
-    http_response(S, All, Body, Full),
+    httpd_response(request(head, P, Q, V, H, B), S, All, Body, Codes).
+httpd_answer(Options, Request, Extra, Codes) :-
+    httpd_route(Options, Request, Reply),
+    httpd_plain_reply(Reply, reply(S, Hs, Body)),
+    append(Extra, Hs, All),
+    http_response(S, All, Body, Codes).
+
+%% httpd_response(+Request, +Status, +Headers, +Body, -Codes) is det.
+%% The bytes that answer Request -- unbound for one that could not be read.
+%%
+%% HEAD IS GET WITH THE BODY REMOVED, and removed at the END -- after
+%% Content-Length has been computed from the real body -- so the headers
+%% are byte for byte the ones GET would have sent. The split is arithmetic
+%% rather than a search for the blank line: http_response/4 appends the
+%% body last, so the head is everything but the final |Body| codes, and a
+%% body that happens to contain CRLFCRLF cannot confuse it.
+%%
+%% EVERY REPLY THAT TAKES A PAGE'S PLACE COMES HERE TOO (4.2.1): through 4.2.0
+%% a HEAD whose commit was refused was answered with the 503's body, which a
+%% client on a connection kept alive reads as the start of the next answer.
+httpd_response(Request, S, Hs, Body, Codes) :-
+    nonvar(Request),
+    Request = request(head, _, _, _, _, _),
+    !,
+    http_response(S, Hs, Body, Full),
     http_body_codes(Body, BC),
     length(BC, BL),
     length(Full, T),
     HL is T - BL,
     length(Codes, HL),
     append(Codes, _, Full).
-httpd_answer(Options, Request, Extra, Codes) :-
-    httpd_route(Options, Request, Reply),
-    httpd_plain_reply(Reply, reply(S, Hs, Body)),
-    append(Extra, Hs, All),
-    http_response(S, All, Body, Codes).
+httpd_response(_, S, Hs, Body, Codes) :-
+    http_response(S, Hs, Body, Codes).
 
 %% ---- routing ----------------------------------------------------------
 

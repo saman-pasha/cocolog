@@ -94,6 +94,12 @@
           (set nroots (+ nroots (-> st nglobals)))
           (for ((size_t i . 0)) (< i (-> st nroots)) ((++ i))
             (set nroots (+ nroots (cof ($ (nth i (-> st roots)) len)))))
+          ;; and the clauses kept for a rollback that a goal took (4.2.1,
+          ;; `coco_undo'): one still in its predicate moves with it, by its
+          ;; place there, and stays the same clause
+          (coco-each-undo
+           (block (coco_undo_tie m p u nil)
+                  (set nroots (+ nroots (-> u n)))))
           (set roots (cast (size_t *) (malloc (* (+ nroots 1) (sizeof size_t)))))
           (if (== roots nil) (return 0))
           ;; ONE ALLOCATION, EXACTLY SIZED, AND THE REASON IS A FROZEN MACHINE.
@@ -147,7 +153,13 @@
                   (set (nth k roots) (coco_store_put (aof tmp) m h))
                   (set k (+ k 1))
                   (set (-> m heap_len) hmark)))))
-          ;; an allocation that failed leaves the old store exactly as it was
+          (coco-each-undo
+           (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+             (if (== ($ (nth j (-> u c)) at) 0)
+                 (let ((size_t h . #'(coco_store_get m st ($ (nth j (-> u c)) cell))))
+                   (set (nth k roots) (coco_store_put (aof tmp) m h))
+                   (set k (+ k 1))
+                   (set (-> m heap_len) hmark)))))
           ;; an allocation that failed leaves the old store exactly as it was
           (if (or ($ tmp oom) (-> m oom))
               (block (free ($ tmp cells)) (free roots) (return 0)))
@@ -172,6 +184,12 @@
               (for ((size_t j . 0)) (< j (cof (-> rs len))) ((++ j))
                 (set (nth j (cof (-> rs cells))) (nth k roots))
                 (set k (+ k 1)))))
+          (coco-each-undo
+           (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+             (let ((coco_kept * c . #'(aof (nth j (-> u c)))))
+               (if (== (-> c at) 0)
+                   (block (set (-> c cell) (nth k roots)) (set k (+ k 1)))
+                 (set (-> c cell) (nth (- (-> c at) 1) (-> p clauses)))))))
           ;; and the slack the upper bound left over goes back: a SHRINKING
           ;; realloc trims the tail rather than copying, so the store really
           ;; does come down to what it holds, which is what the number
@@ -703,6 +721,7 @@
           (if (>= pi (-> st npreds)) (return 0))
           ;; already declared: say so and do not tell the backend twice
           (if ($ (coco-pred-at (-> st predp) pi) dynamic) (return 1))
+          (coco-note-change pi 0 0)
           (set ($ (coco-pred-at (-> st predp) pi) dynamic) 1)
           (if (coco_store_is_muted st) (return 1))
           (if (== (-> st on_dynamic) nil) (return 1))
@@ -735,6 +754,7 @@
   ;;; here all the same.
   (func coco_pred_undeclare ((coco_store * st) (size_t pi)) (out int)
         (if (>= pi (-> st npreds)) (return 1))
+        (coco-note-change pi 0 0)
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
           (set (-> p dynamic) 0)
           (set (-> p declared) 0)
@@ -2000,8 +2020,10 @@
           (set (-> p tomb_cap) 0)
           (set (-> p tprobe) 0)
           (set (-> p tback) 0)
-          ;; no frame is open on it, so the count of deaths starts again
+          ;; no frame is open on it, so the count of deaths starts again --
+          ;; and what a rollback asks of it (`coco_undo')
           (set (-> p tera) 0)
+          (coco-undo-era pi)
           ;; the positions after each dead one have moved
           (set (-> p tver) (+ (-> p tver) 1))
           (coco_pred_unindex p))))
@@ -3295,6 +3317,7 @@
   (func coco_pred_add_clause ((coco_store * st) (coco_machine * m) (size_t pi) (size_t clause)
                             (int at_end) (u64 key) (u64 origin) (int muted)) (out int)
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
+          (coco-note-add pi clause)
           ;; the dead gone first if no frame is open to want them: before an
           ;; asserta, which moves every clause anyway, and before an assertz
           ;; only once they are due (3.78.15, `coco-tomb-due'), the new
@@ -3392,6 +3415,7 @@
                              (size_t clause) (u64 key) (u64 origin) (int muted)) (out int)
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
               (size_t i . 0))
+          (coco-note-add pi clause)
           (if (not (coco_pred_room st p 1)) (return (coco_oom m)))
           (set i (-> p nclauses))
           (while (> i k)

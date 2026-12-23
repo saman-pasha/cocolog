@@ -207,6 +207,7 @@ standbys(D, Port, Port2) :-
             silent(D, Port),
             inside(D, Port),
             as_committed(D, Port),
+            writers(D, Port),
             unread_replica(D, Port),
             other_counts(D, Port),
             killed_primary(D, Port),
@@ -460,6 +461,42 @@ as_committed_at(D, Port, Level, Work, Wait) :-
     sh_join(['kill $(lsof -tiTCP:', Port, ' -sTCP:LISTEN) 2>/dev/null; while lsof -iTCP:', Port, ' -sTCP:LISTEN >/dev/null 2>&1; do sleep 0.1; done'], Stop),
     shl([Stop]),
     same_store(D, P, S2, Same4), check('  the two dump the same bytes', Same4, same).
+
+%% SEVERAL THREADS WRITE A STORE THAT REPLICATES (4.2.1, ZiguratIP 1.2.3). A
+%% commit ships where each sequence stands and a write draws from one, and
+%% through 1.2.2 the two took the sequence and the streams' guard the one before
+%% the other: two threads that each wrote a letter and committed it waited for
+%% one another for ever after some tens of letters. Threads of a program, whose
+%% writes hold the guard as they draw, and a swarm's workers, whose turns save
+%% their machines' states and draw first
+writers(D, Port) :-
+    section('several threads write a store that replicates'),
+    (   \+ exists_file('library/thread.so')
+    ->  format("     (skipped: no library/thread.so; sh modules/thread/build.sh)~n", [])
+    ;   store(D, wr_p, P), store(D, wr_s, S),
+        standby_up(D, wr_s, Port, '', Pid, St), check('the standby is up', St, up),
+        run(P, ['replicate 127.0.0.1:', Port], _, X1), check('replicate', X1, 0),
+        sh_join([D, '/wr.pl'], File),
+        fixture(File,
+                [ ':- use_module(library(thread)).',
+                  'work(_, 0) :- !.',
+                  'work(T, N) :- atom_concat(T, N, K), outbox_put(K, mail, hello), zigurat_commit, M is N - 1, work(T, M).',
+                  'main :- findall(I, ( member(T, [a, b]), thread_create(work(T, 500), I) ), Is), forall(member(I, Is), thread_join(I, true)).' ]),
+        sh_join([D, '/wr2.pl'], File2),
+        fixture(File2,
+                [ 'send(T, N) :- between(1, N, I), atomic_list_concat([T, \'-\', I], K), outbox_put(K, mail, hello), fail.',
+                  'send(_, _).' ]),
+        cocolog(C),
+        sh_join(['timeout 30 ', C, ' ', P, ' -s ', File, ' > /dev/null 2>&1'], Cmd2), sh_exit(Cmd2, X2),
+        check('two threads, a commit a letter', X2, 0),
+        run(P, ['consult ', File2], _, _),
+        forall(member(M, [m1, m2, m3, m4]), run(P, ['start ', M, ' "send(', M, ', 60)"'], _, _)),
+        sh_join(['timeout 30 ', C, ' ', P, ' --steps 40 --answers 0 swarm w1 m1 w2 m2 w3 m3 w4 m4 > /dev/null 2>&1'], Cmd3), sh_exit(Cmd3, X3),
+        check('four workers, each its machine, some turns a letter', X3, 0),
+        proc_stop(Pid),
+        outbox_lines(P, Rows), length(Rows, N), check('  the letters are there', N, 1240),
+        same_store(D, P, S, Same), check('  the two dump the same bytes', Same, same)
+    ).
 
 %% WHETHER A STORE REPLICATES IS IN A FILE BESIDE IT, and one that is there and
 %% cannot be read is no missing one (4.2.0). Through 4.1.1 a primary whose file

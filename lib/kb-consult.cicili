@@ -943,6 +943,9 @@
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
               (size_t kept . 0) (int gone . 0) (size_t swept . 0) (int ug . 0)
               (int tell . #'(and (not (coco_store_is_muted st)) (!= (-> st on_retract) nil))))
+          ;; no goal's change, and so no rollback's to give back (4.2.1)
+          (if (and (!= (-> st nundo) 0) (coco_store_is_muted st))
+              (coco_undo_forget st pi origin mute))
           ;; THE LOGICAL UPDATE VIEW: with a call open on the predicate, the
           ;; file's clauses die where they stand and stay for it, and what
           ;; the file says now comes after every one of them
@@ -981,7 +984,8 @@
               (block (free (cast (void *) (-> p tomb)))
                      (set (-> p tomb) nil) (set (-> p tomb_cap) 0)
                      (set (-> p ntomb) 0) (set (-> p tprobe) 0) (set (-> p tback) 0)
-                     (set (-> p tera) 0)))
+                     (set (-> p tera) 0)
+                     (coco-undo-era pi)))
           (coco_pred_nprobe p)
           (coco_pred_unindex p)
           (if (== gone 0) (return 0))
@@ -992,19 +996,372 @@
         (if (== origin 0) (return 0))
         (return (coco_pred_forget_where st m pi origin (coco_store_is_muted st))))
 
-  ;;; A ROLLBACK TAKES PI'S CLAUSES (4.2.0, `coco_zg_rolled_back'): the
-  ;;; program's go, to be read again as they are committed. With a call or a
-  ;;; walk open on the predicate they die in place, for it to see still; and
-  ;;; each says that it was no retract that took it (its origin COCO_ROLLED,
-  ;;; which no file has), for retract/1's walk to ask (`coco_pred_rolled_twin')
+  ;;; ---- what a rollback gives back (4.2.1) --------------------------------
+  ;;;
+  ;;; A ROLLBACK LEAVES THE PROGRAM AS ITS LAST COMMIT LEFT IT, and the text
+  ;;; it was loaded from as the text is. What a goal wrote to the knowledge
+  ;;; base is read again from it. What no row says is kept here from the
+  ;;; first change on (`coco_undo'):
+  ;;;
+  ;;; - A CLAUSE OF A MODULE'S, or of an `-s' file's: a goal that retracts
+  ;;;   `stock(apple, 5)' and is rolled back has not retracted it. Through
+  ;;;   4.2.0 the rollback dropped the goal's own clauses and read the rows
+  ;;;   again, none of which had ever held the fact, and a counter kept in a
+  ;;;   page's module was `not found' to every visitor after one refused
+  ;;;   commit.
+  ;;; - EVERY CLAUSE OF A PREDICATE THAT A FILE'S LOAD CHANGED IN THE SAME
+  ;;;   TRANSACTION: the load's rows went with the goal's. Through 4.2.0 the
+  ;;;   first rollback left such a predicate as it was, the goal's changes in
+  ;;;   it, and the second emptied it.
+  ;;; - and of one whose name the program took from the system or a library,
+  ;;;   which would be the library's until its rows were read.
+
+  ;; the memory of what was kept, let go
+  (static)
+  (func coco_undo_release ((coco_undo * u))
+        (free (cast (void *) (-> u c)))
+        (free (-> u pmeta))
+        (free (-> u pmq))
+        (free (cast (void *) u)))
+
+  ;; what is kept of PI taken off the store's hands, or nil
+  (static)
+  (func coco_undo_take ((coco_store * st) (size_t pi)) (out coco_undo *)
+        (if (or (== (-> st wr) nil) (>= pi (-> st wrcap))) (return nil))
+        (let ((coco_undo * u . #'($ (nth pi (-> st wr)) undo)))
+          (set ($ (nth pi (-> st wr)) undo) nil)
+          (if (and (!= u nil) (-> u kept)) (set (-> st nundo) (- (-> st nundo) 1)))
+          (return u)))
+
+  (func coco_undo_free ((coco_store * st) (size_t pi))
+        (let ((coco_undo * u . #'(coco_undo_take st pi)))
+          (if (!= u nil) (coco_undo_release u))))
+
+  ;; PI's clauses kept, or nil
+  (static)
+  (func coco_undo_of ((coco_store * st) (size_t pi)) (out coco_undo *)
+        (if (or (== (-> st wr) nil) (>= pi (-> st wrcap))) (return nil))
+        (let ((coco_undo * u . #'($ (nth pi (-> st wr)) undo)))
+          (return (? (and (!= u nil) (-> u kept)) u nil))))
+
+  (static)
+  (func coco_undo_room ((coco_undo * u) (size_t need)) (out int)
+        (if (<= need (-> u cap)) (return 1))
+        (let ((size_t cap . #'(+ (+ need (/ need 2)) 4))
+              (coco_kept * grown . #'(cast (coco_kept *) (realloc (cast (void *) (-> u c))
+                                                                  (* cap (sizeof coco_kept))))))
+          (if (== grown nil) (return 0))
+          (set (-> u c) grown)
+          (set (-> u cap) cap)
+          (return 1)))
+
+  ;; P's live clauses kept: a module's, or with ALL every one. 0 no memory
+  (static)
+  (func coco_undo_keep ((coco_store * st) (coco_pred * p) (coco_undo * u) (int all)) (out int)
+        (let ((size_t n . 0))
+          (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+            (if (and (or all (!= (nth i (-> p muted)) 0)) (not (coco_pred_dead p i))) (set n (+ n 1))))
+          (if (not (coco_undo_room u n)) (return 0))
+          (set (-> u n) 0)
+          (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+            (if (and (or all (!= (nth i (-> p muted)) 0)) (not (coco_pred_dead p i)))
+                (let ((coco_kept * c . #'(aof (nth (-> u n) (-> u c)))))
+                  (set (-> c cell) (nth i (-> p clauses)))
+                  (set (-> c key) (nth i (-> p keys)))
+                  (set (-> c origin) (nth i (-> p origins)))
+                  (set (-> c muted) (nth i (-> p muted)))
+                  (set (-> c at) 0)
+                  (set (-> c code) nil)
+                  (set (-> u n) (+ (-> u n) 1)))))
+          (set (-> u all) all)
+          (set (-> u kept) 1)
+          (set (-> st nundo) (+ (-> st nundo) 1))
+          (return 1)))
+
+  ;; whether P holds live clauses of a module's and others beside them
+  (static)
+  (func coco_undo_mixed ((coco_pred * p)) (out int)
+        (let ((int ours . 0) (int theirs . 0))
+          (for ((size_t i . 0)) (and (< i (-> p nclauses)) (not (and ours theirs))) ((++ i))
+            (if (not (coco_pred_dead p i))
+                (if (== (nth i (-> p muted)) 0) (set ours 1) (set theirs 1))))
+          (return (and ours theirs))))
+
+  ;;; A GOAL IS ABOUT TO CHANGE PI (`on_change'), whose record there is room
+  ;;; for: the first time since the commit, what it was declared is kept, and
+  ;;; its clauses where ALL asks for them, or where a module's stand among
+  ;;; others -- the rows read again would come after them, wherever an
+  ;;; asserta/1 had put one. One that has a module's alone has them kept as the
+  ;;; first of them goes -- WHAT 1 clause I, 2 any -- so a program that asserts
+  ;;; its first row beside its module's 40 000 facts keeps none. 1; 0 no memory
+  (func coco_undo_note ((coco_store * st) (size_t pi) (int all) (int what) (size_t i)) (out int)
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (coco_undo * u . #'($ (nth pi (-> st wr)) undo)))
+          (if (== u nil)
+              (block
+                (set u (cast (coco_undo *) (calloc 1 (sizeof coco_undo))))
+                (if (== u nil) (return 0))
+                (set (-> u dynamic) (-> p dynamic))
+                (set (-> u declared) (-> p declared))
+                (set (-> u loaded) (-> p loaded))
+                (set (-> u pattrs) (-> p pattrs))
+                (set (-> u pfile) (-> p pfile))
+                (set (-> u pline) (-> p pline))
+                (set (-> u era) (-> p tera))
+                (if (!= (-> p pmeta) nil) (set (-> u pmeta) (strdup (-> p pmeta))))
+                (if (!= (-> p pmq) nil) (set (-> u pmq) (strdup (-> p pmq))))
+                (set ($ (nth pi (-> st wr)) undo) u)
+                (if (or (and (!= (-> p pmeta) nil) (== (-> u pmeta) nil))
+                        (and (!= (-> p pmq) nil) (== (-> u pmq) nil)))
+                    (return 0))
+                (if (or all (coco_undo_mixed p)) (return (coco_undo_keep st p u 1)))))
+          (if (-> u kept) (return 1))
+          (if (== what 1)
+              (return (? (and (< i (-> p nclauses)) (!= (nth i (-> p muted)) 0))
+                         (coco_undo_keep st p u 0) 1)))
+          (if (== what 2)
+              (for ((size_t j . 0)) (< j (-> p nclauses)) ((++ j))
+                (if (and (!= (nth j (-> p muted)) 0) (not (coco_pred_dead p j)))
+                    (return (coco_undo_keep st p u 0)))))
+          (return 1)))
+
+  ;;; A CLAUSE THE STORE TAKES WHILE IT IS MUTED, a module's read or
+  ;;; with_local_clauses/1, beside clauses kept: a rollback leaves it, and
+  ;;; its place among them is the last
+  (weak) (cold)
+  (func coco_undo_add ((coco_store * st) (coco_machine * m) (size_t pi) (size_t clause) (u64 key)
+                       (u64 origin) (int muted))
+        (let ((coco_undo * u . #'(coco_undo_of st pi)))
+          (if (== u nil) (return))
+          (if (not (coco_undo_room u (+ (-> u n) 1))) (block (coco_oom m) (return)))
+          (let ((coco_kept * c . #'(aof (nth (-> u n) (-> u c)))))
+            (set (-> c cell) clause)
+            (set (-> c key) key)
+            (set (-> c origin) origin)
+            (set (-> c muted) muted)
+            (set (-> c at) 0)
+            (set (-> c code) nil)
+            (set (-> u n) (+ (-> u n) 1)))))
+
+  ;;; ...AND ONE IT LOSES SO, whose cell is CELL -- or by a green worker's
+  ;;; goal, whose write is committed where it is made -- is given back by no
+  ;;; rollback
+  (weak) (cold)
+  (func coco_undo_gone ((coco_store * st) (size_t pi) (size_t cell))
+        (let ((coco_undo * u . #'(coco_undo_of st pi)) (size_t k . 0))
+          (if (== u nil) (return))
+          (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+            (if (!= ($ (nth j (-> u c)) cell) cell)
+                (block (if (!= k j) (set (nth k (-> u c)) (nth j (-> u c))))
+                       (set k (+ k 1)))))
+          (set (-> u n) k)))
+
+  ;;; ANOTHER THREAD'S WRITE TO PI IS COMMITTED where the owner has changed it
+  ;;; too (a green worker's): what is kept of the rows is not what the
+  ;;; knowledge base holds any more, and a rollback reads them again
+  (weak) (cold)
+  (func coco_undo_stale ((coco_store * st) (size_t pi))
+        (let ((coco_undo * u . #'(coco_undo_of st pi)) (size_t k . 0))
+          (if (or (== u nil) (not (-> u all))) (return))
+          (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+            (if (!= ($ (nth j (-> u c)) muted) 0)
+                (block (if (!= k j) (set (nth k (-> u c)) (nth j (-> u c))))
+                       (set k (+ k 1)))))
+          (set (-> u n) k)
+          (set (-> u all) 0)))
+
+  ;;; ...and those a file's re-read takes, by `coco_forget_match''s rule: a
+  ;;; clause of the file's old text that a goal had retracted is no more the
+  ;;; file's than one it had not
+  (weak) (cold)
+  (func coco_undo_forget ((coco_store * st) (size_t pi) (u64 origin) (int mute))
+        (let ((coco_undo * u . #'(coco_undo_of st pi)) (size_t k . 0))
+          (if (== u nil) (return))
+          (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+            (let ((coco_kept * c . #'(aof (nth j (-> u c))))
+                  (int hit . #'(? (== mute 2) (!= (-> c muted) 0)
+                                  (? (== mute 3) (== (-> c muted) 0)
+                                     (? (== mute 4) 1 (and (== (-> c origin) origin) (== (-> c muted) mute)))))))
+              (if (not hit)
+                  (block (if (!= k j) (set (nth k (-> u c)) (nth j (-> u c))))
+                         (set k (+ k 1))))))
+          (set (-> u n) k)))
+
+  ;;; WHERE WHAT U KEEPS OF P STANDS NOW, by its cell: AT and CODE of each
+  ;;; clause kept, and in HERE, where it is given, 1 for each of P's that is
+  ;;; one of them. A map there is no memory for finds none, and a clause
+  ;;; found nowhere is put back beside the one that goes
+  (func coco_undo_tie ((coco_machine * m) (coco_pred * p) (coco_undo * u) (char * here))
+        (let ((coco_varmap vm) (int ok . 1) (size_t k . 0))
+          (coco_varmap_take m (aof vm))
+          (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+            (set ($ (nth j (-> u c)) at) 0)
+            (set ($ (nth j (-> u c)) code) nil)
+            (if ok (set ok (coco_varmap_put (aof vm) ($ (nth j (-> u c)) cell) j))))
+          (for ((size_t i . 0)) (and ok (< i (-> p nclauses))) ((++ i))
+            (if (coco_varmap_get (aof vm) (nth i (-> p clauses)) (aof k))
+                (block
+                  (set ($ (nth k (-> u c)) at) (+ i 1))
+                  (set ($ (nth k (-> u c)) code) (nth i (-> p codes)))
+                  (if (!= here nil) (set (nth i here) 1)))))
+          (coco_varmap_give m (aof vm))))
+
+  ;;; WHAT U KEEPS AND PI NO MORE HOLDS, put back under the calls open on it,
+  ;;; each behind the clause it was kept behind: one pass over the predicate,
+  ;;; however many go in, and one over the frames, each of whose places is
+  ;;; the clause it named (`coco_frames_on' act 4). 1, or 0 no memory,
+  ;;; nothing changed
+  (static)
+  (func coco_undo_merge ((coco_store * st) (coco_machine * m) (size_t pi) (coco_undo * u)) (out int)
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (size_t n . #'(-> p nclauses)) (size_t more . 0) (size_t place . 0)
+              (size_t * map . nil) (size_t * next . nil))
+          (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+            (if (== ($ (nth j (-> u c)) at) 0) (set more (+ more 1))))
+          (if (== more 0) (return 1))
+          ;; MAP and NEXT: how many go in before each clause and, NEXT's last,
+          ;; after them all; then where each clause stands, and where the
+          ;; first that goes in before it does
+          (set map (cast (size_t *) (calloc (* (+ n 1) 2) (sizeof size_t))))
+          (if (or (== map nil) (not (coco_pred_room st p more))) (block (free map) (return 0)))
+          (set next (+ map (+ n 1)))
+          (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+            (let ((size_t at . #'($ (nth j (-> u c)) at)))
+              (if (!= at 0) (set place at)
+                  (set (nth place next) (+ (nth place next) 1)))))
+          (let ((size_t in . 0))
+            (for ((size_t i . 0)) (<= i n) ((++ i))
+              (let ((size_t here . #'(nth i next)))
+                (set (nth i next) (+ i in))
+                (set in (+ in here))
+                (set (nth i map) (+ i in)))))
+          (for ((size_t i . n)) (> i 0) ((-- i))
+            (let ((size_t f . #'(- i 1)) (size_t t . #'(nth (- i 1) map)))
+              (set (nth t (-> p clauses)) (nth f (-> p clauses)))
+              (set (nth t (-> p keys)) (nth f (-> p keys)))
+              (set (nth t (-> p origins)) (nth f (-> p origins)))
+              (set (nth t (-> p muted)) (nth f (-> p muted)))
+              (set (nth t (-> p codes)) (nth f (-> p codes)))
+              (if (!= (-> p tomb) nil) (set (nth t (-> p tomb)) (nth f (-> p tomb))))))
+          (set place 0)
+          (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+            (let ((coco_kept * c . #'(aof (nth j (-> u c)))))
+              (if (!= (-> c at) 0) (set place (-> c at))
+                  (let ((size_t t . #'(nth place next)))
+                    (set (nth place next) (+ t 1))
+                    (set (nth t (-> p clauses)) (-> c cell))
+                    (set (nth t (-> p keys)) (-> c key))
+                    (set (nth t (-> p origins)) (-> c origin))
+                    (set (nth t (-> p muted)) (-> c muted))
+                    (set (nth t (-> p codes)) nil)
+                    (if (!= (-> p tomb) nil) (set (nth t (-> p tomb)) 0))))))
+          (set (-> p nclauses) (+ n more))
+          (coco_frames_on m st pi 4 0 (cast size_t map))
+          (free map)
+          (return 1)))
+
+  ;;; A ROLLBACK, FOR PI, which a goal changed since the last commit (4.2.0,
+  ;;; `coco_zg_rolled_back'). What the goal wrote goes, and what is kept
+  ;;; (`coco_undo') is there again: one a goal retracted under a call that is
+  ;;; open still lives again where it stands, and one that is gone from the
+  ;;; predicate goes back into it in its place (`coco_undo_merge'), where a
+  ;;; call that began without it and is still open may meet it: it stands now,
+  ;;; and a predicate out of its order would answer wrong from then on. Where
+  ;;; the rows are to say the rest, the predicate is read again by its next
+  ;;; call.
+  ;;;
+  ;;; With a call or a walk open on it the program's clauses die in place, for
+  ;;; it to see still; and each that went in this transaction -- in the
+  ;;; rollback, or by a retract the rollback took back (4.2.1) -- says that no
+  ;;; retract that stands took it (its origin COCO_ROLLED, which no file has),
+  ;;; for retract/1's walk to ask (`coco_pred_rolled_twin'). Through 4.2.0
+  ;;; only the rollback's own did: a job that took a second one with it and
+  ;;; then failed left the second to be handed out by the walk, done, and
+  ;;; still in the queue.
   (func coco_pred_roll_back ((coco_store * st) (coco_machine * m) (size_t pi))
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
-              (int gone . #'(coco_pred_forget_where st m pi 0 3)))
-          (set (-> p loaded) 0)
-          (if (and (> gone 0) (!= (-> p ntomb) 0))
+              (coco_undo * u . #'(coco_undo_take st pi))
+              (char * here . nil) (u32 era . 0) (int keep . 0))
+          (if (== u nil) (return))
+          (set keep (-> u kept))
+          (set here (cast (char *) (calloc (+ (-> p nclauses) 1) 1)))
+          (set era (coco_tomb_open st m pi))
+          (if (or (== here nil) (and (== era 0) (!= 0 (coco_frames_on m st pi 0 0 0))))
+              (block (free here) (coco_undo_release u) (coco_oom m) (return)))
+          (if keep (coco_undo_tie m p u here))
+          ;; what goes: 2 in HERE
+          (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+            (if (== (nth i here) (cast char 0))
+                (if (coco_pred_dead p i)
+                    (block
+                      (if (and (== (nth i (-> p muted)) 0) (> (nth i (-> p tomb)) (-> u era)))
+                          (set (nth i (-> p origins)) (coco-rolled)))
+                      (if (== era 0) (set (nth i here) (cast char 2))))
+                  (if (or keep (== (nth i (-> p muted)) 0))
+                      (block (set (nth i (-> p origins)) (coco-rolled))
+                             (set (nth i here) (cast char 2)))))))
+          (if (!= era 0)
+              (block
+                (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+                  (cond
+                    ((== (nth i here) (cast char 2)) (coco_tomb_set p i era))
+                    ((and (== (nth i here) (cast char 1)) (coco_pred_dead p i)) (coco-tomb-unset p i))))
+                (if (not (coco_undo_merge st m pi u))
+                    (block (free here) (coco_undo_release u) (coco_oom m) (return))))
+            (let ((size_t n . 0))
               (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
-                (if (and (== (nth i (-> p tomb)) (-> p tera)) (== (nth i (-> p muted)) 0))
-                    (set (nth i (-> p origins)) (coco-rolled)))))))
+                (if (== (nth i here) (cast char 2))
+                    (coco_store_orphan st m (nth i (-> p clauses)))
+                  (if (not keep)
+                      (block
+                        (if (!= n i)
+                            (block (set (nth n (-> p clauses)) (nth i (-> p clauses)))
+                                   (set (nth n (-> p keys)) (nth i (-> p keys)))
+                                   (set (nth n (-> p origins)) (nth i (-> p origins)))
+                                   (set (nth n (-> p muted)) (nth i (-> p muted)))
+                                   (set (nth n (-> p codes)) (nth i (-> p codes)))))
+                        (set n (+ n 1))))))
+              (if keep
+                  (block
+                    (if (> (-> u n) (-> p nclauses))
+                        (if (not (coco_pred_room st p (- (-> u n) (-> p nclauses))))
+                            (block (free here) (coco_undo_release u) (coco_oom m) (return))))
+                    (for ((size_t j . 0)) (< j (-> u n)) ((++ j))
+                      (let ((coco_kept * c . #'(aof (nth j (-> u c)))))
+                        (set (nth j (-> p clauses)) (-> c cell))
+                        (set (nth j (-> p keys)) (-> c key))
+                        (set (nth j (-> p origins)) (-> c origin))
+                        (set (nth j (-> p muted)) (-> c muted))
+                        (set (nth j (-> p codes)) (-> c code))))
+                    (set n (-> u n))))
+              (set (-> p nclauses) n)
+              (free (cast (void *) (-> p tomb)))
+              (set (-> p tomb) nil) (set (-> p tomb_cap) 0)
+              (set (-> p ntomb) 0) (set (-> p tprobe) 0) (set (-> p tback) 0)
+              (set (-> p tera) 0)))
+          (set (-> p tver) (+ (-> p tver) 1))
+          (coco_pred_nprobe p)
+          (coco_pred_unindex p)
+          ;; the rows say the rest, but where every clause was kept
+          (set (-> p loaded) (? (and keep (-> u all)) (-> u loaded) 0))
+          ;; and what it was declared, abolish/1 having taken it or a goal
+          ;; made it dynamic, which a row said. What the process alone knows
+          ;; of it stays: `pattrs' but for the kind of its clauses (1024) and
+          ;; whose the name is (16384, 32768), and discontiguous/1's and
+          ;; multifile/1's
+          (let ((const char * nm . #'(coco_atom_name m (-> p name))))
+            (if (and (-> p dynamic) (not (-> u dynamic))) (coco_dynamic_forget nm (-> p arity)))
+            (if (and (-> u dynamic) (not (-> p dynamic))) (coco_dynamic_remember nm (-> p arity)))
+            (set (-> p dynamic) (-> u dynamic))
+            (set (-> p declared) (bitor (-> p declared) (-> u declared)))
+            (set (-> p pattrs) (bitor (bitand (-> u pattrs) 50176)
+                                      (bitand (bitor (-> u pattrs) (-> p pattrs)) -50177)))
+            (set (-> p pfile) (-> u pfile))
+            (set (-> p pline) (-> u pline))
+            (if (== (-> p pmeta) nil) (block (set (-> p pmeta) (-> u pmeta)) (set (-> u pmeta) nil)))
+            (if (== (-> p pmq) nil) (block (set (-> p pmq) (-> u pmq)) (set (-> u pmq) nil))))
+          (free here)
+          (coco_undo_release u)))
 
   ;;; WHERE CLAUSE IX OF PI, which a rollback took, STANDS NOW: the first live
   ;;; clause of the program's that is a variant of it, the predicate read again
@@ -2526,6 +2883,7 @@
           (if (or (-> m oom) (coco_store_put_refused m)) (return 0))
           ;; room for both before anything changes, so each add below is made
           (if (not (coco_pred_room st p 2)) (return (coco_oom m)))
+          (if (!= lx (cast size_t -1)) (coco-note-change pi 1 lx))
           ;; a call is open on PI here, so no death count is no memory for
           ;; the dead (`coco_tomb_ready'), which finishes the machine
           ;; (3.78.12): through 3.78.11 the 0 went up as the assert's own
@@ -2559,6 +2917,7 @@
               (u32 era . 0))
           ;; room for the death before anything changes
           (if (not (coco_tomb_ready st pi)) (return (coco_oom m)))
+          (coco-note-change pi 1 lx)
           (if (not (coco_pred_add_clause st m pi clause at_end key origin muted)) (return 0))
           (if (not at_end) (set lx (+ lx 1)))
           (set era (coco_tomb_open st m pi))
@@ -3689,7 +4048,6 @@
             (set (-> m nodbg) snodbg)
             (set (-> m style) sstyle)
             (set (-> m sloc_reload) sreload)
-            (set (-> m lreads) (- (-> m lreads) 1))
             (set (-> st nroots) depth)
             (set (-> m nhroots) hdepth)
             (set (-> m dgc) dgc))
@@ -3706,6 +4064,11 @@
                           (set n -1))))))
           (if (and reread (!= oid 0) (>= n 0))
               (coco_consult_forget_rest st m oid (aof seen)))
+          ;; and the read is over (4.2.1): what it defined, and what the file
+          ;; no longer says, are the load's to a rollback. Through 4.2.0 the
+          ;; count went back before the two, and a rollback after a file read
+          ;; again gave back the clauses its new text had dropped
+          (set (-> m lreads) (- (-> m lreads) 1))
           (if (!= ($ seen rls) nil)
               (for ((size_t i . 0)) (< i ($ seen n)) ((++ i))
                 (coco_reload_free (nth i ($ seen rls)))))
@@ -6328,6 +6691,9 @@
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
               (int tell . #'(and (not (coco_store_is_muted st)) (!= (-> st on_retract) nil)))
               (int dyn . #'(-> p dynamic)))
+          (coco-note-change pi 1 i)
+          (if (and (!= (-> st nundo) 0) (coco_store_is_muted st))
+              (coco_undo_gone st pi (nth i (-> p clauses))))
           (if tell (set (nth 0 (-> st write_err)) (cast char 0)))
           ;; THE LOGICAL UPDATE VIEW: with a call open on the predicate the
           ;; clause dies where it stands, for the calls open now to try still

@@ -1796,6 +1796,112 @@
     (let ((int64_t * n . #'(cast (int64_t *) u)))
       (set (cof n) (+ (cof n) 1)) (return #t)))
 
+  ;;; ---- one number a row (4.2.1) --------------------------------------
+  ;;;
+  ;;; A STORE WHOSE CLOCK WAS SET BACK UNDER AN OLDER RELEASE HAS GIVEN OUT ONE
+  ;;; NUMBER TWICE: cocolog 4.1.1 and before made each sequence, and each index,
+  ;;; a second time where the first was later than the clock (ZiguratIP
+  ;;; 1.2.3, `memory_twice'), and the second began at 1 again. The open makes
+  ;;; the indexes and the sequences one, and an index on a number holds one row
+  ;;; of each: a clause of one knowledge base, taken by its number, would take
+  ;;; the clause of another that has the same. So every row whose number the
+  ;;; index says is another's is given one of its own here, in the open's
+  ;;; transaction, before anybody reads. The tables are each a macro's three:
+  ;;; the numbers, which row the index has for each that stands twice, and the
+  ;;; rows that have none, 64 a pass
+  (func ce_id_cmp ((const void * a) (const void * b)) (out int)
+    (let ((int64_t x . #'(cof (cast (const int64_t *) a))) (int64_t y . #'(cof (cast (const int64_t *) b))))
+      (return (? (< x y) -1 (? (> x y) 1 0)))))
+
+  ;; IDS sorted, and left with one of each that stood in it more than once
+  (func ce_ids_twice ((CeIds * ids)) (out void)
+    (let ((int k . 0))
+      (if (> (-> ids n) 1)
+          (qsort (cast (void *) (-> ids v)) (cast size_t (-> ids n)) (sizeof int64_t) ce_id_cmp))
+      (for ((int i . 1)) (< i (-> ids n)) ((++ i))
+        (if (and (== (nth i (-> ids v)) (nth (- i 1) (-> ids v)))
+                 (or (== k 0) (!= (nth (- k 1) (-> ids v)) (nth i (-> ids v)))))
+            (block (set (nth k (-> ids v)) (nth i (-> ids v))) (set k (+ k 1)))))
+      (set (-> ids n) k)))
+
+  ;; where ID stands in IDS, or -1
+  (func ce_ids_at ((CeIds * ids) (int64_t id)) (out int)
+    (let ((int lo . 0) (int hi . #'(- (-> ids n) 1)))
+      (while (<= lo hi)
+        (let ((int mid . #'(/ (+ lo hi) 2)))
+          (cond ((== (nth mid (-> ids v)) id) (return mid))
+                ((< (nth mid (-> ids v)) id) (set lo (+ mid 1)))
+                (#t (set hi (- mid 1))))))
+      (return -1)))
+
+  (DEFMACRO ce-once (table)
+    (LET* ((n (STRING-UPCASE table))
+           (row (INTERN (CONCATENATE 'STRING "COCOLOG_" n)))
+           (cursor (INTERN (CONCATENATE 'STRING "COCOLOG_" n "_cursor")))
+           (update (INTERN (CONCATENATE 'STRING "COCOLOG_" n "_update")))
+           (next (INTERN (CONCATENATE 'STRING "COCOLOG_" n "_SEQ_next")))
+           (equal (INTERN (CONCATENATE 'STRING "IDX_COCOLOG_" n "_ID_equal")))
+           (ctx (INTERN (CONCATENATE 'STRING "Once_" n)))
+           (ids-cb (INTERN (CONCATENATE 'STRING "once_ids_" n)))
+           (has-cb (INTERN (CONCATENATE 'STRING "once_has_" n)))
+           (row-cb (INTERN (CONCATENATE 'STRING "once_row_" n)))
+           (fn (INTERN (CONCATENATE 'STRING "ce_once_" n))))
+      `($$$
+        (struct ,ctx
+          (member CeIds ids)
+          (member CeIds has)
+          (member int64_t at)
+          (member int n)
+          (member ,row rows [64]))
+        (func ,ids-cb ((void * u) (,row * r)) (out bool)
+          (ce_ids_push (aof (-> (cast (,ctx *) u) ids)) (-> r ID))
+          (return #t))
+        (func ,has-cb ((void * u) (,row * r)) (out bool)
+          (set (-> (cast (,ctx *) u) at) ($ (-> r pointer) address))
+          (return #f))
+        (func ,row-cb ((void * u) (,row * r)) (out bool)
+          (let ((,ctx * c . #'(cast (,ctx *) u)) (int k . 0))
+            (set k (ce_ids_at (aof (-> c ids)) (-> r ID)))
+            (if (or (< k 0) (== (nth k ($ (-> c has) v)) ($ (-> r pointer) address))) (return #t))
+            (set (nth (-> c n) (-> c rows)) (cof r))
+            (set (-> c n) (+ (-> c n) 1))
+            (return (< (-> c n) 64))))
+        ;; how many rows were given a number; with FIND, how many want one
+        (func ,fn ((int find)) (out int64_t)
+          (let ((,ctx * c . #'(new* ,ctx)) (int64_t done . 0) (int more . 1))
+            (set ($ (-> c ids) v) nil) (set ($ (-> c ids) n) 0) (set ($ (-> c ids) cap) 0)
+            (set ($ (-> c has) v) nil) (set ($ (-> c has) n) 0) (set ($ (-> c has) cap) 0)
+            (,cursor (aof ce_mem) (cast (void *) c) ,ids-cb)
+            (ce_ids_twice (aof (-> c ids)))
+            (if find (set done (cast int64_t ($ (-> c ids) n)))
+                (block
+                  (for ((int i . 0)) (< i ($ (-> c ids) n)) ((++ i))
+                    (set (-> c at) -1)
+                    (,equal (aof ce_mem) (nth i ($ (-> c ids) v)) (cast (void *) c) ,has-cb)
+                    (ce_ids_push (aof (-> c has)) (-> c at)))
+                  (while (and more (> ($ (-> c ids) n) 0))
+                    (set (-> c n) 0)
+                    (,cursor (aof ce_mem) (cast (void *) c) ,row-cb)
+                    (for ((int i . 0)) (< i (-> c n)) ((++ i))
+                      (let ((,row now))
+                        (set now (nth i (-> c rows)))
+                        (set ($ now ID) (,next))
+                        (,update (aof ce_mem) (aof (nth i (-> c rows))) (aof now))
+                        (set done (+ done 1))))
+                    (set more (== (-> c n) 64)))))
+            (ce_ids_free (aof (-> c ids)))
+            (ce_ids_free (aof (-> c has)))
+            (delete* c)
+            (return done))))))
+  (ce-once "clauses")
+  (ce-once "props")
+  (ce-once "machines")
+  (ce-once "machine_state")
+  (ce-once "tensors")
+  (ce-once "answers")
+  (ce-once "hungry")
+  (ce-once "outbox")
+
   ;; The engine's truncate over every table, then a count of what is
   ;; left alive -- the same answer `cocolog::vacuum' returns on the wire,
   ;; for the same reason: run it twice and an unchanged answer says there
@@ -1809,14 +1915,33 @@
   ;;; said on stderr, a line a table, and left as it is: a server says it on its
   ;;; own console. Through 4.0.3 two workers of one moment could each write a
   ;;; machine's row, or open one of a name
-  (func ce_vacuum_said ((const char * table)) (out void)
-    (let ((char found [600]))
-      (if (engine_truncate_found found 600)
-          (fprintf stderr "cocolog: vacuum: %s: %s%s\n" table found
-                   (? (== 0 (strcmp table "machines")) " (`cocolog list` names them)" "")))))
+  ;;;
+  ;;; ...BUT A NUMBER THAT TWO ROWS HAVE IS COCOLOG'S OWN AFFAIR (4.2.1,
+  ;;; `ce_once'), which no program could change: the second is given one of its
+  ;;; own, in a store that an older release opened after its clock was set back.
+  ;;; Not a machine's, which its state's chunks name, nor a letter's, whose two
+  ;;; rows may be one that was written twice; and a standby is told of a row by
+  ;;; its number, so a store that replicates says what is to be done
+  (decl) (func ce_repl_alone () (out int))
+  (func ce_vacuum_said ((const char * table) (int64_t once)) (out void)
+    (let ((char found [900]))
+      (if (not (engine_truncate_found found 900)) (return))
+      (if (> once 0)
+          (fprintf stderr "cocolog: vacuum: %s: %lld row(s) had the number of another row and were given one of their own\n"
+                   table (cast llong once))
+        (fprintf stderr "cocolog: vacuum: %s: %s%s\n" table found
+                 (? (== 0 (strcmp table "machines")) " (`cocolog list` names them)"
+                    (? (and (< once 0) (not (ce_repl_alone)))
+                       " (`cocolog replicate off`, vacuum again, and replicate to the standby anew)" ""))))))
   (DEFMACRO ce-vacuum (table)
-    `(block (,(INTERN (CONCATENATE 'STRING "COCOLOG_" (STRING-UPCASE table) "_truncate")) (aof ce_mem))
-            (ce_vacuum_said ,table)))
+    (LET ((n (STRING-UPCASE table)))
+      `(let ((char any [900]) (int64_t once . 0))
+         (,(INTERN (CONCATENATE 'STRING "COCOLOG_" n "_truncate")) (aof ce_mem))
+         ,@(IF (MEMBER n '("MACHINES" "OUTBOX" "REPLICA") :TEST 'EQUAL) NIL
+               `((if (engine_truncate_found any 900)
+                     (set once (? (ce_repl_alone)
+                                  (,(INTERN (CONCATENATE 'STRING "ce_once_" n)) 0) -1)))))
+         (ce_vacuum_said ,table once))))
 
   (func run_vacuum ((CeSess * s)) (out void)
     (let ((int64_t live . 0))
@@ -2397,6 +2522,10 @@
   ;; this process is the standby: its own commits are its primary's
   (var int ce_repl_serving . 0)
 
+  ;;; whether this store replicates with nobody
+  (func ce_repl_alone () (out int)
+    (return (== 0 (strcmp ce_repl_role "-"))))
+
   ;;; whether this store ships its commits
   (func ce_repl_ships () (out int)
     (return (and (== 0 (strcmp ce_repl_role "primary")) (!= 0 (strcmp ce_repl_standby "-")))))
@@ -2488,6 +2617,24 @@
         (catch ((const std::bad_alloc & e)) (cast void e) (set ok 0)))
       (if ok (ce_begin) (ce_restart))
       (return ok)))
+
+  ;;; ...asked at the open of such a store. A machine's number is named by the
+  ;;; chunks of its state, and which of two machines a chunk is of nothing
+  ;;; says: they are named instead, and stay
+  (func ce_once ((const char * dir)) (out int64_t)
+    (let ((int64_t done . 0) (int64_t both . 0))
+      (set done (+ done (ce_once_CLAUSES 0)))
+      (set done (+ done (ce_once_PROPS 0)))
+      (set done (+ done (ce_once_MACHINE_STATE 0)))
+      (set done (+ done (ce_once_TENSORS 0)))
+      (set done (+ done (ce_once_ANSWERS 0)))
+      (set done (+ done (ce_once_HUNGRY 0)))
+      (set done (+ done (ce_once_OUTBOX 0)))
+      (set both (ce_once_MACHINES 1))
+      (if (> both 0)
+          (fprintf stderr "cocolog: the store in %s, whose clock was once set back, holds %lld pair(s) of suspended machines under one number, whose states cannot be told apart: drop them and start them again (`cocolog list` names them)\n"
+                   dir (cast llong both)))
+      (return done)))
 
   ;;; DIR/replica read into the state, the defaults where there is none, and
   ;;; the count from its row, in the open's own transaction. 1 where the file
@@ -3701,6 +3848,14 @@
               ;; AND WHETHER IT REPLICATES, and to whom (3.82.0, DIR/replica),
               ;; and how many commits it has shared, its own row (4.1.0)
               (set counted (ce_repl_load dir))
+              ;; one number a row, where an older release gave some twice
+              ;; (`ce_once'); the store's partner has the old ones, and is sent
+              ;; the whole store with the next commit, the counts apart
+              (if (!= (memory_twice (aof ce_mem)) 0)
+                  (if (and (> (ce_once dir) 0) (not (ce_repl_alone)))
+                      (block
+                        (set ce_repl_pos (? (ce_repl_ships) (+ ce_repl_pos 2) -3))
+                        (ce_repl_count ce_repl_pos))))
               ;; the open transaction the first session inherits is not
               ;; wanted -- sessions begin their own
               (commit_transaction (aof ce_mem)))

@@ -1373,9 +1373,10 @@
   ;;; `inference_limit_exceeded', and Used is filled in for all three.
   ;;;
   ;;; Everything else is `call_limited/3's, deliberately and by sharing its
-  ;;; implementation: the ceiling narrows to what an outer budget has left
-  ;;; and never widens, a limit below 1 is a domain error rather than
-  ;;; "unlimited", and bindings survive only a success.
+  ;;; implementation: the ceiling narrows to what an outer one has left
+  ;;; and never widens (a turn's budget is none, `coco_limit_narrow'), a
+  ;;; limit below 1 is a domain error rather than "unlimited", and bindings
+  ;;; survive only a success.
   ;;;
   ;;; AN EXCEPTION INSIDE IS STILL AN EXCEPTION OUTSIDE -- re-thrown here as
   ;;; it is there -- and the count is lost with the frame that carried it. A

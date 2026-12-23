@@ -123,7 +123,10 @@ doubled counted by every TRUNCATE and made one where a transaction asks
 vacuum asks; what a review of the two found, a refused sync, a clock set back, the
 forks' roads, `TRANSACTION BEGIN ... END` on its caller's thread, and a thread's
 transaction set aside (`apart_take`) -- 1.2.1, which cocolog 4.2.0's sessions
-need; random bytes by getentropy(3), no file held open for them -- 1.2.2). After touching it: rebuild it, then `make schema` here. A change to
+need; random bytes by getentropy(3), no file held open for them -- 1.2.2; an index or a
+sequence that an open finds twice made one, the streams taken before a sequence, and
+`memory_twice`, how many rows share a number -- 1.2.3, which cocolog 4.2.1's embedded
+store needs). After touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and
@@ -747,6 +750,18 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
   - **A turn's machine is collected before it is saved** (`coco_heap_collect`
     in `cmd_step`): the loop collects only past four million cells, and
     through 3.78.22 a turn froze every cell its run had made.
+  - **A turn's budget is the turn's engine's alone** (4.2.1,
+    `coco_limit_narrow`; test/turns.pl): an engine with a limit and no engine
+    outside it is a turn's, and a search a builtin starts in it gets none of
+    that limit, since a search that runs in C cannot be saved half way.
+    Handed the budget, it stopped, and the machine was saved with the goal
+    gone, its answers wrong, or before it, its writes made again every turn.
+    So a turn is as long as the longest findall/3 in it.
+  - **Two rows never share a number** (4.2.1, `ce_once`): a store that a
+    release before ZiguratIP 1.2.1 wrote while the clock was set back may hold
+    such rows, and a delete by number takes both. The open gives each its own
+    where `memory_twice` counts any, the vacuum too: **a new table of the
+    embedded store gets its `ce-once`**.
   - **A new table of the store is defined in embed/embed.cicili by hand**
     (`define-COCOLOG_ANSWERS` and its kin): ZiguratIP tracks its copies of
     the generated tables in MVCCS-cicili/generated, and `make schema` copies
@@ -900,8 +915,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 72 `.pl` cases in `pl_names/1`
--- **79 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 73 `.pl` cases in `pl_names/1`
+-- **80 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -1321,8 +1336,19 @@ expansion can be read.
     how it ended**: `coco_zg_committed` after a commit that stood, or the next
     rollback takes back what is committed from memory (it is read again, no
     more), and `coco_zg_rolled_back` after a rollback, or what was rolled back
-    comes to the store with the predicate's next change. What a file's load
-    changed is left alone (`lreads`) -- and the goals a load put off, an
+    comes to the store with the predicate's next change. **The program's text
+    is as it was before the turn** (4.2.1, the section `what a rollback gives
+    back` in lib/kb-consult.cicili): what no row says -- a module's clauses, a
+    predicate's all where a load changed it in the same transaction, what it
+    was declared -- is kept from the first change after a commit
+    (`coco_undo`), told by the store's `on_change` hook. So **a new writer of a
+    goal's says `coco-note-change` before it moves a clause or a declaration,
+    and `coco-note-add` of a clause it puts in**, or a rollback gives back a
+    predicate without what it did; what moves or renumbers the clauses' cells
+    keeps the kept ones (they are roots of a compaction). What a file's load
+    changed is no goal's (`lreads`), stays, and is written again with the next
+    commit, as a declaration is that was told in a turn rolled back
+    (`coco_zg_say_again`: a new thing told once a process goes there) -- and the goals a load put off, an
     initialization(main, main)'s program among them, are no load's (the
     machine's `lrun`, the reads under way as they began): **a new site that
     runs a program's goal inside a read sets it**, or that program's rollbacks

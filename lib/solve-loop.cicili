@@ -353,10 +353,11 @@
           (set pstart (-> fst len))
           (set held (coco_heap_root_push m (aof holdp) (aof nhold)))
           (coco_engine_init (aof sub) m st)
-          ;; the inner search spends the outer one's remaining budget, so a
-          ;; `cocolog step' with a step limit cannot be overrun by a findall
-          ;; -- narrowed after the ask, which leaves the limits alone, so
-          ;; that a clock by predicate can name the first goal (1.15.0)
+          ;; the inner search spends the outer one's remaining budget, but a
+          ;; green quantum's and a turn's, which end once it returns
+          ;; (`coco_limit_narrow') -- narrowed after the ask, which leaves the
+          ;; limits alone, so that a clock by predicate can name the first
+          ;; goal (1.15.0)
           (coco_engine_ask (aof sub) goal)
           (set ($ sub rootn) rootn)
           (coco_limit_narrow e (aof sub))
@@ -2735,13 +2736,24 @@
         ;; call_limited, and under green every page stopped at the first
         ;; 10,000 steps with "page exceeded its inference limit". The sub
         ;; keeps its own limits; the task yields when the search returns.
+        ;; NOR IS A TURN'S (4.2.1): what `step', `work' and `swarm' give the
+        ;; machine they resume, the one limit in inferences an engine nobody's
+        ;; goal started has. A search it stopped could not be resumed, being
+        ;; C's: its machine was saved with the goal gone where the goal was
+        ;; its clause's first (`t2(N) :- findall(X, between(1, 3000, X), L),
+        ;; length(L, N)' answered 0, 1, 2 ... at the default turn, and a
+        ;; false forall/2 was proved), and else begun again at every turn,
+        ;; its writes made once more a turn, for ever where it was longer
+        ;; than one. So the search runs to its end, and the turn ends with
+        ;; the step after it: a turn is as long as the longest search in it.
         ;; A RAISE LIMIT'S CEILING IS NO LIMIT OF E'S (3.73.0): where one
         ;; lowered MAX_STEPS, E's own ceiling in steps is in TCAP (ILCAP),
         ;; and SUB is given the raise itself, below
-        (let ((u64 emax . #'(? (-> e greenq) 0
+        (let ((int turn . #'(and (!= (-> e max_inf) 0) (== (-> e outer) nil)))
+              (u64 emax . #'(? (or turn (-> e greenq)) 0
                                (? (-> e tclock) (-> e rmax)
                                   (? (-> e ilcap) (-> e tcap) (-> e max_steps))))))
-          (if (!= (-> e max_inf) 0)
+          (if (and (not turn) (!= (-> e max_inf) 0))
               (let ((u64 spent . #'(- (-> e steps) (-> e frees))) (u64 left . 0))
                 (set left (? (>= spent (-> e max_inf)) 1 (- (-> e max_inf) spent)))
                 (if (or (== (-> sub max_inf) 0) (< left (-> sub max_inf))) (set (-> sub max_inf) left))

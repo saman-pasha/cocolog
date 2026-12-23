@@ -339,10 +339,11 @@ across processes included.
 `zigurat_rollback/0` takes the uncommitted work back in the program as well
 (4.2.0): a predicate that goals have asserted into or retracted from since the
 last commit is read again, as it is committed, by whoever asks for it next. The
-program's text stays, and a call that is open goes on over what it began with.
-One exception: what a file's load changed in the same transaction is left as it
-is, and so is what goals did since to a predicate the file has clauses of, until
-the first commit after the load (NOTDONE.md).
+program's text is as it was before the turn (4.2.1): a clause of its file, or of a
+module, that a goal retracted is back in its place, and so is what a predicate was
+declared. What a file's load changed in the same transaction stays, and comes to
+the store with the next commit. A call that is open goes on over what it began
+with, and may meet a clause the rollback gave back.
 
 ## The rules a module predicate must obey
 
@@ -804,7 +805,8 @@ is real work — precisely the work an attacker would like to be free — and a
 meter that goes silent on failure cannot bill it.
 
 Everything else is `call_limited/3`'s, by sharing its implementation: the
-ceiling narrows to what an outer budget has left and never widens, a `Limit`
+ceiling narrows to what an outer one has left and never widens (a turn of
+`cocolog step` is none: it ends after the goal, 4.2.1), a `Limit`
 below 1 is a `domain_error(positive_integer, _)` rather than "unlimited",
 and bindings survive only a success.
 
@@ -1382,8 +1384,14 @@ during the search is gone by the time the search ends — the collection would
 come back empty, or pointing at cells that had been reused. The store never
 shrinks, which is the property `assert` already relies on.
 
-The inner search spends the outer one's remaining step budget, so a `cocolog
-step` with a limit cannot be overrun by a `findall` inside it.
+The inner search spends what an outer ceiling has left — `call_limited/3`'s,
+a window's. **A turn of `cocolog step`, `work` or `swarm` is no such ceiling**
+(4.2.1): a search the engine runs in C cannot be stopped half way and taken up
+by another process, so it runs to its end and the turn ends with the step
+after it. A turn is as long as the longest `findall/3` in it; fence one that
+may not end. Through 4.2.0 the turn stopped the search, and the machine was
+saved either without the goal, its answers wrong, or before it, the search
+and the writes in it made again every turn.
 
 ### bagof/3 and setof/3 backtrack, so they are clauses
 

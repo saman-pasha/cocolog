@@ -98,6 +98,41 @@
                   (snprintf (-> st write_err) 256 "%s" "the knowledge base refused the write"))
               (return -2))))
 
+;;; A GOAL IS ABOUT TO CHANGE PI (4.2.1): said to the backend before
+;;; anything of the predicate moves, what a rollback gives back being kept
+;;; from then on (`coco_undo'). WHAT and I are the hook's (`on_change'). ST
+;;; is the caller's. Every place that takes a clause, adds one or declares a
+;;; predicate for a goal asks it first: one that does not is a change a
+;;; rollback leaves standing (`coco_zg_turn_note').
+(DEFMACRO coco-note-change (pi what i)
+  `(if (and (!= (-> st on_change) nil) (not (coco_store_is_muted st)))
+       ((-> st on_change) st (-> st ctx) ,pi ,what ,i)))
+
+;;; ...and as a clause is added, at the two places that add one: the
+;;; caller's KEY, ORIGIN and MUTED are the clause's. One that no goal wrote
+;;; through -- a module's read gives it, or with_local_clauses/1 -- stands
+;;; after a rollback, and joins what is kept (`coco_undo_add').
+(DEFMACRO coco-note-add (pi clause)
+  `(block
+     (if (== muted 0) (coco-note-change ,pi 0 0))
+     (if (and (!= (-> st nundo) 0) (coco_store_is_muted st))
+         (coco_undo_add st m ,pi ,clause key origin muted))))
+
+;;; EVERY PREDICATE WITH CLAUSES KEPT FOR A ROLLBACK (4.2.1), BODY run for
+;;; each over P, the predicate, and U, its `coco_undo'. ST is the caller's.
+(DEFMACRO coco-each-undo (body)
+  `(if (!= (-> st nundo) 0)
+       (for ((size_t ui . 0)) (and (< ui (-> st wrcap)) (< ui (-> st npreds))) ((++ ui))
+         (let ((coco_undo * u . #'($ (nth ui (-> st wr)) undo))
+               (coco_pred * p . #'(aof (coco-pred-at (-> st predp) ui))))
+           (if (and (!= u nil) (-> u kept)) ,body)))))
+
+;;; THE DEATHS OF PI ARE COUNTED FROM 1 AGAIN (4.2.1): every one after is of
+;;; the transaction in hand (`coco_undo', ERA).
+(DEFMACRO coco-undo-era (pi)
+  `(if (and (< ,pi (-> st wrcap)) (!= ($ (nth ,pi (-> st wr)) undo) nil))
+       (set ($ (cof ($ (nth ,pi (-> st wr)) undo)) era) 0)))
+
 ;;; THE CLAUSE REFUSED IN SWIPL'S WORDS (3.65.0): FMT, a sentence with one
 ;;; `%s', given HEAD's predicate indicator as writeq/1 writes it, left on
 ;;; the store (`assert_err') for a load to report at the clause, and 0 --
@@ -1333,6 +1368,43 @@
     ;; process only. Appended.
     (member char *   pmq))
 
+  ;;; WHAT A ROLLBACK GIVES A PREDICATE BACK (4.2.1, lib/kb-consult.cicili's
+  ;;; `coco_pred_roll_back'), kept from the first change a goal makes to it
+  ;;; after a commit: what it was declared, the count of its deaths then (ERA:
+  ;;; one past it is of this transaction), and -- KEPT 1 -- the live clauses
+  ;;; that no row of the knowledge base would bring back to their places, in
+  ;;; their order: a module's, from the first of them a goal took (ALL 0), or
+  ;;; every one of the predicate's, where a module's stand among rows, a
+  ;;; file's load changed it in the same transaction, or the program took its
+  ;;; name (ALL 1). A clause kept is a cell of the
+  ;;; store, the one the predicate still names or, a goal having taken the
+  ;;; clause, one nothing else does: the compaction moves both
+  ;;; (`coco_store_compact'). AT is its place in the predicate plus one, 0
+  ;;; for none, and CODE its program there, as `coco_undo_tie' last found
+  ;;; them.
+  (struct coco_kept
+    (member size_t cell)
+    (member u64    key)
+    (member u64    origin)
+    (member int    muted)
+    (member size_t at)
+    (member void * code))
+  (struct coco_undo
+    (member int      dynamic)
+    (member int      declared)
+    (member int      loaded)
+    (member int      pattrs)
+    (member u64      pfile)
+    (member u64      pline)
+    (member char *   pmeta)
+    (member char *   pmq)
+    (member u32      era)
+    (member int      kept)
+    (member int      all)
+    (member coco_kept * c)
+    (member size_t   n)
+    (member size_t   cap))
+
   ;;; WHAT THE KNOWLEDGE BASE'S ROWS HOLD OF A PREDICATE (3.63.1, read and
   ;;; set by lib/zigurat-kb.cicili alone, `coco_zg_rows_hold'): OK while the
   ;;; backend knows its rows are the clauses of the slots before W that are
@@ -1340,11 +1412,19 @@
   ;;; MAX, and every slot from W on an assertz it was told of -- so long as
   ;;; the predicate's TVER is VER, its NCLAUSES N and the connection's
   ;;; `zg_unsure' RB. A sync then writes the slots from W alone, where it
-  ;;; wrote the whole predicate again. TURN is what has been done to it since
-  ;;; the connection's last commit (4.2.0, `coco_zg_rolled_back'): 1 a goal
-  ;;; changed it, 2 a file's load did, 4 a goal declared it dynamic.
+  ;;; wrote the whole predicate again.
+  ;;;
+  ;;; TURN is what the connection's transaction holds of it, for a rollback
+  ;;; (4.2.0, `coco_zg_rolled_back'): 1 a goal changed it, UNDO saying how it
+  ;;; was before; 2 a file's load changed it, whose rows stand in no commit
+  ;;; yet; 8 a load's row that says it is dynamic, and 32 the row that says
+  ;;; the program took its name (`$own:NAME'), are written; 16 and 64 either
+  ;;; went with a rollback, and the next flush writes it again; and 128,
+  ;;; which no commit takes away, the knowledge base says the name is the
+  ;;; program's (4.2.1)
   (struct coco_wrows
     (member int      turn)
+    (member coco_undo * undo)
     (member int      ok)
     (member u32      ver)
     (member u32      rb)
@@ -1760,7 +1840,15 @@
     ;; ...and 1 while they are to come with the backend's first answer (HTTP,
     ;; `coco_zt_fetch') and none has come: a goal qualified by a module reads
     ;; its predicate before it says whose it is (`coco_colon'). Appended.
-    (member int owndue))
+    (member int owndue)
+    ;; A GOAL IS ABOUT TO CHANGE PREDICATE PI (4.2.1), told to a backend whose
+    ;; transactions the program can roll back, before anything of it moves:
+    ;; WHAT 1 clause I goes, 2 more than one may, 0 no clause does (one is
+    ;; added, or it is declared). Asked by `coco-note-change', of a store
+    ;; that is not muted. NUNDO is how many predicates have clauses kept for
+    ;; a rollback (`coco_undo', KEPT). Appended.
+    (member func on_change ((coco_store * st) (void * ctx) (size_t pi) (int what) (size_t i)) (out void))
+    (member size_t nundo))
 
   (decl) (func coco_store_init ((coco_store * st)))
   (decl) (func coco_store_free ((coco_store * st)))
@@ -2411,7 +2499,9 @@
   ;;; just moved every clause from there -- AT 0 for an asserta, which moved
   ;;; them all (`clause_ix', `cend'); with ACT 3 how many would see a clause
   ;;; put in at AT, having a clause before it still to try and one after it
-  ;;; inside their end (2.14.1, a re-read's place for a clause). No walk at
+  ;;; inside their end (2.14.1, a re-read's place for a clause); with ACT 4
+  ;;; how many, each moved as AT says, the address of the place every clause
+  ;;; stands at now (4.2.1, a rollback's). No walk at
   ;;; all for a predicate no frame was pushed on since the last walk found
   ;;; none (`framed'). Defined in lib/solve.cicili, which knows what a frame
   ;;; is.
@@ -2586,6 +2676,18 @@
   ;;; The live clauses of PI a forget takes (lib/kb-consult.cicili): MUTE 0
   ;;; or 1 ORIGIN's of that mute, 2 any muted one, 3 any unmuted, 4 all.
   (decl) (func coco_pred_roll_back ((coco_store * st) (coco_machine * m) (size_t pi)))
+  ;;; What a rollback gives back (4.2.1, `coco_undo'): kept as a goal first
+  ;;; changes PI, ALL its clauses or a module's alone (0 no memory); a clause
+  ;;; no goal of the transaction added or took kept or dropped with it; where
+  ;;; what is kept stands now; and all of it let go
+  (decl) (func coco_undo_note ((coco_store * st) (size_t pi) (int all) (int what) (size_t i)) (out int))
+  (decl) (func coco_undo_add ((coco_store * st) (coco_machine * m) (size_t pi) (size_t clause) (u64 key)
+                              (u64 origin) (int muted)))
+  (decl) (func coco_undo_gone ((coco_store * st) (size_t pi) (size_t cell)))
+  (decl) (func coco_undo_forget ((coco_store * st) (size_t pi) (u64 origin) (int mute)))
+  (decl) (func coco_undo_stale ((coco_store * st) (size_t pi)))
+  (decl) (func coco_undo_tie ((coco_machine * m) (coco_pred * p) (coco_undo * u) (char * here)))
+  (decl) (func coco_undo_free ((coco_store * st) (size_t pi)))
   (decl) (func coco_pred_rolled_twin ((coco_store * st) (coco_machine * m) (size_t pi) (size_t ix)
                                       (size_t * span)) (out size_t))
   (decl) (func coco_pred_forget_where ((coco_store * st) (coco_machine * m) (size_t pi)
@@ -3432,6 +3534,7 @@
           (free ($ (nth i (-> st loads)) path)))
         (free (cast (void *) (-> st loads)))
         ;; and what the backend knew of their rows
+        (for ((size_t i . 0)) (< i (-> st wrcap)) ((++ i)) (coco_undo_free st i))
         (free (cast (void *) (-> st wr)))
         (memset st 0 (sizeof coco_store)))
 
@@ -3526,6 +3629,8 @@
                       . #'(-> st tensor_forget))
                 (func keep_halt ((coco_store * s) (void * c) (int cd) (int kp)) (out int)
                       . #'(-> st on_halt))
+                (func keep_change ((coco_store * s) (void * c) (size_t pi) (int w) (size_t i)) (out void)
+                      . #'(-> st on_change))
                 (func keep_own ((coco_store * s) (void * c) (const char * nm) (u32 a) (int on)) (out int)
                       . #'(-> st own))
                 (func keep_owned ((coco_store * s) (void * c)) (out int)
@@ -3538,6 +3643,7 @@
             (set (-> st on_retract) keep_retract)
             (set (-> st warm) keep_warm)
             (set (-> st on_dynamic) keep_dynamic)
+            (set (-> st on_change) keep_change)
             (set (-> st tensor_put) keep_tput)
             (set (-> st tensor_row) keep_trow)
             (set (-> st tensor_forget) keep_tforget)

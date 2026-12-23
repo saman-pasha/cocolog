@@ -5,8 +5,8 @@ again rather than to look finished.
 
 ## Done and tested
 
-`make test` ends `red: 0` over **78 case lines** — seven `.cicili` binaries
-and seventy-one Prolog scripts, each line with its seconds. The database
+`make test` ends `red: 0` over **80 case lines** — seven `.cicili` binaries
+and seventy-three Prolog scripts, each line with its seconds. The database
 suites **skip** rather than fail when there is no server, because "no server
 here" and "the backend is wrong" are different findings, so **count the
 SKIPs**: `red: 0` is printed over a run where nothing happened just as
@@ -82,7 +82,9 @@ happily as over a real one.
 | `test/directives.pl` | `:- G` is a GOAL, `initialization/1,2` puts one off, and a directive that fails or throws is REPORTED in SWI's shapes rather than ending the load — a syntax error being the only thing that still does. Its last section runs the same files under `swipl` and diffs what the programs printed. Since 1.11.9 a syntax error SAYS WHERE AND WHY in swipl's shape, `ERROR: FILE:LINE:COL: Syntax error: REASON` (the column from 0, in bytes as swipl counts it: two letters of two bytes move it four), from `run`, from `-s` naming the module's own file a directive loaded (a spec written without `.pl`) and from the load a goal's ask makes; a stray `endif` names its line; and the place is held to swipl's in two files -- where 1.11.8 said `syntax error at offset N`, and `-s` only that the top file's `clauses would not consult`. Each of five arms goes red: the error unplaced (7 checks), the module's reason not handed back (2), the module named by its spec (2), the column in characters (2), the other stops unplaced (1) |
 | `test/store-lock.pl` | an `--embed` store ONE PROCESS'S AT A TIME, and a damaged one SAYING SO (3.0.3, cicilang 0.240's three requests): cicilang's four writers at once over one fresh store, each reading its 40 rows of 3 500 characters back and exiting 0, and a fifth process finding all 160; the holder's process id in `DIR/lock`, `COCOLOG_STORE_WAIT=0` refused at once naming it and `=1` after its second; a waiter with no limit running when the holder is done, having said once whom it waited for; a holder that reads its own `DIR/lock` keeping it (a record lock went at that close); no lock left by a holder killed with SIGKILL, nor by a child it left running; a store whose data file was cut to half, emptied, or left without its hexmap refused at its open, `the store in DIR is damaged: ...`; and a store whose hexmap was cut to half said to be damaged at its first torn read, in a consulted `dynamic` directive (`dynamic: out of memory` through 3.0.2, cicilang's every later process) and in dynamic/1 as a goal (`representation_error(max_arity)` through 3.0.2). 37 checks; 31 red on a build without the change, and each of seven arms red (below) |
 | `test/store-kill.pl` | a cocolog killed in the middle of a write leaves a store the next one MENDS (4.0.2, ZiguratIP 1.0.6): seven kinds of work -- asserts with a retract, a consult that changes, drops and adds clauses, a forget, a vacuum, a machine's turn, a machine started, an assert that makes a page -- each run again and again and ended by `test/cut.c`, a preload, at a chosen write into the store (a hundred spread over all it makes, every other one with half of it made; for the page, wherever a file grows or is cut back), and sixty consults killed by the shell at any moment: after each the next cocolog's dump is the one of before or of after to the byte, every predicate and every machine reads by its name as it does there, a vacuum changes neither, and the store takes a write and gives it back. Six of the seven kinds are red on 4.0.1. The preload interposes glibc, so those sections skip by name on a Mac |
-| `test/rollback.pl` | what a rollback takes from the store it takes from the PROGRAM; a `run_isolated/2` has a transaction of its own; and over a disk that refuses a commit (test/cut.c), the dispatcher's next round, the visitor's 503 and the next one's 200 (4.2.0) |
+| `test/rollback.pl` | what a rollback takes from the store it takes from the PROGRAM, and leaves its text as it was (4.2.1), 450 random changes at a time held to a model; a `run_isolated/2` has a transaction of its own; and over a disk that refuses a commit (test/cut.c), the dispatcher's next round, the visitor's 503 and the next one's 200 (4.2.0), a HEAD's with no body |
+| `test/turns.pl` | a suspended machine's turns answer what `run` answers, whatever `--steps` is, with a `findall/3`, a `forall/2`, an `aggregate_all/3`, a `with_output_to/2` or a fenced goal in them, and write once (4.2.1) |
+| `test/standby.pl` | an embedded store and its standby in step at every commit (3.82.0), the takeover, the refusals; two threads that write at once (4.2.1) |
 
 ### The suite is Prolog files now, one process a case, and no shell at all
 
@@ -28249,3 +28251,69 @@ CHECKED. test/rollback.pl is new, 53 checks, 41 of them red on 4.1.1; so are fou
 sections of test/standby.pl, one of test/zigurat-lib.pl and one of test/store-lock.pl. All
 but the server's are over embedded stores, the full disk's by test/cut.c. A store that
 4.1.1 last wrote, closed or killed, is opened whole by this release, and by 4.1.1 after it.
+
+## What a third reader found (4.2.1)
+
+4.2.0 and ZiguratIP 1.2.2 were read once more by somebody who had not written them, each
+fault with the steps to it. Fifteen stood. The six in ZiguratIP are cured in 1.2.3; the nine
+here, and three more that their cures or checks met. Every one was made to happen on 4.2.0
+and has a check that is red there.
+
+**A ROLLBACK TOOK THE PROGRAM'S TEXT.** 4.2.0 made a rollback the program's: what goals had
+changed is dropped from memory and read again. But what no row says cannot be read again:
+
+- `stock(apple, 5).` in an `-s` file, a module or a page's file: a goal retracts it, the turn
+  is rolled back, and the fact is gone from the program, though nobody took it. A counter
+  kept in a page's module was `not found` to every visitor after one refused commit.
+- Under `run FILE` the first rollback left the goals' changes in the predicates the file has
+  clauses of -- 4.2.0 said so -- and the second emptied them.
+- A file consulted inside `async_run/1` was not seen as a load at all.
+- An open `forall(retract(job(X)), ...)` answered still for a job that the rolled-back turn
+  itself had taken, and left it in the queue.
+
+What no row says is kept now, from the first change after a commit on (`coco_undo` in
+lib/kb.cicili, the section `what a rollback gives back` in lib/kb-consult.cicili): a module's
+clauses, or all of a predicate's where a load changed it in the same transaction, and what
+the predicate was declared. A rollback puts each clause back in its place, and a call open on
+the predicate goes on where it stood. It is held to a model: 420 random programs of asserts,
+retracts, retractalls, commits, rollbacks and open walks, embedded and over the wire, no
+difference; 27 of them under valgrind, no error and no leak.
+
+**A DECLARATION ROLLED BACK WAS NEVER WRITTEN AGAIN.** A process tells the knowledge base once
+that a predicate is dynamic, and once that a library's name is the program's own. Told in a
+turn that was rolled back, neither came to the store with the next one: the next process
+raised for the first, and mixed the library's clauses with the program's for the second. Each
+is said again (`coco_zg_say_again`). Met on the way: an `-s` file whose own text defines a
+library's name never said so, rolled back or not, and the next process mixed the two.
+
+**A TURN'S END STOPPED THE SEARCH INSIDE A GOAL.** `cocolog step`, `work` and `swarm` run a
+machine for `--steps` inferences and save it. The budget was handed to the search inside a
+`findall/3`, `forall/2`, `aggregate_all/3`, `with_output_to/2` or `call_limited/3`, which runs
+in C and cannot be saved: the machine was saved without the goal, and the answers were WRONG
+(`forall(member(X, [1,2,3]), X < 3)` held), or before it, and the search and the writes in it
+were made again, every turn, for ever. The budget is the turn's alone now: such a search runs
+to its end, and the turn ends with the step after it (`coco_limit_narrow`). So a turn is as
+long as the longest of them, which `call_limited/3` fences. test/httpd.pl and test/meter.pl each
+held a goal's fence to the turn around it, and were changed.
+
+**TWO THREADS WRITING A STORE THAT REPLICATES** waited for each other for ever: a shipped commit
+took the sequences and then the store, a write the store and then a sequence. Both take the
+store first (ZiguratIP 1.2.3).
+
+**ROWS WITH ONE NUMBER.** Under a release before 1.2.1 of ZiguratIP, a clock that was set back
+gave numbers out twice, and a delete by number takes both rows: deleting one knowledge base's
+300 facts deleted another's. The open finds them (`memory_twice`) and gives each row a number
+of its own (`ce_once`), and so does `cocolog vacuum` for a store that a release in between
+opened; a machine is named and left, as its pieces are named by it.
+
+**library(httpd)**: a server that takes one request at a time and whose knowledge base goes away
+closed the next visitor's connection and ended -- the predicates that say 503 were themselves
+asked of the knowledge base; it is asked for them as the server starts. And a HEAD whose commit
+was refused was answered with the 503's body, which a client on a kept connection reads as the
+start of its next answer.
+
+**FOUND, AND NOT CURED HERE:** two sessions that write one predicate at the same moment lose and
+double each other's rows (NOTDONE.md). It is as old as the backend.
+
+CHECKED. test/rollback.pl has 108 checks, some forty of them red on 4.2.0; test/turns.pl is new,
+70; one section each of test/standby.pl and test/zigurat-lib.pl.

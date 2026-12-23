@@ -59,7 +59,7 @@ main :-
     port_is_tcp(Host, Port),
     sh_join([W, ' forget >/dev/null 2>&1'], Forget),
     cocolog_run(Forget, _, _),
-    the_verbs(W), commit(W), rollback(W), unreached(W), dml(W), lost_nothing(W), ddl(W),
+    the_verbs(W), commit(W), rollback(W), unreached(W), gone_away(Host, Port), dml(W), lost_nothing(W), ddl(W),
     each_call(W, 'over the wire'),
     cocolog_run(Forget, _, _),
     scratch(Dir), sh_join(['--embed ', Dir], E),
@@ -144,6 +144,45 @@ unreached_run(W) :-
     lines(A, '^\\[1,4\\]-\\[3\\]$', N),
     check('     and what its caller wrote is kept', N, 1),
     shell_rm(D).
+
+%% A WEB SERVER WHOSE KNOWLEDGE BASE GOES AWAY ANSWERS 503, AND SAYS SO (4.2.1):
+%% the predicates that say it are library(httpd)'s, called first when the
+%% knowledge base is gone, and each was asked of it. Through 4.2.0 the next
+%% visitor's connection was closed with no reply and the server ended. The
+%% server reaches the knowledge base through a forwarder of the case's own,
+%% which is killed between two visitors.
+gone_away(Host, Port) :-
+    section('a web server whose knowledge base goes away'),
+    (   exists_file('library/tcp.so'), exists_file('library/thread.so'), sh_exit('command -v curl >/dev/null 2>&1', 0)
+    ->  scratch(D), gone_away_run(D, Host, Port), shell_rm(D)
+    ;   format("   SKIP (library/tcp.so and thread.so are not built, or there is no curl)~n")
+    ).
+
+gone_away_run(D, Host, Port) :-
+    Via = 18871,
+    sh_join([D, '/forward.pl'], F),
+    sh_join(['main :- tcp_listen(', Via, ', L), forward(L).'], FMain),
+    sh_join(['forward(L) :- tcp_accept(L, 60000, C, _), tcp_connect(\'', Host, '\', ', Port, ', U), thread_create(pump(U, C), _), thread_create(pump(C, U), _), forward(L).'], FLoop),
+    fixture(F, [ ':- use_module(library(tcp)).', ':- use_module(library(thread)).', FMain, FLoop,
+                 'pump(A, B) :- ( catch(tcp_read(A, 65536, 60000, Cs), _, fail), Cs \\== [] -> tcp_write(B, Cs), pump(A, B) ; tcp_close(B) ).' ]),
+    cocolog(C),
+    sh_join([C, ' -s ', F, ' > ', D, '/forward.out 2>&1'], FCmd), spawn(FCmd, FPid),
+    sh_join(['lsof -nP -iTCP:', Via, ' -sTCP:LISTEN >/dev/null 2>&1'], Listening),
+    ( proc_until(sh_exit(Listening, 0), 8000, 100) -> true ; true ),
+    sh_join([D, '/web.sock'], Sock), sh_join([D, '/web.pl'], S), sh_join([D, '/web.err'], Err),
+    sh_join(['serve :- httpd_serve(unix(\'', Sock, '\'), [], 3).'], Serve),
+    fixture(S, [ ':- use_module(library(httpd)).', 'httpd_page(\'/order\', _, reply(200, [], kept)) :- assertz(zlib_w(1)).', Serve ]),
+    sh_join([C, ' --kb ziglib_test --host 127.0.0.1 --tcp ', Via, ' --timeout 10 run ', S, ' serve > /dev/null 2> ', Err], SCmd),
+    spawn(SCmd, SPid),
+    ( unix_listening(Sock) -> true ; true ),
+    web_visit(Sock, V1), proc_stop(FPid), web_visit(Sock, V2), web_visit(Sock, V3),
+    ( proc_wait(SPid, 10000, _) -> true ; proc_stop(SPid) ),
+    check('is kept, and the two after it are told they were not', [V1, V2, V3], ['200', '503', '503']),
+    shl_atom(['grep -c "refused and rolled back" ', Err, ' || true'], Told),
+    check('     and so is the operator, once for each', Told, '2').
+
+web_visit(Sock, Code) :-
+    shl_atom(['timeout 30 curl -s -o /dev/null -w ''%{http_code}'' --unix-socket ', Sock, ' http://localhost/order || true'], Code).
 
 shell_rm(D) :- sh_join(['rm -rf ', D], Rm), shell(Rm, _, _).
 

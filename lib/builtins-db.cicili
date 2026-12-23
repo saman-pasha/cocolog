@@ -2520,6 +2520,7 @@
             ;; with a call open on the predicate each dies where it stands
             ;; for that call to try still (the logical update view), and the
             ;; backend hears once, if a clause it holds went
+            (coco-note-change pi (? lib 0 2) 0)
             (coco_pred_forget_where st m pi 0 (? lib 3 4))
             (coco_store_maybe_compact st m)
             (if lib (return 1))

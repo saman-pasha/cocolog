@@ -92,8 +92,10 @@
     (member size_t       ndirty)
     (member size_t       dirty_cap)
     ;; whether any predicate's record says what was done since the last
-    ;; commit (`coco_zg_turn_note')
+    ;; commit (`coco_zg_turn_note'), and whether a declaration's row that
+    ;; went with a rollback is to be written again (`coco_zg_say_again')
     (member int          turned)
+    (member int          again)
     (member char         err [256])
     ;; THE ID OF THE MACHINE THIS ATTACHMENT IS WORKING ON, 0 for none.
     ;; Set by `coco_zg_load' out of the header it just read and by
@@ -251,6 +253,10 @@
   (static) (decl) (func coco_zg_tensor_forget ((coco_store * st) (void * ctx)
                                              (const char * name)) (out int))
   (static) (decl) (func coco_zg_mark_dirty ((coco_zg * z) (size_t pi)) (out int))
+  (static) (decl) (func coco_zg_on_change ((coco_store * st) (void * ctx) (size_t pi) (int what)
+                                           (size_t i)) (out void))
+  (static) (decl) (func coco_zg_say_dynamic ((coco_zg * z) (size_t pi)) (out int))
+  (static) (decl) (func coco_zg_own_known ((coco_store * st) (size_t pi) (int on)) (out int))
   (static) (decl) (func coco_zg_conn ((coco_store * st) (void * ctx)) (out void *))
   (static) (decl) (func coco_zg_own ((coco_store * st) (void * ctx) (const char * name) (u32 arity)
                                      (int on)) (out int))
@@ -269,6 +275,7 @@
         (set (-> st ctx) (cast (void *) z))
         ;; ANOTHER CONNECTION, OR ANOTHER KNOWLEDGE BASE: nothing the store
         ;; knew of what rows hold is known of these (3.63.1)
+        (for ((size_t i . 0)) (< i (-> st wrcap)) ((++ i)) (coco_undo_free st i))
         (free (cast (void *) (-> st wr)))
         (set (-> st wr) nil)
         (set (-> st wrcap) 0)
@@ -324,6 +331,8 @@
         (set (-> st on_retract) coco_zg_on_retract)
         (set (-> st warm) coco_zg_warm)
         (set (-> st on_dynamic) coco_zg_on_dynamic)
+        ;; and before a goal changes a predicate, for a rollback (4.2.1)
+        (set (-> st on_change) coco_zg_on_change)
         ;; and the names the program took of the system's and the
         ;; libraries' (4.0.0), asked for as the first query starts
         (set (-> st own) coco_zg_own)
@@ -464,59 +473,198 @@
   ;;; beside it, and though its caller had been told that none of it was kept.
   ;;; And a retract that was rolled back was made after all.
   ;;;
-  ;;; A PREDICATE THAT A FILE'S LOAD HAS CHANGED SINCE THE LAST COMMIT IS LEFT
-  ;;; AS IT IS: its clauses are the program's text, and a `run FILE' whose goal
-  ;;; rolls back goes on calling them. The load is the reading of the file and
-  ;;; its directives; what its initialization/1 goals write is the program's,
-  ;;; `initialization(main, main)''s for its whole life (`lrun'). So is a name the program took from the
-  ;;; system or a library (4.0.0), which would be the library's in between.
+  ;;; THE PROGRAM'S TEXT STAYS (4.2.1, `coco_undo' in lib/kb.cicili): what a
+  ;;; goal took of a module's clauses, or of a file's that this transaction
+  ;;; loaded, no row says, and it is kept from the goal's first change on. The
+  ;;; load is the reading of the file and its directives; what its
+  ;;; initialization/1 goals write is the program's, `initialization(main,
+  ;;; main)''s for its whole life (`lrun'). Through 4.2.0 a predicate that a
+  ;;; load had changed was left as the goal left it, and only until the next
+  ;;; rollback.
+  ;;;
+  ;;; ...AND COMES TO THE KNOWLEDGE BASE STILL: the rows of a file's load
+  ;;; went with the goal's, so its predicates are to be written again, by the
+  ;;; next commit (`coco_wrows' TURN's 2, which only a commit that wrote them
+  ;;; takes away), as is each declaration's row -- that a load's `:- dynamic'
+  ;;; made, and that a name is the program's (`$own:NAME'). Through 4.2.0
+  ;;; neither was: a second process read the library's delete/3 beside the
+  ;;; program's.
   ;;;
   ;;; A call that is open on the predicate keeps the clauses it began with, as
-  ;;; under abolish/1. BIT is `coco_wrows''s.
+  ;;; under abolish/1.
+
+  ;;; the machine whose goal is running: a green task's on its worker's
+  ;;; thread, or the attachment's own where no engine or load runs
   (static)
-  (func coco_zg_turn_note ((coco_zg * z) (size_t pi) (int bit))
+  (func coco_zg_machine ((coco_zg * z)) (out coco_machine *)
+        (return (? (!= coco_refuse_m nil) coco_refuse_m (-> z m))))
+
+  ;;; WHETHER A FILE'S LOAD MAKES THIS CHANGE: a read is under way that no
+  ;;; goal it put off has taken over, on the host's machine or on the one
+  ;;; that is running -- a green task's consult is counted on its own. Through
+  ;;; 4.2.0 the host's was asked alone, and a file consulted inside
+  ;;; async_run/1 went with the next rollback
+  (static)
+  (func coco_zg_loading ((coco_zg * z)) (out int)
+        (let ((coco_machine * m . #'(coco_zg_machine z)))
+          (return (or (> (-> m lreads) (-> m lrun))
+                      (> (-> (-> z m) lreads) (-> (-> z m) lrun))))))
+
+  ;; PI's record, or nil: no memory, or no such predicate
+  (static)
+  (func coco_zg_row_of ((coco_zg * z) (size_t pi)) (out coco_wrows *)
         (let ((coco_store * st . #'(-> z st)))
-          ;; another thread's write is committed where it is made, and one that
-          ;; was refused is taken back by the assert itself
-          (if (not (zg_owns (-> z db))) (return))
-          (if (>= pi (-> st npreds)) (return))
+          (if (>= pi (-> st npreds)) (return nil))
           (if (>= pi (-> st wrcap))
-              (if (not (coco_zg_rows_room st)) (return)))
-          (let ((coco_wrows * r . #'(aof (nth pi (-> st wr)))))
-            (set (-> r turn) (bitor (-> r turn) (? (> (-> (-> z m) lreads) (-> (-> z m) lrun)) 2 bit)))
-            (set (-> z turned) 1))))
+              (if (not (coco_zg_rows_room st)) (return nil)))
+          (return (aof (nth pi (-> st wr))))))
+
+  ;;; A GOAL IS ABOUT TO CHANGE PI (`on_change', lib/kb.cicili). Kept, unless
+  ;;; it is a load's change, or a green worker's: another thread's write is
+  ;;; committed where it is made, one that was refused is taken back by the
+  ;;; assert itself, and a module's clause that worker's goal takes is gone
+  ;;; whatever the owner's transaction comes to
+  (static)
+  (func coco_zg_on_change ((coco_store * st) (void * ctx) (size_t pi) (int what) (size_t i)) (out void)
+        (let ((coco_zg * z . #'(cast (coco_zg *) ctx)) (coco_wrows * r . nil))
+          (if (or (not (-> z write_through)) (>= pi (-> st npreds))) (return))
+          (if (not (zg_owns (-> z db)))
+              (block
+                (if (!= (-> st nundo) 0)
+                    (block
+                      (if (and (== what 1) (< i ($ (coco-pred-at (-> st predp) pi) nclauses)))
+                          (coco_undo_gone st pi (nth i ($ (coco-pred-at (-> st predp) pi) clauses))))
+                      (if (and (== ($ (coco-pred-at (-> st predp) pi) taken) 0)
+                               (and (< pi (-> st wrcap)) (== (bitand ($ (nth pi (-> st wr)) turn) 2) 0)))
+                          (coco_undo_stale st pi))))
+                (return)))
+          (if (coco_zg_loading z) (return))
+          (set r (coco_zg_row_of z pi))
+          (if (or (== r nil)
+                  (not (coco_undo_note st pi
+                                       (or (!= (bitand (-> r turn) 2) 0)
+                                           (!= ($ (coco-pred-at (-> st predp) pi) taken) 0))
+                                       what i)))
+              (block (coco_oom (coco_zg_machine z)) (return)))
+          (set (-> r turn) (bitor (-> r turn) 1))
+          (set (-> z turned) 1)))
+
+  ;;; PI WAS CHANGED, the write hooks say. A load's change is the program's
+  ;;; text, and what a goal had done to the predicate before it in the same
+  ;;; transaction stays with it: nothing says any more which was whose. So
+  ;;; does a goal's that no `on_change' told of
+  (static)
+  (func coco_zg_turn_note ((coco_zg * z) (size_t pi))
+        (if (not (zg_owns (-> z db))) (return))
+        (let ((coco_wrows * r . #'(coco_zg_row_of z pi)))
+          (if (== r nil) (return))
+          (if (or (coco_zg_loading z) (== (bitand (-> r turn) 1) 0))
+              (block
+                (coco_undo_free (-> z st) pi)
+                (set (-> r turn) (bitor (bitand (-> r turn) -2) 2))))
+          (set (-> z turned) 1)))
+
+  ;;; ...and a declaration's row was written, BIT 8 or 32
+  (static)
+  (func coco_zg_turn_said ((coco_zg * z) (size_t pi) (int bit))
+        (if (not (zg_owns (-> z db))) (return))
+        (let ((coco_wrows * r . #'(coco_zg_row_of z pi)))
+          (if (== r nil) (return))
+          (set (-> r turn) (bitor (-> r turn) bit))
+          (set (-> z turned) 1)))
+
+  ;; whether the knowledge base says that PI's name is the program's: ON 1 it
+  ;; does from here on, 0 it does no more, -1 asks
+  (static)
+  (func coco_zg_own_known ((coco_store * st) (size_t pi) (int on)) (out int)
+        (if (or (>= pi (-> st npreds)) (>= pi (-> st wrcap))) (return 0))
+        (let ((coco_wrows * r . #'(aof (nth pi (-> st wr)))))
+          (if (== on 1) (set (-> r turn) (bitor (-> r turn) 128)))
+          (if (== on 0) (set (-> r turn) (bitand (-> r turn) -129)))
+          (return (!= (bitand (-> r turn) 128) 0))))
+
+  ;; whether PI stands on the list of what is to be written
+  (static)
+  (func coco_zg_is_dirty ((coco_zg * z) (size_t pi)) (out int)
+        (for ((size_t i . 0)) (< i (-> z ndirty)) ((++ i))
+          (if (== (nth i (-> z dirty)) pi) (return 1)))
+        (return 0))
 
   (func coco_zg_committed ((coco_zg * z))
         (if (not (-> z turned)) (return))
         (if (not (zg_owns (-> z db))) (return))
-        (let ((coco_store * st . #'(-> z st)))
+        (let ((coco_store * st . #'(-> z st)) (int left . 0))
           (for ((size_t i . 0)) (< i (-> st wrcap)) ((++ i))
-            (set ($ (nth i (-> st wr)) turn) 0))
-          (set (-> z turned) 0)))
+            (let ((coco_wrows * r . #'(aof (nth i (-> st wr)))))
+              (if (!= (bitand (-> r turn) 127) 0)
+                  (block
+                    (coco_undo_free st i)
+                    ;; a load's predicate that this commit did not write is
+                    ;; still to come
+                    (set (-> r turn)
+                         (bitor (bitand (-> r turn) 208)
+                                (? (and (!= (bitand (-> r turn) 2) 0) (coco_zg_is_dirty z i)) 2 0)))
+                    (if (!= (bitand (-> r turn) 127) 0) (set left 1))))))
+          (set (-> z turned) left)))
 
   (func coco_zg_rolled_back ((coco_zg * z))
         (coco_zg_forget_dirty z)
         (if (not (-> z turned)) (return))
         (if (not (zg_owns (-> z db))) (return))
         (with-green-write nil
-         (let ((coco_store * st . #'(-> z st)) (int was . #'(-> z write_through)))
+         (let ((coco_store * st . #'(-> z st)) (int was . #'(-> z write_through)) (int left . 0))
           ;; what goes is told to nobody: the rows are gone already
           (set (-> z write_through) 0)
           (for ((size_t i . 0)) (and (< i (-> st wrcap)) (< i (-> st npreds))) ((++ i))
-            (let ((int turn . #'($ (nth i (-> st wr)) turn))
-                  (coco_pred * p . #'(aof (coco-pred-at (-> st predp) i))))
-              (if (and (and (!= turn 0) (== (bitand turn 2) 0)) (== (-> p taken) 0))
+            (let ((int turn . #'($ (nth i (-> st wr)) turn)) (int next . 0))
+              (if (!= (bitand turn 127) 0)
                   (block
-                    (if (!= (bitand turn 1) 0)
-                        (coco_pred_roll_back st (-> z m) i))
-                    ;; the declaration's row went with the rest, so the next
-                    ;; assert makes another
-                    (if (!= (bitand turn 4) 0)
-                        (block (set (-> p dynamic) 0)
-                               (coco_dynamic_forget (coco_atom_name (-> z m) (-> p name)) (-> p arity))))
-                    (set ($ (nth i (-> st wr)) ok) 0)))))
+                    (if (!= (bitand turn 1) 0) (coco_pred_roll_back st (-> z m) i))
+                    (set next (bitand turn (? (!= (bitand turn 32) 0) 82 210)))
+                    (if (and (!= (bitand turn 2) 0) (not (coco_zg_mark_dirty z i)))
+                        (coco_oom (coco_zg_machine z)))
+                    ;; the declarations' rows went too
+                    (if (!= (bitand turn 8) 0) (set next (bitor next 16)))
+                    (if (!= (bitand turn 32) 0) (set next (bitor next 64)))
+                    (if (!= (bitand next 80) 0) (set (-> z again) 1))
+                    (set ($ (nth i (-> st wr)) turn) next)
+                    (set ($ (nth i (-> st wr)) ok) 0)
+                    (if (!= (bitand next 127) 0) (set left 1))))))
           (set (-> z write_through) was)
-          (coco_zg_committed z))))
+          (set (-> z turned) left))))
+
+  ;;; THE DECLARATIONS A ROLLBACK TOOK FROM THE KNOWLEDGE BASE, WRITTEN AGAIN
+  ;;; (4.2.1), before the clauses of the same flush: withdrawing one takes a
+  ;;; predicate's rows with it. That a name is the program's is said of a
+  ;;; definition: where the rollback took that too, the name is the library's
+  ;;; again, and it is said when the program defines it next. 1, or 0 refused
+  (static)
+  (func coco_zg_say_again ((coco_zg * z)) (out int)
+        (if (not (-> z again)) (return 1))
+        (let ((coco_store * st . #'(-> z st)) (int left . 0))
+          (for ((size_t i . 0)) (and (< i (-> st wrcap)) (< i (-> st npreds))) ((++ i))
+            (let ((int turn . #'($ (nth i (-> st wr)) turn)))
+              (if (!= (bitand turn 80) 0)
+                  (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) i))))
+                    (if (!= (bitand turn 16) 0)
+                        (block
+                          (if (not (coco_zg_say_dynamic z i)) (return 0))
+                          (set turn (bitor (bitand turn -17) 8))))
+                    (if (!= (bitand turn 64) 0)
+                        (let ((int gone . #'(!= (bitand (-> p pattrs) 16384) 0)))
+                          (cond
+                            ((== (-> p taken) 0) (set turn (bitand turn -65)))
+                            ((or gone (or (-> p dynamic) (or (!= (-> p declared) 0) (coco_pred_kb p))))
+                             (block
+                               (if (not (coco_zg_own st (-> st ctx) (coco_atom_name (-> z m) (-> p name))
+                                                     (-> p arity) (not gone)))
+                                   (return 0))
+                               (set turn (bitor (bitand turn -65) (? gone 32 160)))))
+                            (#t (set left 1)))))
+                    (set ($ (nth i (-> st wr)) turn) turn)
+                    (set (-> z turned) 1)))))
+          (set (-> z again) left)
+          (return 1)))
 
   (static)
   (func coco_zg_rows ((coco_zg * z) (size_t pi) (int act) (i64 arg)) (out int)
@@ -754,6 +902,14 @@
             ;; known no more until this sync has written all it means to
             (coco_zg_rows z pi 3 0)
 
+            ;; ROWS OF A NAME THE PROGRAM TOOK SAY WHOSE IT IS (4.2.1): the
+            ;; name was told where the definition was written (`coco_own_tell'),
+            ;; and a module's, an `-s' file's, is written nowhere. Its goals'
+            ;; rows are, and through 4.2.0 the next process joined them to the
+            ;; library's clauses, or, a builtin's name, never called them
+            (if (and (and (!= (-> p taken) 0) (coco_pred_kb p)) (not (coco_zg_own_known st pi -1)))
+                (if (not (coco_zg_own st (-> st ctx) nm ar 1)) (return 0)))
+
             ;; the CLAUSES, not the predicate: `cocolog::forget' would take the
             ;; `:- dynamic' declaration with them, and this runs on every
             ;; assert and every retract
@@ -900,7 +1056,7 @@
                   ;; (3.63.1): asked of every write, batched or not, as the
                   ;; next sync reads it
                   (coco_zg_rows z pi 2 (cast i64 clause))
-                  (coco_zg_turn_note z pi 1)
+                  (coco_zg_turn_note z pi)
                   (if (< pi ($ (cof (-> z st)) npreds))
                       ;; A THREAD THAT IS NOT THE STORE'S NEVER BATCHES: its
                       ;; session's transaction is committed where the write
@@ -950,7 +1106,7 @@
         ;; would write the batch into a transaction it then ends, and the
         ;; rows would never be committed.
         (if (not (zg_owns (-> z db))) (return 1))
-        (let ((int ok . 1))
+        (let ((int ok . #'(coco_zg_say_again z)))
           ;; the count is cleared FIRST, and that is not tidiness: a sync
           ;; writes clauses through `zg_call', and anything the write path
           ;; notices would otherwise be appended to the list this loop is
@@ -975,9 +1131,11 @@
         (return (cast (coco_zg *) (-> st ctx))))
 
   (func coco_zg_batch ((coco_zg * z) (int on)) (out int)
+        ;; what is on the list already is a load's that a rollback took from
+        ;; the knowledge base, to be written with this turn's (4.2.1): through
+        ;; 4.2.0 the list was emptied here
         (if on
             (block (set (-> z batch) 1)
-                   (set (-> z ndirty) 0)
                    (return 1)))
         (set (-> z batch) 0)
         (let ((int ok . #'(coco_zg_flush z)))
@@ -1086,41 +1244,46 @@
   ;;; so another process's call of it raises existence_error, as this one's
   ;;; does, where its warm would have found the row and failed the call.
   (func coco_zg_on_dynamic ((coco_store * st) (void * ctx) (size_t pi)) (out int)
-        (let ((coco_zg * z . #'(cast (coco_zg *) ctx))
-              (i64 wrote . 0)
-              (const char * proc . "cocolog::declare_dynamic")
-              (const char * what . "declare_dynamic"))
+        (let ((coco_zg * z . #'(cast (coco_zg *) ctx)))
           (if (not (-> z write_through)) (return 1))
           (if (>= pi ($ (cof st) npreds)) (return 0))
           ;; a declaration, or its withdrawal and the rows with it: what
           ;; the rows hold is asked again at the next write (3.63.1)
           (coco_zg_rows z pi 3 0)
-          ;; A FAILURE NAMES THE PROCEDURE AS THE HOOK'S OTHER CALLS DO,
-          ;; without its package (3.36.1: 3.36.0 said
-          ;; `cocolog::declare_dynamic', and test/store-lock.pl went red)
-          (if (not ($ (coco-pred-at (-> st predp) pi) dynamic))
-              (block (set proc "cocolog::forget") (set what "forget")
-                     (coco_zg_turn_note z pi 1))
-            ;; (a load's declaration is the program's text, and no clause)
-            (if (<= (-> (-> z m) lreads) (-> (-> z m) lrun)) (coco_zg_turn_note z pi 4)))
-          (if (not (zg_call (-> z db) proc))
-              (return (coco_zg_dynamic_fail st z what)))
-          (if (not (zg_write_string (-> z db) (-> z kb)))
-              (return (coco_zg_dynamic_fail st z "kb")))
-          (if (not (zg_write_string (-> z db)
-                                    (coco_atom_name (-> z m)
-                                                  ($ (coco-pred-at (-> st predp) pi) name))))
-              (return (coco_zg_dynamic_fail st z "name")))
-          (if (not (zg_write_int (-> z db)
-                                 (cast i32 ($ (coco-pred-at (-> st predp) pi) arity))))
-              (return (coco_zg_dynamic_fail st z "arity")))
-          (if (not (coco_zg_finish z (aof wrote)))
-              (return (coco_zg_dynamic_fail st z what)))
+          ;; a load's is the program's text, and is said again after a
+          ;; rollback (4.2.1); a goal's went into what the rollback gives
+          ;; back before it was made (`coco_zg_on_change')
+          (if (coco_zg_loading z)
+              (block
+                (if (not ($ (coco-pred-at (-> st predp) pi) dynamic)) (coco_zg_turn_note z pi))
+                (coco_zg_turn_said z pi 8)))
+          (if (not (coco_zg_say_dynamic z pi)) (return 0))
           ;; A THREAD THAT IS NOT THE STORE'S COMMITS ITS OWN WRITE: its
           ;; session has a transaction of its own (a green worker's), and
           ;; the load's commit runs on the owner's.
           (if (not (zg_owns (-> z db)))
               (if (not (zg_commit (-> z db))) (return (coco_zg_dynamic_fail st z "commit"))))
+          (return 1)))
+
+  ;;; PI's declaration's row, as PI is: made, or taken away. 1, or 0 refused.
+  ;;; A FAILURE NAMES THE PROCEDURE AS THE HOOK'S OTHER CALLS DO, without its
+  ;;; package (3.36.1: 3.36.0 said `cocolog::declare_dynamic', and
+  ;;; test/store-lock.pl went red)
+  (static)
+  (func coco_zg_say_dynamic ((coco_zg * z) (size_t pi)) (out int)
+        (let ((coco_store * st . #'(-> z st)) (i64 wrote . 0)
+              (coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (const char * what . #'(? (-> p dynamic) "declare_dynamic" "forget")))
+          (if (not (zg_call (-> z db) (? (-> p dynamic) "cocolog::declare_dynamic" "cocolog::forget")))
+              (return (coco_zg_dynamic_fail st z what)))
+          (if (not (zg_write_string (-> z db) (-> z kb)))
+              (return (coco_zg_dynamic_fail st z "kb")))
+          (if (not (zg_write_string (-> z db) (coco_atom_name (-> z m) (-> p name))))
+              (return (coco_zg_dynamic_fail st z "name")))
+          (if (not (zg_write_int (-> z db) (cast i32 (-> p arity))))
+              (return (coco_zg_dynamic_fail st z "arity")))
+          (if (not (coco_zg_finish z (aof wrote)))
+              (return (coco_zg_dynamic_fail st z what)))
           (return 1)))
 
   ;;; ---- the names the program took (4.0.0) ------------------------------
@@ -1193,6 +1356,9 @@
           (if (not (zg_owns (-> z db)))
               (if (not (zg_commit (-> z db))) (return (coco_zg_dynamic_fail st z "commit"))))
           (if on (coco_zg_own_keep name arity))
+          ;; a rollback takes the row (4.2.1, `coco_zg_say_again')
+          (coco_zg_turn_said z (coco_pred_find st (coco_intern (-> z m) name) arity) 32)
+          (coco_zg_own_known st (coco_pred_find st (coco_intern (-> z m) name) arity) on)
           (return 1)))
 
   ;;; THE NAMES THE KNOWLEDGE BASE'S PROGRAM TOOK, as a store's first query
@@ -1343,7 +1509,7 @@
           (if (not (-> z write_through)) (return 1))
           ;; a clause gone: the rows are the whole predicate again (3.63.1)
           (coco_zg_rows z pi 3 0)
-          (coco_zg_turn_note z pi 1)
+          (coco_zg_turn_note z pi)
           (if (and (-> z batch) (zg_owns (-> z db)))
               (return (coco_zg_mark_dirty z pi)))
           (if (not (coco_zg_sync_pred z pi)) (return 0))

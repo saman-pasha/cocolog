@@ -814,6 +814,7 @@
                       ((== taken 0) (block (set first ix) (set fspan span)))
                       ((== taken 1)
                        (block
+                         (coco-note-change pi 2 0)
                          (set era (coco_tomb_open st m pi))
                          (if (== era 0)
                              (block
@@ -835,6 +836,10 @@
             (set (-> p dynamic) 1)
             (if tell (set (nth 0 (-> st write_err)) (cast char 0)))
             (coco-retract-told (coco_ra_unkill p cend era))
+            ;; with_local_clauses/1's are given back by no rollback (4.2.1)
+            (if (and (!= (-> st nundo) 0) (coco_store_is_muted st))
+                (for ((size_t i . 0)) (< i (cast size_t cend)) ((++ i))
+                  (if (== (nth i (-> p tomb)) era) (coco_undo_gone st pi (nth i (-> p clauses))))))
             ;; swept where no call is open and they are due (3.78.15,
             ;; `coco-tomb-due'), as one match's death is
             (if (coco-tomb-due p) (coco_tomb_try_sweep st m pi))
@@ -1313,6 +1318,7 @@
                  (let ((int lib . 0))
                   (if (not (coco_pred_ensure st ap)) (return (coco_fetch_error e)))
                   (set lib (and ($ (coco-pred-at (-> st predp) ap) library) (not ($ (coco-pred-at (-> st predp) ap) own))))
+                  (coco-note-change ap (? lib 0 2) 0)
                   (coco_pred_forget_where st m ap 0 (? lib 3 4))
                   (coco_store_maybe_compact st m)
                   (if (and (not lib) (< (coco_pred_undeclare st ap) 0))
@@ -2529,6 +2535,18 @@
                                   (if (and (< (-> c clause_ix) at) (!= (-> c cend) 4294967295)
                                            (> (cast size_t (-> c cend)) at))
                                       (set n (+ n 1))))
+                                 ;; every place moved (4.2.1, `coco_undo_merge'):
+                                 ;; AT the address of where each clause stands
+                                 ;; now, and the frame ends behind the last it
+                                 ;; had
+                                 ((== act 4)
+                                  (let ((size_t * map . #'(cast (size_t *) at)))
+                                    (set n open)
+                                    (if (!= (-> c cend) 4294967295)
+                                        (block
+                                          (if (> (-> c cend) 0)
+                                              (set (-> c cend) (cast u32 (+ (nth (- (cast size_t (-> c cend)) 1) map) 1))))
+                                          (set (-> c clause_ix) (nth (-> c clause_ix) map))))))
                                  (#t
                                   (set n open)
                                   (if (>= (-> c clause_ix) at)

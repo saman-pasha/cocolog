@@ -156,11 +156,24 @@ that entry has the detail.
 - **The outbox's key is not UNIQUE** (3.82.0): two transactions that put one key
   at one moment both write it, in this release too. The vacuum does not count
   them, and `cocolog outbox` lists both.
-- **A rollback leaves what a file's load changed in the same transaction**
-  (4.2.0): a fact of a file that was consulted since the last commit, and what a
-  goal did to it since, stay in the program's memory, and come to the store with
-  the predicate's next change. So does what a goal did to a predicate whose name
-  the program took from the system or a library.
+- **Two sessions that write one predicate at the same moment** (every release;
+  measured on 4.1.1, 4.2.0 and 4.2.1). A commit writes a predicate back WHOLE,
+  from the session's own copy, so of two whose copies are of the same moment one
+  takes the other's rows away, and the rows that neither saw go are there twice.
+  Forty visitors who each `assertz(order(N))` at once against
+  `concurrency(thread(4))` are all answered 200, and the store keeps 36 to 39 of
+  the orders in 1 300 to 3 000 rows; two threads that commit twelve facts each
+  leave twelve or thirteen. One session at a time is right, and so are sessions
+  that write different predicates, and tasks of one green world whose writes are
+  assertz/1 alone (they write their own rows, 3.63.1). Until it is cured: one
+  writer a predicate -- a server that takes one request at a time, or a predicate
+  a session -- or `zigurat_call/2,3` of a procedure, which writes one row. The
+  cure is for a clause to know its row, a commit to delete and insert what it
+  changed alone, and one whose row another session took to be refused.
+- **What a file's load changed is no part of the turn** (4.2.1): a program that
+  consults a file and rolls back has the file's clauses still, and they come to
+  the store with its next commit. So do flags and nb_setval/2's globals stay,
+  and what a goal asserts inside with_local_clauses/1.
 - **`vacuum_kb/0,1`** (3.63.1). It still flushes the host's dirty list
   before its pass (`coco_zg_vacuum` in lib/zigurat-kb.cicili). A green task
   that then changes a predicate the turn changed, by anything but an

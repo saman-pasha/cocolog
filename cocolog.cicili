@@ -480,7 +480,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.2.0"))
+  (func coco_version_text () (out const char *) (return "4.2.1"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -952,11 +952,13 @@
           (if (== k nil) (return 1))
           (if (!= db nil)
               (if ok
-                  (if (not (zg_commit db))
+                  ;; (what a rollback of the run's own left to be written again
+                  ;; is written with it, 4.2.1: this store batches nothing)
+                  (if (not (and (coco_zg_batch (aof (-> k z)) 0) (zg_commit db)))
                       (block
                         (set kept 0)
                         (if (!= why nil) (snprintf why whylen "%s" (zg_error db)))))
-                (zg_rollback db)))
+                (block (batch_drop (aof (-> k z)) 1) (zg_rollback db))))
           (if (!= db nil) (zg_close db))
           ;; back to whoever had it, which is null unless this was nested
           (set db (-> k prev))

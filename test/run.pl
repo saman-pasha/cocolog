@@ -254,14 +254,19 @@ raised_tail(_, Text) :-
 %%           finds the store of before or of after, and nothing between
 %%   rollback  what a rollback takes from the store it takes from the program;
 %%           a run_isolated/2's transaction is its own; a disk that refuses a
-%%           commit, and the dispatcher, the visitor and the turn after it (4.2.0)
+%%           commit, and the dispatcher, the visitor and the turn after it (4.2.0);
+%%           and the program's text is as it was, random changes held to a
+%%           model (4.2.1)
+%%   turns   a suspended machine's turns ending inside a findall/3, a
+%%           forall/2 and their kin (4.2.1): the answers `run' finds, and
+%%           what they write written once
 pl_names([files, trace, backtrace, cyclic, window, journal, vacuum, repl, script, tunnel, reconsult, tensors,
           'torch-graph', 'torch-grad', 'torch-replay', tensorflow, library, bigint,
           'zigurat-lib', tcp, engine, errors, gc, meter, thread, process, text, regex, os, signal, async, kbs, http,
           curl, ray, clay, stream, numpy, opencv, hex, astar, andpar, serialize, flowchart, flowdebug, httpd, 'httpd-tls', websocket, crypto,
           cowork,
           tls, 'zigurat-tls', tutorials, colab, lint, static, argv, string, units, langs, tokens,
-          directives, groups, distribute, replicate, standby, ruler, template, rationals, 'store-lock', 'store-kill', rollback]).
+          directives, groups, distribute, replicate, standby, ruler, template, rationals, 'store-lock', 'store-kill', rollback, turns]).
 
 pl_cases(Only, Red0, Red) :-
     pl_names(All),

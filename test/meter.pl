@@ -26,18 +26,18 @@
 %%
 %%   AND EVERY LAW `call_limited/3' HAS, this one has too, because it is the
 %%   same engine call underneath: the ceiling narrows to what an outer
-%%   budget has left, a limit below 1 is a domain error rather than
+%%   one has left, a limit below 1 is a domain error rather than
 %%   "unlimited", bindings survive only a success, and an exception inside
 %%   is an exception outside -- with the composition that makes a throwing
 %%   goal chargeable (a `catch/3' INSIDE the meter) checked beside it.
 %%
 %%     cocolog -s test/meter.pl        from the checkout root
 %%
-%% ONE PROCESS FOR FOURTEEN CHECKS, where test/meter.sh spawned one per
+%% ONE PROCESS FOR MOST CHECKS, where test/meter.sh spawned one per
 %% check. Two children remain because they ARE the claim -- two processes
 %% that share nothing but the goal -- and one because `step' is the only
-%% thing that sets an outer budget, and `--embed' on a scratch directory is
-%% the one without a server.
+%% thing that gives turns, and `--embed' on a scratch directory is the one
+%% without a server.
 
 :- use_module('test/prelude.pl').
 
@@ -124,24 +124,30 @@ throwing :-
     check('a catch INSIDE the meter makes a throwing goal chargeable', G2, 'true-counted').
 
 outer_budget :-
-    section('the outer budget narrows the meter too'),
-    %% A metered goal inside a metered turn cannot buy its way out of the
-    %% turn's budget: the ceiling is the LOWER of the two, and the count comes
-    %% back accordingly. `step' is the only thing that sets an outer budget,
-    %% and `--embed' is one without a server.
+    section('an outer ceiling narrows the meter too, and a turn is none'),
+    %% A metered goal inside a fenced one cannot buy its way out of the fence:
+    %% the ceiling is the LOWER of the two.
+    written(( statistics(inferences, I0),
+              call_limited(call_metered((between(1, 100000000, _), fail), 100000000, _, _), 3000, R0),
+              statistics(inferences, I1), ( I1 - I0 < 4000 -> W0 = narrowed ; W0 = ran_on ) ), R0-W0, G0),
+    check('an outer ceiling of 3000 narrows an inner one of 100 million', G0, 'inference_limit_exceeded-narrowed'),
+    %% A turn's `--steps' is no ceiling (4.2.1): the goal runs to its own, and
+    %% the turn ends with the step after it. Through 4.2.0 the turn stopped it
+    %% and the next began it again. `step' gives turns, and `--embed' is one
+    %% without a server.
     scratch(D),
     atom_concat(D, '/meterkb', KB),
     make_directory(KB),
     cocolog(C),
-    sh_join(['timeout 60 ', C, ' --embed ', KB, ' start metered "call_metered((between(1,100000000,_), fail), 100000000, U, R), write(answer(R-U)), nl" >/dev/null 2>&1'], Start),
+    sh_join(['timeout 60 ', C, ' --embed ', KB, ' start metered "call_metered((between(1,100000000,_), fail), 50000, U, R), write(answer(R-U)), nl" >/dev/null 2>&1'], Start),
     (   sh_exit(Start, 0)
     ->  sh_join(['timeout 120 ', C, ' --embed ', KB, ' --steps 3000 step metered 2>&1'], Step),
         proc_run(Step, 120000, Out, _),
         (   re_first_atom('suspended at [0-9]+', Out, At)
-        ->  ( re_match('suspended at 3[0-9]{3}$', At) -> W = narrowed ; W = At )
+        ->  ( re_match('suspended at 500[0-9]{2}$', At) -> W = its_own ; W = At )
         ;   W = no_suspension_line
         ),
-        check('an outer budget of 3000 narrows an inner ceiling of 100 million', W, narrowed)
+        check('a goal metered inside a turn of 3000 runs to its own ceiling', W, its_own)
     ;   check('could start a machine in the scratch store', failed, started)
     ),
     shl(['rm -rf ', D]).

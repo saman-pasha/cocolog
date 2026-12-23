@@ -212,23 +212,23 @@ the_fence :-
     check('a catch within the goal still works normally', G8, true).
 
 outer_budget(D) :-
-    %% THE CEILING NARROWS, NEVER WIDENS. An inner limit of 100 million inside
-    %% an outer budget of 3000 gets the 3000 -- otherwise a fenced goal would
-    %% be a way AROUND the outer budget rather than a limit under it. Needs a
-    %% database, because `step' is the only thing that sets an outer budget,
-    %% and --embed is one without a server.
+    %% A CEILING NARROWS WHAT IS INSIDE IT, and a turn is no ceiling (4.2.1): a
+    %% goal fenced at 50 000 inside a turn of 3000 runs to its fence, and the
+    %% turn ends with the step after it. Through 4.2.0 the turn stopped it at
+    %% 3000 and the next began it again, so a fence wider than a turn was never
+    %% reached by `work'. Needs a database, because `step' is the only thing
+    %% that gives turns, and --embed is one without a server.
     atom_concat(D, '/fencekb', KB), make_directory(KB),
     cocolog(C),
-    sh_join(['timeout 60 ', C, ' --embed ', KB, ' start fencer "call_limited((between(1,100000000,_), fail), 100000000, R), write(r(R)), nl" >/dev/null 2>&1'], Start),
+    sh_join(['timeout 60 ', C, ' --embed ', KB, ' start fencer "call_limited((between(1,100000000,_), fail), 50000, R), write(r(R)), nl" >/dev/null 2>&1'], Start),
     (   sh_exit(Start, 0)
     ->  sh_join(['timeout 120 ', C, ' --embed ', KB, ' --steps 3000 step fencer 2>&1'], Step),
         proc_run(Step, 120000, Out1, _),
-        %% 3002 rather than 100000000: without the narrowing this runs for minutes
         (   re_first_atom('suspended at [0-9]+', Out1, At1)
-        ->  ( re_match('suspended at 3[0-9]{3}$', At1) -> W1 = narrowed ; W1 = At1 )
+        ->  ( re_match('suspended at 500[0-9]{2}$', At1) -> W1 = its_own ; W1 = At1 )
         ;   W1 = no_suspension_line
         ),
-        check('an outer budget narrows an inner ceiling', W1, narrowed),
+        check('a goal fenced inside a turn runs to its own ceiling', W1, its_own),
         sh_join(['timeout 120 ', C, ' --embed ', KB, ' --steps 5000 finish fencer 2>&1'], Finish),
         proc_run(Finish, 120000, Out2, _),
         ( re_first_atom('r\\(inference_limit_exceeded\\)', Out2, W2) -> true ; W2 = none ),

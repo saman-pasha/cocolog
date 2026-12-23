@@ -291,10 +291,11 @@ process and who else can see it.
 - `zigurat_rollback/0` takes back what goals asserted and retracted since the
   last commit, in the store and in the program's memory. A commit the store
   refused raises, and the store commits nothing more until you roll back: do
-  the turn's work again from its start. One exception: a predicate that the
-  file being run holds clauses of keeps what goals changed in it until the first
-  commit after the load, so keep the facts a program changes in predicates its
-  file has no clauses of (`:- dynamic seen/1.` is no clause).
+  the turn's work again from its start. The program's text is as it was: a fact
+  of its file that a goal retracted is back. Flags and nb_setval/2's globals stay.
+- Two sessions that write the SAME predicate at the same moment lose and double
+  each other's facts: a commit writes the whole predicate. Give a predicate one
+  writer (a server that takes one request at a time, a predicate a worker).
 - `run_isolated/2` has a transaction of its own: its failure takes back nothing
   of its caller's, and its commit keeps nothing of it.
 - A writing process rewrites the whole predicate and the old rows stay dead
