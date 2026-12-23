@@ -201,6 +201,9 @@ standbys(D, Port, Port2) :-
     ;   standby_up(D, s, Port, '', Pid, Status),
         (   Status == up
         ->  mirror(D, Port, Pid),
+            apart(D, Port),
+            first_cut(D, Port2),
+            thousands(D, Port),
             silent(D, Port),
             killed_primary(D, Port),
             promotion(D, Port, Port2),
@@ -276,6 +279,85 @@ mirror(D, Port, Pid) :-
     proc_stop(Pid14),
     same_store(D, P, S, Same16),
     check('  and the two dump the same bytes', Same16, same).
+
+%% REPLICATE OFF, COMMITS, AND REPLICATE AGAIN (4.1.0). The commits made in
+%% between are shipped to nobody and counted by nobody, so the counts of the
+%% two stores met again as equal: through 4.0.6 the verb said that the store
+%% commits nothing its standby does not hold first, and those five were on the
+%% primary alone for ever
+apart(D, Port) :-
+    section('replicate off, five commits, and replicate again: the standby has them'),
+    store(D, p, P),
+    store(D, s, S),
+    standby_up(D, s, Port, '', Pid1, St1),
+    check('the standby is up', St1, up),
+    run(P, 'replicate off', _, X2),
+    check('replicate off', X2, 0),
+    findall(X, ( between(1, 5, I), sh_join(['query "assertz(apart(', I, '))"'], Q), run(P, Q, _, X) ), Xs),
+    check('  five commits, to nobody', Xs, [0, 0, 0, 0, 0]),
+    run(P, ['replicate 127.0.0.1:', Port], _, X3),
+    check('replicate again', X3, 0),
+    run(P, 'query "assertz(apart(6))"', _, X4),
+    check('  and one more', X4, 0),
+    proc_stop(Pid1),
+    same_store(D, P, S, Same5),
+    check('  the two dump the same bytes', Same5, same).
+
+%% THE FIRST REPLICATE REFUSED PART WAY (4.1.0): the standby has taken the store
+%% and follows it by its new name, and the primary's disk refuses to count that.
+%% Through 4.0.6 the name was put back to none, and the standby refused the store
+%% it had come from for ever: `this standby follows store ...'
+first_cut(D, Port) :-
+    section('a first replicate cut after the standby took the store: the next one goes through'),
+    (   shim(D, cut, Shim)
+    ->  store(D, r, Q),
+        run(Q, 'query "assertz(q(1))"', _, X1),
+        check('a store of its own', X1, 0),
+        standby_up(D, rs, Port, '', Pid, St),
+        check('and a standby', St, up),
+        sh_join([D, '/r-full'], Full),
+        shl(['touch ', Full]),
+        sh_join(['LD_PRELOAD=', Shim, ' CUT_FULL=', Full], Env),
+        sh_join(['replicate 127.0.0.1:', Port], Verb),
+        run_env(Q, Env, Verb, O2, X2),
+        shl(['rm -f ', Full]),
+        refused(X2, R2),
+        check('its disk refuses to count what the standby took', R2, refused),
+        has('  and it says so', 'nothing was changed', O2),
+        run(Q, Verb, O3, X3),
+        ( X3 =:= 0 -> R3 = goes ; R3 = O3 ),
+        check('asked again', R3, goes),
+        run(Q, 'query "assertz(q(2))"', _, X4),
+        check('  and a commit after it', X4, 0),
+        proc_stop(Pid),
+        store(D, rs, QS),
+        same_store(D, Q, QS, Same),
+        check('  the two dump the same bytes', Same, same)
+    ;   true
+    ).
+
+%% A SHARED COMMIT COSTS WHAT IT COST (4.1.0). The count of them is one row, and
+%% each leaves its last version behind for the next to walk past: the first
+%% build's three thousandth commit took three times the first's time, here and on
+%% the standby, which nobody can vacuum while it serves
+thousands(D, Port) :-
+    section('three thousand shared commits: the last cost what the first did'),
+    store(D, p, P),
+    standby_up(D, s, Port, '', Pid, St),
+    check('the standby is up', St, up),
+    sh_join([D, '/many.pl'], File),
+    fixture(File,
+            [ 'many :- forall(between(1, 6, K), ( statistics(cputime, T0), ( between(1, 500, I), atomic_list_concat([m, K, x, I], N), F =.. [N, I], assertz(F), zigurat_commit, fail ; true ), statistics(cputime, T1), T is T1 - T0, write(T), nl )).' ]),
+    run(P, ['run ', File, ' many'], Out, X),
+    check('they are committed', X, 0),
+    atomic_list_concat(Ls, '\n', Out),
+    findall(T, ( member(L, Ls), catch(atom_number(L, T), _, fail) ), Ts),
+    (   Ts = [First|_], last(Ts, Last), First > 0
+    ->  R is Last / First, ( R < 1.8 -> Got = alike ; Got = R )
+    ;   Got = Out
+    ),
+    check('the last five hundred took the time of the first', Got, alike),
+    proc_stop(Pid).
 
 %% A CONNECTION THAT SAYS NOTHING -- what a primary whose host died leaves
 %% open -- holds the standby half its wait at most (COCOLOG_STANDBY_WAIT=4

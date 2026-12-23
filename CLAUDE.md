@@ -115,7 +115,9 @@ cocolog 4.0.4 needs; `auto_commit(true)` kept with the connection, a call whose
 commit fails said to have failed -- 1.0.10; a walk of a tree index that a split,
 a vacuum or a drop met in its window gone down again from the root, a statement
 shown no row it inserts itself, and a turn at `SERIALIZABLE` that ends with its
-transaction -- 1.0.11). After touching it: rebuild it, then `make schema` here. A change to
+transaction -- 1.0.11; a WHERE that says the same by a key and without one --
+1.0.12; a journal, so that a machine's stop leaves the last commit, and a commit
+the disk refuses refused -- 1.1.0, which cocolog 4.1.0 needs). After touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and
@@ -819,8 +821,11 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     whole. **Strict**: a primary whose standby does not answer commits
     nothing (`COCOLOG_STANDBY_WAIT`, 60 s), which is what fences an old
     primary after `promote` (a new store name, following none). A standby's
-    store takes no commit but its primary's. The state is DIR/replica,
-    written after the commit (behind, never ahead). What is shipped is what
+    store takes no commit but its primary's. Who it is and whom it follows is
+    DIR/replica; how many commits it has shared is a row, written in each
+    (4.1.0, `ce_repl_count`, its old versions taken every 256,
+    `ce_repl_tidy`). **`replicate` always sends the whole store**: commits made
+    after `replicate off` are counted by nobody. What is shipped is what
     each transaction WROTE, kept as it writes (`ce-ins`, `ce-upd`, `ce-del`
     at every write site; `ce_cap`, thread-local): **a new write in the
     embedded store goes through the capture macros**, and **a new table
@@ -1279,7 +1284,34 @@ expansion can be read.
   the three goes through those. test/cut.c kills at a chosen write: `LD_PRELOAD
   =cut.so CUT_N=k` (`CUT_HALF=1` half of it, `CUT_LENGTH=1` counting only where a
   file grows or is cut back, `CUT_REPORT=1` the count), and works on a server
-  too. A machine that stops is not covered (NOTDONE.md).
+  too.
+* **An embedded store has a journal, DIR/journal.bin, and a machine that stops
+  leaves what a kill leaves** (4.1.0, ZiguratIP 1.1.0's StreamIO/
+  storejournal.hpp, whose rules are at its head; test/store-kill.pl kills and
+  stops at every write, `CUT_STOP=s`; the engine's `journal-check.cpp`). The
+  two files are one private image a process, written from it at a checkpoint
+  (64 MB, `ZIGURATIP_JOURNAL_LIMIT`) and at the close; `ZIGURATIP_JOURNAL=0`
+  maps them shared as before. What a session must keep:
+  - **hexmap.bin, data.bin, journal.bin and byteorder.bin are one store**: a
+    copy of a store takes all of them, and one without its journal after a
+    kill is refused (byteorder.bin says `JOURNAL`), as is a backup's beside a
+    journal of another. A new file of the store that is written in place goes
+    through `store_mark_write`, or a stop can empty it.
+  - **A commit can be refused by the disk, and a refused commit holds every
+    one after it until a rollback** (`ce_refused` 2, embed/embed.cicili): a
+    host that goes on after `commit failed` calls `zg_rollback` first, a
+    library that commits for itself rolls back and rethrows (`ob_commit` in
+    library/outbox.pl). `CUT_FULL=FILE` refuses a commit's write while FILE
+    is there.
+  - **A path kept past the open is made from `ce_home`**, never from the name
+    the store was given: working_directory/2 moves the process.
+  - **A count or a fact that must agree with the rows is a row, written in
+    their transaction**, never a file beside the store nor a sequence, which
+    a checkpoint may put on the disk without the commit
+    (`COCOLOG::REPLICA`).
+  - After a change to a StreamIO header of ZiguratIP, its `make` relinks and
+    does not compile again: `make clean` first, or the libraries read each
+    other's classes at the wrong places (a contention test ten checks red).
 * **A clause must fit one page** (65536 on a store made since 1.10.0 and
   ZiguratIP 1.0.0, 8192 on an older one, ~8014 characters there): the store
   sets `clause_max = page - 190 - len(kb)` and `assertz/1` raises

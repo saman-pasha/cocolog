@@ -142,6 +142,11 @@ that entry has the detail.
     list alone.
   - A growth given less than it asked for stops the engine at its next
     step. So an assert whose row was already written can raise afterwards.
+- **What a machine's stop may still take** (4.1.0). A store has a journal since
+  4.1.0 and is as it was at the last commit. Not covered: a disk that says it has
+  synced when it has not, a block the disk itself loses, a store opened with
+  `ZIGURATIP_JOURNAL=0`, and on macOS the last commits before the stop, whose
+  sync there is a barrier: the store is whole, as it was some moments before.
 - **What ZiguratIP 1.0.11 leaves** (4.0.6). Two sessions that write one row are
   put right (STATUS.md, 4.0.4), and so are the claims here. What is left of what
   was found on the way is older than that work, and the engine is the owner's, so
@@ -150,11 +155,6 @@ that entry has the detail.
     of one key, made before 4.0.4 are two rows still: which of them is right is
     not in the store. A machine or an outbox row with a twin is listed twice
     (`cocolog list`, `cocolog outbox`).
-  - **A machine that stops** (its power gone, its kernel dead) is not a killed
-    process. A commit that returned is on the disk. But the kernel writes the
-    other pages in any order, so an index in the middle of a change can be left
-    in pieces with nothing to say so. `cocolog vacuum` builds every index from
-    its rows and puts such a store right.
 - **`vacuum_kb/0,1`** (3.63.1). It still flushes the host's dirty list
   before its pass (`coco_zg_vacuum` in lib/zigurat-kb.cicili). A green task
   that then changes a predicate the turn changed, by anything but an

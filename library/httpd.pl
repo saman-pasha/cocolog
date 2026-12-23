@@ -752,7 +752,10 @@ httpd_one(C, Options) :-
 %% AND A PAGE'S zigurat_auto_commit/1 IS ITS REQUEST'S (4.0.5): the connection
 %% is the next visitor's too, whose page may count on both of its writes or
 %% neither.
-httpd_settle(ok)    :- catch(( zigurat_commit,   zigurat_auto_commit(false) ), _, true).
+%%
+%% AND A COMMIT THAT WAS REFUSED IS ROLLED BACK (4.1.0), or the store would
+%% refuse the next visitor's for this one.
+httpd_settle(ok)    :- catch(( zigurat_commit,   zigurat_auto_commit(false) ), _, httpd_settle(broke)).
 httpd_settle(broke) :- catch(( zigurat_rollback, zigurat_auto_commit(false) ), _, true).
 
 httpd_loop(_, _, 0) :- !.

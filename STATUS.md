@@ -28050,3 +28050,70 @@ CHECKED. ZiguratIP's `range-check.cpp`, 68 checks of which 1.0.10 had 28 wrong, 
 its whole build, 2 017 checks. Here: groups, distribute, ruler, standby, replicate,
 store-lock, store-kill, gc, kbs, zigurat-lib, tunnel, zigurat-tls, vacuum, reconsult,
 httpd, script, lint, and the two compiled cases zigurat and shared.
+
+## A store that outlives its machine (4.1.0)
+
+The third of the four: a machine that stops, its power gone or its kernel dead, could
+leave an embedded store, or a server's, with an index in pieces and nothing to say so.
+
+**WHAT WAS WRONG.** The store's two files were mapped shared, and the kernel wrote any
+page of them whenever it liked. After a stop each block was as it had been at some
+moment since the last sync, whatever its neighbours were. A killed process leaves
+nothing of the kind: what it wrote is there, and what it had not written is not, which
+4.0.2 mends.
+
+**A STOP IS A KILL AT THE LAST COMMIT NOW** (ZiguratIP 1.1.0, `StreamIO/
+storejournal.hpp` and `MVCCS-cicili/README.md`, "A machine that stops"). The files are
+one image in the process's memory; a commit writes the lines it changed, with a sum, to
+`DIR/journal.bin` and syncs that one file; the files are written from the image when
+64 MB have gathered and at the close. The open writes what a journal holds into the
+files first. A commit is one sync where it was six, and commits of a row are about twice
+as fast (869 a second for 382). A process that makes one commit and ends takes what it
+took, 21 ms, and so does one that only reads. `ZIGURATIP_JOURNAL=0` maps the files as
+before.
+
+**A COMMIT THE DISK REFUSES IS REFUSED**, where nobody had asked the disk: `the commit
+could not be put on the disk (No space left on device): roll back`.
+
+**FOUR REVIEWS OF IT, EACH CHECKED BY A SECOND READER**, found these before its release.
+Each has a check now that is red without its cure:
+
+- **A refused commit, tried again, was told it stood.** The store rolls back what it
+  refuses, and nobody can put that back: the clauses had been written, the outbox's
+  rows, the program's own calls. `assertz(f(1)), outbox_put(mail, hello),
+  catch(zigurat_commit, _, true), assertz(f(2)), zigurat_commit` kept both facts and no
+  letter. A refusal holds every commit until the program rolls back (`ce_refused`,
+  embed/embed.cicili), as a server does by closing the connection. A standby that did not
+  take a commit had left the same since 3.82.0, and a refused call since 3.62.6. The
+  toplevel, the single-threaded httpd and library(outbox) roll back where one of theirs
+  is refused.
+- **`replicate off`, five commits, and `replicate` again: the standby never had the
+  five.** Nobody counts a commit that is shipped to nobody, so the two counts met again
+  as equal. The verb always sends the whole store now.
+- **The count of shared commits is a row of the store's**, written in the commit it
+  counts: as a line of DIR/replica it was written after it, and a standby killed between
+  the two held a commit that it did not count. Its old versions go every 256 commits; the
+  first build kept them, and the eight thousandth commit took five times the first.
+- **A first `replicate` cut after the standby had taken the store** left it following a
+  name that the primary had thrown away, and refusing the store it had come from for
+  ever. The name is kept before anybody is told it.
+- **A program that leaves the directory its store was named from** (`--embed KB`, then
+  `working_directory/2`): a thread made there read another store of that name, in every
+  release before this one, and the store's mark was not written. The store's place is
+  kept from the root.
+- In the engine: a refused commit that came back after a kill; a store copied into place
+  and used at once; a journal the disk could not read, taken for one that had ended; one
+  beside files that are not its own; a number drawn twice after a kill; and a store
+  closed and opened again by one process, read as it had been.
+
+An older cocolog refuses a store whose journal still holds commits, which is one whose
+last process was killed; open it once with this one.
+
+CHECKED. ZiguratIP: `journal-check.cpp` stops the machine at every call of some hundred
+transactions, 6 500 stops, and its whole build is 3 034 checks; its server's tests. Here
+`store-kill`: seven kinds of work killed at every write, and their machine stopped there
+twice, thirty cuts of each without a journal, and the sections on a disk that refuses and
+on the directory; `standby`: the three on replication; and groups,
+distribute, ruler, replicate, store-lock, vacuum, gc, kbs, zigurat-lib, tunnel,
+zigurat-tls, reconsult, httpd, script, repl, library and lint. The full suite has not been
+run on it.

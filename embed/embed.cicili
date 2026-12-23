@@ -72,6 +72,8 @@
   ;; and the engine holds a binarystream* either way (ZiguratIP,
   ;; StreamIO/mapbuf.hpp has the rules the buffer keeps for the engine)
   (include "StreamIO/mapstream.hpp")
+  ;; and the journal under the two maps (4.1.0)
+  (include "StreamIO/storejournal.hpp")
   (include "StreamIO/bufferstream.hpp")
   (include "StreamIO/textstream.hpp")
 
@@ -139,6 +141,15 @@
   (DEFMACRO define-COCOLOG_OUTBOX_SEQ ()
     '($$$
       (defsequence COCOLOG::OUTBOX_SEQ 1 9223372036854775807 1)))
+  ;; 4.1.0's, and this store's alone, no knowledge base's: the commits it has
+  ;; shared with its standby or its primary, one row, written in the commit it
+  ;; counts (`ce_repl_count')
+  (DEFMACRO define-COCOLOG_REPLICA ()
+    '($$$
+      (deftable COCOLOG::REPLICA ID POS)
+      (defindex IDX_COCOLOG_REPLICA_ID COCOLOG::REPLICA ID 1 65)
+      ))
+  (define-COCOLOG_REPLICA)
   (define-COCOLOG_ANSWERS)
   (define-COCOLOG_ANSWERS_SEQ)
   (define-COCOLOG_HUNGRY)
@@ -348,6 +359,15 @@
   ;; transaction is (the engine's `tl_txn'): a second session on a thread
   ;; -- run_isolated/2's under a query's -- continues the transaction the
   ;; first began, and a refusal in either rolled back both.
+  ;;
+  ;; UNTIL THE PROGRAM ROLLS BACK (4.1.0): 1 noted, 2 a commit has said so.
+  ;; What a refusal takes with it nobody can put back -- the clauses are
+  ;; written, the outbox's rows, the program's own calls -- and a program
+  ;; that caught it and committed again was told the commit stood: `assertz(
+  ;; f(1)), outbox_put(mail, hello), catch(zigurat_commit, _, true), assertz(
+  ;; f(2)), zigurat_commit' over a disk that refused the first kept both
+  ;; facts and no letter. So does a server, whose connection is lost with a
+  ;; refusal; and here a rollback, a reopen or the session's end clears it
   (thread-local) (var int ce_refused . 0)
   (thread-local) (var char ce_refused_why [512])
   ;; AND WHETHER THE TRANSACTION HAS WRITTEN: set by a writing call that
@@ -369,6 +389,12 @@
     (if (and ce_wrote (not ce_refused))
         (block (snprintf ce_refused_why 512 "%s" why)
                (set ce_refused 1))))
+
+  ;;; A COMMIT THAT WAS REFUSED, its transaction rolled back, in the words of
+  ;;; the session's error: no other stands before a rollback
+  (func ce_refused_hold ((const char * why)) (out void)
+    (snprintf ce_refused_why 512 "%s" why)
+    (set ce_refused 2))
 
   (func ce_fail ((CeSess * s) (const char * what)) (out int)
     (snprintf (-> s err) 512 "%s" what)
@@ -1763,6 +1789,7 @@
       (COCOLOG_ANSWERS_truncate (aof ce_mem))
       (COCOLOG_HUNGRY_truncate (aof ce_mem))
       (COCOLOG_OUTBOX_truncate (aof ce_mem))
+      (COCOLOG_REPLICA_truncate (aof ce_mem))
       (COCOLOG_CLAUSES_cursor (aof ce_mem) (cast (void *) (aof live)) vac_clauses_cb)
       (COCOLOG_PROPS_cursor (aof ce_mem) (cast (void *) (aof live)) vac_props_cb)
       (COCOLOG_MACHINES_cursor (aof ce_mem) (cast (void *) (aof live)) vac_machines_cb)
@@ -1913,6 +1940,20 @@
   ;;; not agree (`ce_store_shape'). Nothing here mends a store: what a
   ;;; damaged one has lost is not in it to be found.
   (var char ce_dir [512])
+
+  ;;; AND ITS PLACE, from the root (4.1.0): a program may leave the directory
+  ;;; its store was named from (working_directory/2), and what is opened later
+  ;;; by that name is another directory's -- a thread's own readers, which
+  ;;; answered from a store of the same name that was there, the replica's
+  ;;; file, the journal at the close
+  (var char ce_home [480])
+  ;;; 1, or 0: it does not fit
+  (func ce_home_set ((const char * dir)) (out int)
+    (let ((char cwd [480]) (int n . 0))
+      (if (or (== (nth 0 dir) (cast char 47)) (== nil (getcwd cwd 480)))
+          (set n (snprintf ce_home 480 "%s" dir))
+          (set n (snprintf ce_home 480 "%s/%s" (? (== 0 (strcmp cwd "/")) "" cwd) dir)))
+      (return (and (> n 0) (< n 480)))))
 
   ;;; whether the engine's WHAT says the store's structure does not hold
   (func ce_damage_said ((const char * what)) (out int)
@@ -2223,6 +2264,14 @@
         (ce_buf_i64 b (ce_seq_now k))
         (set k (+ k 1)))))
 
+  ;;; the names in DIR are on the disk
+  (func ce_sync_dir ((const char * dir)) (out int)
+    (let ((int fd . #'(open dir O_RDONLY)) (int ok . 0))
+      (if (< fd 0) (return 0))
+      (set ok (== 0 (fsync fd)))
+      (close fd)
+      (return ok)))
+
   ;; ---- the replica's state -------------------------------------------
   ;;; ROLE `primary', `standby', or `-' for a store that never said;
   ;;; STANDBY the HOST:PORT a primary ships to (`-' none); FOLLOWS the
@@ -2268,9 +2317,78 @@
                     (cast uint64_t (getpid)))))
       (snprintf ce_repl_store 40 "%016llx" (cast ullong x))))
 
-  ;;; DIR/replica read into the state, the defaults where there is none
-  (func ce_repl_load ((const char * dir)) (out void)
-    (let ((char path [600]) (FILE * f . nil) (char line [400]))
+  ;;; THE COUNT IS A ROW OF THE STORE'S (4.1.0), written in the transaction it
+  ;;; counts, so that a store which holds a commit says so and one that does
+  ;;; not does not, whatever ends the process or the machine between the two.
+  ;;; Through 4.0.6 it was a line of DIR/replica, written after the commit: a
+  ;;; standby killed between them held a commit it did not count, its primary
+  ;;; had been told of none and rolled its own back, and the next commit went
+  ;;; in beside it, the two stores in step by their counts and not by their
+  ;;; rows. The row is not shipped, whichever way it changes.
+  (struct ReplicaCtx
+    (member COCOLOG_REPLICA row)
+    (member int got))
+  (func ce_replica_cb ((void * u) (COCOLOG_REPLICA * r)) (out bool)
+    (let ((ReplicaCtx * c . #'(cast (ReplicaCtx *) u)))
+      (set (-> c row) (cof r))
+      (set (-> c got) 1)
+      (return #f)))
+
+  ;;; the count as this thread's transaction sees it, 0 where there is none
+  (func ce_repl_counted () (out int64_t)
+    (let ((ReplicaCtx c))
+      (set ($ c got) 0)
+      (IDX_COCOLOG_REPLICA_ID_equal (aof ce_mem) 1 (cast (void *) (aof c)) ce_replica_cb)
+      (return (? (== ($ c got) 1) ($ ($ c row) POS) 0))))
+
+  ;;; POS, in this thread's transaction, which is about to commit: under
+  ;;; `ce_repl_mx', so that no other has the row in hand. A transaction that
+  ;;; reads as of its beginning (SNAPSHOT, REPEATABLE READ) would be refused a
+  ;;; row another's commit has changed since; it has nothing more to read
+  (func ce_repl_count ((int64_t pos)) (out void)
+    (set (-> (txn) isolation_level) READ_COMMITTED)
+    (ce-again
+      (let ((ReplicaCtx c) (COCOLOG_REPLICA row))
+        (set ($ c got) 0)
+        (IDX_COCOLOG_REPLICA_ID_equal (aof ce_mem) 1 (cast (void *) (aof c)) ce_replica_cb)
+        (set ($ row ID) 1)
+        (set ($ row POS) pos)
+        (if (== ($ c got) 1)
+            (COCOLOG_REPLICA_update (aof ce_mem) (aof ($ c row)) (aof row))
+          (COCOLOG_REPLICA_insert (aof ce_mem) (aof row))))))
+
+  ;;; ITS OLD VERSIONS GO EVERY 256 COMMITS (4.1.0). Each commit leaves one,
+  ;;; and the next walks past them all: 0.15 us a version, so that the eight
+  ;;; thousandth shared commit cost five times the first, on both stores, and a
+  ;;; standby that serves can be vacuumed by nobody else. By the count and not by
+  ;;; the process, whose commits may be few. The commit stands whatever this
+  ;;; meets
+  (func ce_repl_tidy () (out void)
+    (if (!= 0 (% ce_repl_pos 256)) (return))
+    (try (COCOLOG_REPLICA_truncate (aof ce_mem))
+         (catch ((const ZiguratException & e)) (cast void e))
+         (catch ((const std::bad_alloc & e)) (cast void e))))
+
+  ;;; and in one of its own, where no other commit carries it: 1, or 0 with
+  ;;; the row as it was
+  (func ce_repl_count_now ((int64_t pos)) (out int)
+    (let ((int ok . 1))
+      (try
+        (block
+          (ce_begin)
+          (ce_repl_count pos)
+          (commit_transaction (aof ce_mem)))
+        (catch ((const ZiguratException & e)) (cast void e) (set ok 0))
+        (catch ((const std::bad_alloc & e)) (cast void e) (set ok 0)))
+      (if ok (ce_begin) (ce_restart))
+      (return ok)))
+
+  ;;; DIR/replica read into the state, the defaults where there is none, and
+  ;;; the count from its row, in the open's own transaction. 1 where the file
+  ;;; still holds the count, as 4.0.6 and older wrote it, which is put into
+  ;;; the row: the file is written again without it once that is committed
+  (func ce_repl_load ((const char * dir)) (out int)
+    (let ((char path [600]) (FILE * f . nil) (char line [400]) (int counted . 0))
       (set (nth 0 ce_repl_store) (cast char 0))
       (snprintf ce_repl_role 16 "%s" "-")
       (snprintf ce_repl_standby 256 "%s" "-")
@@ -2297,27 +2415,42 @@
                       ((== 0 (strncmp line "follows " 8))
                        (snprintf ce_repl_follows 40 "%s" (+ line 8)))
                       ((== 0 (strncmp line "position " 9))
+                       (set counted 1)
                        (set ce_repl_pos (cast int64_t (strtoll (+ line 9) nil 10)))))))
             (fclose f)))
-      (ce_repl_settle)))
+      (ce_repl_settle)
+      (if counted (ce_repl_count ce_repl_pos)
+        (set ce_repl_pos (ce_repl_counted)))
+      (return counted)))
 
-  ;;; the state into DIR/replica, written whole and renamed over the last:
-  ;;; 1, or 0 when the file would not be written (the next greeting then
-  ;;; finds the count behind, and the standby is sent the whole store)
+  ;;; who it is and whom it follows, into DIR/replica: written whole, synced
+  ;;; and renamed over the last, so that a machine's stop leaves the one or
+  ;;; the other (4.1.0) -- a file it had emptied said the store replicates
+  ;;; with nobody, and its next commit was shipped to none. 1, or 0 when it
+  ;;; would not be written
   (func ce_repl_save () (out int)
-    (let ((char path [600]) (char tmp [620]) (FILE * f . nil) (int ok . 1))
-      (snprintf path 600 "%s/replica" ce_dir)
+    (let ((char path [600]) (char tmp [620]) (char text [500]) (int n . 0))
+      (snprintf path 600 "%s/replica" ce_home)
       (snprintf tmp 620 "%s.tmp" path)
-      (set f (fopen tmp "w"))
-      (if (== f nil) (return 0))
-      (if (< (fprintf f "cocolog replica 1\nstore %s\nrole %s\nstandby %s\nfollows %s\nposition %lld\n"
-                      ce_repl_store ce_repl_role ce_repl_standby ce_repl_follows
-                      (cast llong ce_repl_pos)) 0)
-          (set ok 0))
-      (if (!= (fclose f) 0) (set ok 0))
-      (if (and ok (!= 0 (rename tmp path))) (set ok 0))
-      (if (not ok) (unlink tmp))
-      (return ok)))
+      (set n (snprintf text 500 "cocolog replica 1\nstore %s\nrole %s\nstandby %s\nfollows %s\n"
+                       ce_repl_store ce_repl_role ce_repl_standby ce_repl_follows))
+      (if (or (not (store_mark_write tmp (cast (const void *) text) (cast size_t n)))
+              (!= 0 (rename tmp path)))
+          (let ((int e . errno))
+            (unlink tmp)
+            (set errno e)
+            (return 0)))
+      (cast void (ce_sync_dir ce_home))
+      (return 1)))
+
+  ;;; the state as it was before a verb that did not go through
+  (func ce_repl_put_back ((const char * role) (const char * standby) (const char * follows)
+                          (const char * store)) (out void)
+    (snprintf ce_repl_role 16 "%s" role)
+    (snprintf ce_repl_standby 256 "%s" standby)
+    (snprintf ce_repl_follows 40 "%s" follows)
+    (snprintf ce_repl_store 40 "%s" store)
+    (ce_repl_settle))
 
   ;;; the seconds a primary waits on its standby: COCOLOG_STANDBY_WAIT, 60
   (func ce_repl_wait () (out int)
@@ -2527,12 +2660,23 @@
       (return 0)))
 
   ;;; THE LOCAL COMMIT, as `ce_commit' always made it: 1, or 0 with the
-  ;;; session's error said
-  (func ce_commit_local ((CeSess * s)) (out int)
+  ;;; session's error said. COUNT, when it is not -1, is the store's count of
+  ;;; the commits it has shared, this one among them (`ce_repl_count').
+  ;;;
+  ;;; ONE THE DISK REFUSES IS NONE (4.1.0, ZiguratIP 1.1.0): a full disk, a
+  ;;; sync that failed. The engine takes its intention back, and the rollback
+  ;;; here every row; through 4.0.6 nobody asked the disk, and through no
+  ;;; release did a commit refused by the engine take its rows with it
+  (func ce_commit_local ((CeSess * s) (int64_t count)) (out int)
     (try
-      (commit_transaction (aof ce_mem))
+      (block
+        (if (>= count 0) (ce_repl_count count))
+        (commit_transaction (aof ce_mem)))
       (catch ((const ZiguratException & e))
         (ce_say (-> s err) 512 "commit" (($ e what)))
+        (ce_refused_hold (-> s err))
+        (set ce_wrote 0)
+        (ce_restart)
         (return 0))
       ;; A COMMIT REFUSED MEMORY IS REFUSED AND ROLLED BACK (3.62.7). The
       ;; engine allocates only in the index entries it maps before its
@@ -2543,6 +2687,7 @@
         (cast void e)
         (snprintf (-> s err) 512 "%s"
                   "out of memory: the commit was refused, and its transaction was rolled back")
+        (ce_refused_hold (-> s err))
         (set ce_wrote 0)
         (ce_restart)
         (return 0)))
@@ -2560,6 +2705,7 @@
         (block
           (snprintf (-> s err) 512 "%s"
                     "out of memory: what the transaction wrote could not be kept for the standby, so it was rolled back")
+          (ce_refused_hold (-> s err))
           (set ce_wrote 0)
           (ce_restart)
           (return 0)))
@@ -2568,35 +2714,41 @@
           (snprintf (-> s err) 512
                     "the store in %s is a standby of store %s and takes no commit but its primary's: `cocolog --embed %s promote' makes it a store of its own"
                     ce_dir ce_repl_follows ce_dir)
+          (ce_refused_hold (-> s err))
           (set ce_wrote 0)
           (ce_restart)
           (return 0)))
-    (if (not (ce_repl_ships)) (return (ce_commit_local s)))
+    (if (not (ce_repl_ships)) (return (ce_commit_local s -1)))
     (letin* ((g (MutexGuard (aof ce_repl_mx))))
       (let ((char why [400]) (int ok . 0))
         (set (nth 0 why) (cast char 0))
         (if (not (ce_repl_ship why 400))
             (block
               (snprintf (-> s err) 512 "the standby did not take the commit, so it was rolled back: %s" why)
+              (ce_refused_hold (-> s err))
               (set ce_wrote 0)
               (ce_restart)
               (return 0)))
-        (set ok (ce_commit_local s))
+        (set ok (ce_commit_local s (+ ce_repl_pos 1)))
         (if ok
             (block (set ce_repl_pos (+ ce_repl_pos 1))
-                   (ce_repl_save))
+                   (ce_repl_tidy))
           ;; the standby holds a commit this store does not: out of step,
           ;; and the next commit carries the whole store
           (ce_repl_drop))
         (return ok))))
 
   ;;; THE STANDBY BROUGHT TO THIS STORE NOW, outside any commit: greeted,
-  ;;; and sent the whole store where it is not in step. Under the lock.
+  ;;; and sent the whole store, WHATEVER ITS COUNT SAYS (4.1.0). A commit made
+  ;;; after `replicate off' is shipped to nobody and counted by nobody: through
+  ;;; 4.0.6 the two counts met again as equal, the verb said that this store
+  ;;; commits nothing its standby does not hold first, and five commits between
+  ;;; the two verbs were on the primary alone for ever. Under the lock.
   (func ce_repl_sync_now ((char * why) (size_t cap)) (out int)
     (letin* ((g (MutexGuard (aof ce_repl_mx))))
       (ce_repl_drop)
       (if (not (ce_repl_hello why cap)) (return 0))
-      (if ce_repl_instep (return 1))
+      (set ce_repl_instep 0)
       (let ((int r . #'(ce_repl_send 66 why cap)))
         (if (!= r 1)
             (block
@@ -2604,9 +2756,13 @@
                   (snprintf why cap "the standby at %s would not take this store whole" ce_repl_standby))
               (ce_repl_drop)
               (return 0))))
+      ;; not counted here, the standby is one ahead and is sent it all again
+      (if (not (ce_repl_count_now (+ ce_repl_pos 1)))
+          (block (snprintf why cap "%s" "the store would not keep the count of what its standby holds")
+                 (ce_repl_drop)
+                 (return 0)))
       (set ce_repl_instep 1)
       (set ce_repl_pos (+ ce_repl_pos 1))
-      (ce_repl_save)
       (return 1)))
 
   ;; ---- the standby ---------------------------------------------------
@@ -2615,7 +2771,8 @@
   ;;; (WHOLE) in place of everything here, or a commit's onto what is here.
   ;;; 1 committed; -1 a row a change names is not here -- out of step; 0
   ;;; refused, WHY said. Either failure leaves the store as it was.
-  (func ce_repl_apply ((int whole) (CeRd * r) (char * why) (size_t cap)) (out int)
+  ;;; The commit counts itself, POS (`ce_repl_count').
+  (func ce_repl_apply ((int whole) (int64_t pos) (CeRd * r) (char * why) (size_t cap)) (out int)
     (let ((int rc . 1))
       (try
         (block
@@ -2637,7 +2794,8 @@
                                (set rc -1))))
                   (set (-> r at) (+ (-> r at) len))))))
           (if (== rc 1)
-              (commit_transaction (aof ce_mem))
+              (block (ce_repl_count pos)
+                     (commit_transaction (aof ce_mem)))
             (rollback_transaction (aof ce_mem))))
         (catch ((const ZiguratException & e))
           (snprintf why cap "%s" (($ e what)))
@@ -2704,12 +2862,16 @@
                 (return (ce_repl_nak out 1 "out of step"))))
         (if (and (!= 0 (strcmp ce_repl_follows "-")) (!= 0 (strcmp ce_repl_follows store)))
             (return (ce_repl_nak out 2 "this standby follows another store"))))
-      (let ((int rc . #'(ce_repl_apply (== type 66) (aof r) why 400)))
+      (let ((int rc . #'(ce_repl_apply (== type 66) pos (aof r) why 400)))
         (if (== rc -1) (return (ce_repl_nak out 1 why)))
         (if (== rc 0) (return (ce_repl_nak out 2 why))))
-      (snprintf ce_repl_follows 40 "%s" store)
       (set ce_repl_pos pos)
-      (ce_repl_save)
+      (ce_repl_tidy)
+      ;; whom it follows, once: until it is kept the next primary's greeting
+      ;; finds a standby that follows none, and is sent the whole store
+      (if (!= 0 (strcmp ce_repl_follows store))
+          (block (snprintf ce_repl_follows 40 "%s" store)
+                 (ce_repl_save)))
       (ce_buf_i64 out pos)
       (return 65)))
 
@@ -2754,11 +2916,11 @@
 
   ;; 1 PAGE is written into PATH, 0 it could not be
   (func ce_page_mark ((const char * path) (int64_t page)) (out int)
-    (let ((FILE * f . #'(fopen path "w")))
-      (if (== f nil) (return 0))
-      (let ((int put . #'(fprintf f "%lld\n" (cast llong page))))
-        (if (!= 0 (fclose f)) (return 0))
-        (return (> put 0)))))
+    ;; and there after a machine's stop (4.1.0): without its mark a store of
+    ;; 65536 would be read as one of 8192
+    (let ((char text [32]) (int n . 0))
+      (set n (snprintf text 32 "%lld\n" (cast llong page)))
+      (return (store_mark_write path (cast (const void *) text) (cast size_t n)))))
 
   ;; the page to open the store in DIR at, or 0 when it cannot be opened
   ;; and ERR says why
@@ -2867,6 +3029,21 @@
       (close fd)
       (return content)))
 
+  ;;; ITS HEXMAP IS THERE, or its data file holds nothing: 1, else 0 and ERR
+  ;;; saying so. Asked before the journal's open, which makes a file that is
+  ;;; not there
+  (func ce_hexmap_there ((const char * dir) (char * err) (size_t errcap)) (out int)
+    (let ((char hexpath [600]) (char datapath [600]) (int64_t datalen . 0))
+      (snprintf datapath 600 "%s/data.bin" dir)
+      (snprintf hexpath 600 "%s/hexmap.bin" dir)
+      (if (== 0 (access hexpath F_OK)) (return 1))
+      (set datalen (ce_file_length datapath))
+      (if (<= datalen 0) (return 1))
+      (if (and (!= err nil) (> errcap 0))
+          (snprintf err errcap "the store in %s is damaged: its data file holds %lld bytes and its hexmap is gone"
+                    dir (cast llong datalen)))
+      (return 0)))
+
   ;;; THE TWO FILES AGREE, or the store in DIR is refused before a byte of
   ;;; it is parsed: 1 they do, 0 not, ERR saying how. The hexmap describes
   ;;; the data file a byte to each 16-byte chunk, so its written length over
@@ -2889,13 +3066,6 @@
       (set datalen (ce_file_length datapath))
       ;; a data file that cannot be read is the engine's to report
       (if (< datalen 0) (return 1))
-      (if (!= 0 (access hexpath F_OK))
-          (block
-            (if (== datalen 0) (return 1))
-            (if (and (!= err nil) (> errcap 0))
-                (snprintf err errcap "the store in %s is damaged: its data file holds %lld bytes and its hexmap is gone"
-                          dir (cast llong datalen)))
-            (return 0)))
       (set hexlen (ce_file_length hexpath))
       (if (< hexlen 0) (return 1))
       (set written (ce_hexmap_written hexpath hexlen))
@@ -3076,6 +3246,73 @@
     (close ce_lock_fd)
     (set ce_lock_fd -1))
 
+  ;; ---- the store's journal ------------------------------------------
+  ;;;
+  ;;; WHAT A MACHINE'S STOP LEAVES IS THE LAST COMMIT (4.1.0, ZiguratIP
+  ;;; 1.1.0: StreamIO/storejournal.hpp). Each commit's changes to the store's
+  ;;; two files go to DIR/journal.bin and are synced there, one write and one
+  ;;; sync; the files are written from memory at the last close, or when 64 MB
+  ;;; have gathered (ZIGURATIP_JOURNAL_LIMIT, in bytes). The open writes what
+  ;;; a journal still holds into them first, whether its process was killed or
+  ;;; its machine stopped, and then goes on as after a kill. Through 4.0.6
+  ;;; the files were mapped shared and the kernel wrote any block of them when
+  ;;; it liked: after a power cut a predicate could be a clause short, or its
+  ;;; index in pieces, with no word. ZIGURATIP_JOURNAL=0 maps them so again.
+  ;;;
+  ;;; Under the store's lock, before a byte of the files is asked for. 1, or 0
+  ;;; with ERR; a store that can have no journal -- its directory not
+  ;;; writable -- is opened as before, said on stderr
+  (DEFMACRO journal-decls ()
+    '($$$
+      (decl) (struct Zigurat::storejournal::refusal
+        (member int error)
+        (member int file)
+        (member std::string why))))
+  (journal-decls)
+  (var char ce_journal_path [512])
+  (func ce_journal_open ((const char * dir) (int fresh) (char * err) (size_t errcap)) (out int)
+    (let ((char hexpath [512]) (char datapath [512]) (char mark [512]))
+      (snprintf ce_journal_path 512 "%s/journal.bin" ce_home)
+      (snprintf hexpath 512 "%s/hexmap.bin" ce_home)
+      (snprintf datapath 512 "%s/data.bin" ce_home)
+      (snprintf mark 512 "%s/byteorder.bin" ce_home)
+      (try
+        (let ((std::string files [2]) (Zigurat::storejournal::refusal no)
+              (bool open . #f) (int e . 0) (int which . 0) (char why [600]))
+          (set (nth 0 files) (std::string hexpath))
+          (set (nth 1 files) (std::string datapath))
+          (set open (Zigurat::storejournal::open (std::string ce_journal_path) files (std::string mark)
+                                                 (? (== fresh 1) Zigurat::storejournal::begun Zigurat::storejournal::kept) #t no))
+          (set e ($ no error))
+          (set which ($ no file))
+          (snprintf why 600 "%s" (($ ($ no why) c_str)))
+          (if (not open)
+              (block
+                (if (and (!= err nil) (> errcap 0))
+                    (cond
+                      ((!= (nth 0 why) (cast char 0))
+                       (snprintf err errcap "cannot open the store in %s: %s" dir why))
+                      ((>= which 0)
+                       (snprintf err errcap "cannot open the store in %s: %s" dir
+                                 (ce_map_refused dir (? (== which 0) "hexmap.bin" "data.bin") e)))
+                      (#t (snprintf err errcap "cannot open the store in %s: its journal '%s': %s" dir
+                                    ce_journal_path (strerror e)))))
+                (return 0)))
+          (if (!= (nth 0 why) (cast char 0))
+              (fprintf stderr "cocolog: %s\n" why)))
+        (catch ((const std::bad_alloc & e))
+          (cast void e)
+          (if (and (!= err nil) (> errcap 0))
+              (snprintf err errcap "cannot open the store in %s: out of memory" dir))
+          (return 0)))
+      (return 1)))
+
+  ;;; the store's files whole and its journal empty, or, where this process
+  ;;; committed nothing, both as they were
+  (func ce_journal_close () (out void)
+    (try (cast void (Zigurat::storejournal::close (std::string ce_journal_path)))
+         (catch ((const std::bad_alloc & e)) (cast void e))))
+
   ;; ---- the extern-C surface: what client/zigurat.c dispatches to -----
 
   (extern-c
@@ -3095,7 +3332,7 @@
             (set ce_open_count (+ ce_open_count 1))
             (pthread_mutex_unlock (aof ce_open_access))
             (return 1)))
-      (let ((char hexpath [512]) (char datapath [512]) (int fresh . 0))
+      (let ((char hexpath [512]) (char datapath [512]) (int fresh . 0) (int counted . 0))
         (mkdir dir 493) ;; 493 IS OCTAL 0755 -- the Lisp reader takes `0755' as DECIMAL,
         ;; which is octal 1363: a store directory its own owner could not
         ;; list, so every case's cleanup trap printed `Permission denied'
@@ -3106,8 +3343,15 @@
         (if (not (ce_store_lock dir err errcap))
             (block (pthread_mutex_unlock (aof ce_open_access)) (return 0)))
         (snprintf ce_dir 512 "%s" dir)
-        (snprintf hexpath 512 "%s/hexmap.bin" dir)
-        (snprintf datapath 512 "%s/data.bin" dir)
+        (if (not (ce_home_set dir))
+            (block
+              (if (and (!= err nil) (> errcap 0))
+                  (snprintf err errcap "cannot open the store in %s: its path is too long" dir))
+              (ce_store_unlock)
+              (pthread_mutex_unlock (aof ce_open_access))
+              (return 0)))
+        (snprintf hexpath 512 "%s/hexmap.bin" ce_home)
+        (snprintf datapath 512 "%s/data.bin" ce_home)
         (if (!= 0 (access datapath F_OK)) (set fresh 1))
         ;; AND THE STORE'S BYTE ORDER IS THIS MACHINE'S, before a byte of it
         ;; is parsed. A store is written in host order -- only the protocol
@@ -3125,10 +3369,18 @@
                 (ce_store_unlock)
                 (pthread_mutex_unlock (aof ce_open_access))
                 (return 0))))
+        ;; AND ITS JOURNAL, before its files are asked anything (`ce_journal_open')
+        (if (or (and (== fresh 0) (not (ce_hexmap_there dir err errcap)))
+                (not (ce_journal_open dir fresh err errcap)))
+            (block
+              (ce_store_unlock)
+              (pthread_mutex_unlock (aof ce_open_access))
+              (return 0)))
         ;; AND ITS PAGE IS THE ONE IT WAS WRITTEN ON (`ce_page_settle')
         (let ((int64_t page . #'(ce_page_settle dir err errcap)))
           (if (== page 0)
               (block
+                (ce_journal_close)
                 (ce_store_unlock)
                 (pthread_mutex_unlock (aof ce_open_access))
                 (return 0)))
@@ -3137,6 +3389,7 @@
         ;; said to be, before the engine reads them
         (if (and (== fresh 0) (not (ce_store_shape dir ce_page_bytes err errcap)))
             (block
+              (ce_journal_close)
               (ce_store_unlock)
               (pthread_mutex_unlock (aof ce_open_access))
               (return 0)))
@@ -3211,6 +3464,9 @@
                   (IDX_COCOLOG_OUTBOX_ID_rebuild (aof ce_mem)))
               (if (== 1 (IDX_COCOLOG_OUTBOX_KB_OKEY_attach (aof ce_mem)))
                   (IDX_COCOLOG_OUTBOX_KB_OKEY_rebuild (aof ce_mem)))
+              ;; and 4.1.0's count of shared commits
+              (if (== 1 (IDX_COCOLOG_REPLICA_ID_attach (aof ce_mem)))
+                  (IDX_COCOLOG_REPLICA_ID_rebuild (aof ce_mem)))
               ;; the machines' name index is UNIQUE, and the one rebuild
               ;; that can refuse rows: a store holding two machines under
               ;; one name -- which only a store from before the twin fix
@@ -3256,6 +3512,7 @@
                     (COCOLOG_ANSWERS_mend (aof ce_mem))
                     (COCOLOG_HUNGRY_mend (aof ce_mem))
                     (COCOLOG_OUTBOX_mend (aof ce_mem))
+                    (COCOLOG_REPLICA_mend (aof ce_mem))
                     (memory_mended (aof ce_mem))))
               (COCOLOG_CLAUSES_SEQ_attach (aof ce_mem))
               (COCOLOG_PROPS_SEQ_attach (aof ce_mem))
@@ -3266,6 +3523,9 @@
               (COCOLOG_HUNGRY_SEQ_attach (aof ce_mem))
               (COCOLOG_PIECES_SEQ_attach (aof ce_mem))
               (COCOLOG_OUTBOX_SEQ_attach (aof ce_mem))
+              ;; AND WHETHER IT REPLICATES, and to whom (3.82.0, DIR/replica),
+              ;; and how many commits it has shared, its own row (4.1.0)
+              (set counted (ce_repl_load dir))
               ;; the open transaction the first session inherits is not
               ;; wanted -- sessions begin their own
               (commit_transaction (aof ce_mem)))
@@ -3294,9 +3554,8 @@
                         (snprintf err errcap "cannot open the store in %s: out of memory" dir))))
               (set ok 0)))
           (if (== ok 0)
-              (block (ce_store_unlock) (pthread_mutex_unlock (aof ce_open_access)) (return 0))))
-        ;; AND WHETHER IT REPLICATES, and to whom (3.82.0, DIR/replica)
-        (ce_repl_load dir)
+              (block (ce_journal_close) (ce_store_unlock) (pthread_mutex_unlock (aof ce_open_access)) (return 0))))
+        (if counted (cast void (ce_repl_save)))
         (set ce_open_count 1)
         (pthread_mutex_unlock (aof ce_open_access))
         (return 1)))
@@ -3307,8 +3566,13 @@
       (if (== ce_open_count 0)
           (block
             (ce_repl_drop)
-            (try (sync_disk (aof ce_mem))
-                 (catch ((const ZiguratException & e)) (cast void e)))
+            ;; what is not in the files yet is written there and the journal
+            ;; emptied, or stays in the journal for the next open where the
+            ;; disk is full; a process that committed nothing writes nothing
+            (if (== ((-> ce_data keeps_order)) #t)
+                (ce_journal_close)
+              (try (cast void (sync_disk (aof ce_mem)))
+                   (catch ((const ZiguratException & e)) (cast void e))))
             ;; synced, the store is the next process's (`ce_store_unlock')
             (ce_store_unlock)))
       (pthread_mutex_unlock (aof ce_open_access)))
@@ -3505,17 +3769,19 @@
     ;;; what was written before the refusal went with it, so a commit of
     ;;; what came after would keep half of a unit of work and say it kept it
     ;;; all. It is rolled back too, and the commit refuses in the first
-    ;;; refusal's words; the thread is clean after it, as after a rollback,
-    ;;; a reopen (`ce_reset') or the end of a session, which rolls back.
+    ;;; refusal's words, and so does every one after it until a rollback, a
+    ;;; reopen (`ce_reset') or the end of the session (4.1.0, `ce_refused').
     (func ce_commit ((void * sp)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
         (if ce_refused
             (block
-              (set ce_refused 0)
-              (set ce_wrote 0)
               (snprintf (-> s err) 512
-                        "a call earlier in the transaction was refused, and the store rolled the transaction back: %s"
+                        (? (== ce_refused 1)
+                           "a call earlier in the transaction was refused, and the store rolled the transaction back: %s"
+                           "the store rolled the transaction back, and commits nothing before a rollback: %s")
                         ce_refused_why)
+              (set ce_refused 2)
+              (set ce_wrote 0)
               (ce_restart)
               (return 0)))
         ;; nothing begun to commit: a begin refused memory, and the call
@@ -3525,13 +3791,14 @@
             (block
               (snprintf (-> s err) 512 "%s"
                         "out of memory: no transaction was begun, so none was committed")
+              (ce_refused_hold (-> s err))
               (ce_begin)
               (return 0)))
         ;; A TRANSACTION THAT WROTE ON A STORE THAT KEEPS ITS WRITES (3.82.0):
         ;; its standby holds it first, or it is refused (`ce_commit_carried')
         (if (or (> ($ ce_cap n) 0) ($ ce_cap lost))
             (return (ce_commit_carried s)))
-        (return (ce_commit_local s))))
+        (return (ce_commit_local s -1))))
 
     (func ce_rollback ((void * sp)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
@@ -3634,18 +3901,25 @@
                  (return (ce_fail s "replicate needs the standby's HOST:PORT")))
              (if (== 0 (strcmp ce_repl_role "standby"))
                  (return (ce_fail s "this store is a standby: `promote' makes it a store of its own first")))
-             (if (== (nth 0 ce_repl_store) (cast char 0)) (ce_repl_new_id))
+             ;; A NEW NAME IS KEPT BEFORE A STANDBY IS TOLD IT (4.1.0): one
+             ;; that took the store and followed a name this one then lost,
+             ;; its process killed or its disk full, refused the store it
+             ;; had come from for ever
+             (if (== (nth 0 ce_repl_store) (cast char 0))
+                 (block
+                   (ce_repl_new_id)
+                   (if (not (ce_repl_save))
+                       (block (snprintf (-> s err) 512 "cannot write %s/replica: %s; nothing was changed" ce_dir (strerror errno))
+                              (ce_repl_put_back role standby follows store)
+                              (return 0)))
+                   (snprintf store 40 "%s" ce_repl_store)))
              (snprintf ce_repl_role 16 "%s" "primary")
              (snprintf ce_repl_standby 256 "%s" arg)
              (ce_repl_settle)
              (if (not (ce_repl_sync_now why 400))
                  (block
-                   (snprintf ce_repl_role 16 "%s" role)
-                   (snprintf ce_repl_standby 256 "%s" standby)
-                   (snprintf ce_repl_follows 40 "%s" follows)
-                   (snprintf ce_repl_store 40 "%s" store)
+                   (ce_repl_put_back role standby follows store)
                    (set ce_repl_pos pos)
-                   (ce_repl_settle)
                    (snprintf (-> s err) 512 "%s; nothing was changed" why)
                    (return 0)))))
           ((== 0 (strcmp what "off"))
@@ -3661,6 +3935,9 @@
              (snprintf ce_repl_role 16 "%s" "primary")
              (snprintf ce_repl_standby 256 "%s" "-")
              (snprintf ce_repl_follows 40 "%s" "-")
+             (if (not (ce_repl_count_now 0))
+                 (block (ce_repl_put_back role standby follows store)
+                        (return (ce_fail s "the store would not begin its count of commits again"))))
              (set ce_repl_pos 0)))
           (#t (return (ce_fail s "no such replication verb"))))
         (ce_repl_settle)

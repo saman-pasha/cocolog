@@ -216,7 +216,9 @@ under a key its receiver can know a second delivery by; and a pool takes a
 dead worker's machine at once, `cocolog reap` clearing what it left.
 
 **Knowledge that must be durable and fast.** A clause is a row; a keyed lookup
-is an index probe. On the language benchmark's store lane, a thousand keyed
+is an index probe. A commit that returned is there after a `kill -9` and, since
+4.1.0, after a power cut, the store as it was at that commit and not in pieces;
+one the disk refused says so. On the language benchmark's store lane, a thousand keyed
 lookups over two hundred facts cost `--embed` 0.36 ms against `python +
 sqlite3`'s 11.9 ms -- **33x faster** (36x through the server), and a
 hundred-thousand-addend counting loop, where every addend is a row, is 2.1x

@@ -138,7 +138,7 @@ ob_take(Id, Key, Topic, BT, Note, Worker, Inc, Handler, D0-F0-H0, R) :-
     S is truncate(Now),
     format(atom(Mine), "by:~w@~d inc=~w", [Worker, S, Inc]),
     zigurat_call('cocolog::outbox_mark', [Id, Note, Mine], [Got]),
-    zigurat_commit,
+    ob_commit,
     (   Got =:= 0
     ->  H1 is H0 + 1, R = D0-F0-H1          % another dispatcher took it first
     ;   ob_body(BT, Body),
@@ -147,13 +147,18 @@ ob_take(Id, Key, Topic, BT, Note, Worker, Inc, Handler, D0-F0-H0, R) :-
             T is truncate(Then),
             format(atom(Done), "done@~d", [T]),
             zigurat_call('cocolog::outbox_mark', [Id, Mine, Done], _),
-            zigurat_commit,
+            ob_commit,
             D1 is D0 + 1, R = D1-F0-H0
         ;   zigurat_call('cocolog::outbox_mark', [Id, Mine, '-'], _),
-            zigurat_commit,
+            ob_commit,
             F1 is F0 + 1, R = D0-F1-H0
         )
     ).
+
+%% a mark's own transaction: refused, it is rolled back before the program hears
+%% of it, so that its next round is not refused for this one (4.1.0)
+ob_commit :-
+    catch(zigurat_commit, E, ( catch(zigurat_rollback, _, true), throw(E) )).
 
 %% ---- forgetting ----------------------------------------------------------------
 
