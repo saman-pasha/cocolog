@@ -142,11 +142,11 @@ that entry has the detail.
     list alone.
   - A growth given less than it asked for stops the engine at its next
     step. So an assert whose row was already written can raise afterwards.
-- **What ZiguratIP 1.0.6 leaves** (4.0.2). Three faults found while the vacuum
+- **What ZiguratIP 1.0.8 leaves** (4.0.3). Two faults found while the vacuum
   was made safe beside other sessions and killed processes were mended, older
   than that work, what the first of them does to a claim here, and one limit
   of what was done for a killed process. The engine is the owner's, so each
-  waits for a word. Its own README and `MVCCS-cicili/README.md` have the three
+  waits for a word. Its own README and `MVCCS-cicili/README.md` have the two
   and the limit too.
   - **Two sessions that update one row at the same moment.** The second waits
     for the first to commit (`READ UNCOMMITTED` can drop its edit at once
@@ -180,10 +180,6 @@ that entry has the detail.
     by itself has nothing to cover it.
   - **A range read through a tree index beside a writer that splits its node
     ends early.** cocolog makes none: its indexed reads are equalities.
-  - **A server set to `LIBRARY/CACHE_MODE: NONE` dies at its first consult**
-    (on 1.0.4 too). It unloads each compiled object after a call, and the
-    entries a transaction queues for its commit name indexes that stand in one.
-    `GLOBAL`, the default, and `LOCAL` do not.
   - **A machine that stops** (its power gone, its kernel dead) is not a killed
     process. A commit that returned is on the disk. But the kernel writes the
     other pages in any order, so an index in the middle of a change can be left

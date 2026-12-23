@@ -27899,3 +27899,35 @@ The interpreter's own instructions are 4.0.1's to the last one
 released, is `red: 0` over its 78 lines: 70 green, and 8 SKIP for a library this
 machine has none of (tensors, the three torch cases, tensorflow, numpy, ray,
 opencv).
+
+## A new knowledge base may be met by many at once, and a server may forget its objects (4.0.3)
+
+On the owner's word: "Fix CACHE_MODE: NONE crash". The faults were ZiguratIP's
+and so is the cure, ZiguratIP 1.0.7 and 1.0.8: its `MVCCS-cicili/README.md`, "An
+index's struct comes and goes", has the account of the engine. The embedded
+store is the same engine, so the interpreter is built again with it.
+
+**WHAT WAS WRONG ON A SERVER.** One set to `LIBRARY/CACHE_MODE: NONE`, the mode to
+develop its procedures in, died at the first consult, and whoever else was
+connected lost their work with it. Looking for that turned up faults of the
+default mode too, all of them at a table's first use after the server starts:
+
+- a first write and a first indexed read of one table at the same moment stood
+  the whole server still for good: 19 servers of 19 whose first calls were eight
+  at once. A pool of workers started together with a server makes such calls;
+- a new store's first callers could damage it, about one start in three hundred:
+  `a torn link`, `hexmap ends inside the page`, a `unique key` nobody had used;
+- a server's table of open procedures was written by every worker with no lock.
+
+**WHAT IT DOES HERE.** An embedded store opens its indexes before anybody runs, one
+after another, so none of these reached it. `make schema` compiles the procedures
+again, and a server needs that after this update: the first of the three is cured
+in a header they are compiled with.
+
+CHECKED. The cases that speak to a server are green on one set to `NONE`:
+zigurat, shared, zigurat-lib, kbs, groups, distribute, ruler, reconsult, tunnel,
+zigurat-tls, httpd and vacuum; and 5 519 knowledge bases consulted and forgotten
+beside vacuums and those cases, none of them wrong. On the embedded store:
+store-lock, store-kill, standby, replicate, distribute, groups, gc and script;
+and lint. ZiguratIP's own end-to-end test of the three modes
+(`Test/run-cache-e2e.sh`) is new.

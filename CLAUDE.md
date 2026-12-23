@@ -103,8 +103,11 @@ shrank under it takes no SIGBUS -- 1.0.2; a TRUNCATE beside other sessions,
 each index built beside itself and moved with one write -- 1.0.5; a process
 killed between any two of its writes, the order a control, a record, a page
 and a commit's stamp are written in, and a cut tree built again at the open,
-and a mass delete's place kept for each tree by itself -- 1.0.6). After
-touching it: rebuild it, then `make schema` here. A change to
+and a mass delete's place kept for each tree by itself -- 1.0.6; a socket
+closed once and always, its number forgotten -- 1.0.7; a compiled object kept
+open for its transaction under `LIBRARY/CACHE_MODE: NONE`, a table's indexes
+attached before the streams guard and a new index's catalogue row written under
+it -- 1.0.8). After touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and
