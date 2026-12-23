@@ -225,13 +225,34 @@
     (set ($ ce_cap n) 0)
     (set ($ ce_cap lost) 0))
 
-  ;;; THE STORE'S THREE WRITES, each kept for the standby as it is made
+  ;;; THE STORE'S THREE WRITES, each kept for the standby as it is made --
+  ;;; and one that found its row gone made nothing, and is not kept (4.0.4)
   (DEFMACRO ce-ins (fn tbl row)
     `(block (,fn (aof ce_mem) ,row) (ce_cap_row 73 ,tbl (cast (BaseTable *) ,row))))
   (DEFMACRO ce-upd (fn tbl old new)
-    `(block (,fn (aof ce_mem) ,old ,new) (ce_cap_row 85 ,tbl (cast (BaseTable *) ,new))))
+    `(let ((int64_t before_ . tl_rows_written))
+       (,fn (aof ce_mem) ,old ,new)
+       (if (!= before_ tl_rows_written) (ce_cap_row 85 ,tbl (cast (BaseTable *) ,new)))))
   (DEFMACRO ce-del (fn tbl row)
-    `(block (,fn (aof ce_mem) ,row) (ce_cap_row 68 ,tbl (cast (BaseTable *) ,row))))
+    `(let ((int64_t before_ . tl_rows_written))
+       (,fn (aof ce_mem) ,row)
+       (if (!= before_ tl_rows_written) (ce_cap_row 68 ,tbl (cast (BaseTable *) ,row)))))
+
+  ;;; A ROW FOUND, AND THEN WRITTEN, AGAIN WHEN IT MOVED (4.0.4, on ZiguratIP
+  ;;; 1.0.9). The write waits for whoever has the row, and one that has a newer
+  ;;; version by then throws RowMoved: a compiled UPDATE writes inside its
+  ;;; cursor's callback, which is called again with that version; these bodies
+  ;;; find first and write after, so BODY finds again. Two tables' rows are
+  ;;; updated, the machines and the outbox; the others' come and go. Through
+  ;;; 4.0.3 the write was made on the version that was over, and the machine had
+  ;;; two rows.
+  (DEFMACRO ce-again (&REST body)
+    `(let ((int again_ . 1))
+       (while again_
+         (set again_ 0)
+         (try (block ,@body)
+              (catch ((const RowMoved & moved_))
+                (block (cast void moved_) (set again_ 1)))))))
 
   ;; ---- the one store this process holds ----------------------------
 
@@ -988,11 +1009,12 @@
   (func run_machine_open ((CeSess * s)) (out void)
     ;; a machine name is unique: saving over one clears the old machine
     ;; and its chunks first, exactly as the Parsi procedure does
-    (let ((COCOLOG_MACHINES old))
-      (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
-          (block
-            (state_drop_of ($ old ID))
-            (ce-del COCOLOG_MACHINES_delete 3 (aof old)))))
+    (ce-again
+      (let ((COCOLOG_MACHINES old))
+        (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
+            (block
+              (state_drop_of ($ old ID))
+              (ce-del COCOLOG_MACHINES_delete 3 (aof old))))))
     (let ((int64_t id . #'(COCOLOG_MACHINES_SEQ_next)))
       (let ((COCOLOG_MACHINES row))
         (set ($ row ID) id)
@@ -1013,7 +1035,10 @@
   ;; from a machine dropped and started again), exactly as the Parsi
   ;; cocolog::machine_save does; the client falls back to machine_open on 0.
   (func run_machine_save ((CeSess * s)) (out void)
-    (let ((MachinesCtx c) (int64_t found . 0))
+    (let ((int64_t found . 0))
+     (ce-again
+      (let ((MachinesCtx c))
+      (set found 0)
       (set ($ c s) nil)
       (set ($ c kb) nil)
       (set ($ c name) nil)
@@ -1031,7 +1056,7 @@
               (set ($ saved STATUS) (std::string (arg_str s 1)))
               (set ($ saved CHUNKS) (arg_num s 2))
               (set ($ saved NOTE) (std::string (arg_str s 3)))
-              (ce-upd COCOLOG_MACHINES_update 3 (aof ($ c row)) (aof saved)))))
+              (ce-upd COCOLOG_MACHINES_update 3 (aof ($ c row)) (aof saved)))))))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG found)
       (emit_result s CE_DONE)))
@@ -1089,55 +1114,79 @@
       (emit_result s CE_DONE)))
 
   (func run_machine_drop ((CeSess * s)) (out void)
-    (let ((COCOLOG_MACHINES old) (int64_t found . 0))
-      (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
-          (block
-            (set found ($ old ID))
-            (state_drop_of ($ old ID))
-            (ce-del COCOLOG_MACHINES_delete 3 (aof old))))
+    (let ((int64_t found . 0))
+      (ce-again
+        (let ((COCOLOG_MACHINES old))
+          (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
+              (block
+                (set found ($ old ID))
+                (state_drop_of ($ old ID))
+                (ce-del COCOLOG_MACHINES_delete 3 (aof old))))))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG found)
       (emit_result s CE_DONE)))
 
-  ;; the claims: a read of an idle machine and a write of the row that
-  ;; was read, inside a SERIALIZABLE transaction -- the engine's gate of
-  ;; one is what keeps two workers from both walking away owning it
+  ;; the claims (4.0.4): a look for a suspended machine, and a write of the row
+  ;; that was found which is made only if it is that row still. Two workers that
+  ;; reach for one machine: one writes, and the other's write finds the row
+  ;; moved, or gone, and looks again.
+  ;;
+  ;; A machine in somebody's hands is passed by: the claim rides the turn's one
+  ;; transaction, and for the length of a turn everybody else reads the row as it
+  ;; was, `suspended'. A claim of whatever is free asks for one that is free NOW,
+  ;; and waits for one another worker has only when there is no other; a claim by
+  ;; name waits for its partner's turn. 02-procedures.parsi says the same.
+  ;;
+  ;; Through 4.0.3 it was a read and a write at SERIALIZABLE, whose second writer
+  ;; wrote on the row as it had been: both had the machine, and the machine two
+  ;; rows.
   (func run_machine_claim ((CeSess * s) (int named)) (out void)
-    (set_isolation_level (txn) SERIALIZABLE)
-    (let ((MachinesCtx c))
-      (set ($ c s) s)
-      (set ($ c kb) (? (== named 1) nil (arg_str s 0)))
-      (set ($ c name) (? (== named 1) (arg_str s 0) nil))
-      (set ($ c status) "suspended")
-      (set ($ c emit) 0)
-      (set ($ c first_only) 1)
-      (set ($ c got) 0)
-      (machines_walk (aof c))
-      (if (== ($ c got) 0)
-          (block
-            (set_isolation_level (txn) READ_COMMITTED)
-            (emit_result s CE_RETURN)
-            (emit_str s CE_TDB_STRING "")
-            (emit_result s CE_DONE)
-            (return)))
-      (let ((COCOLOG_MACHINES claimed . #'($ c row)))
-        (set ($ claimed STATUS) (std::string (arg_str s 1)))
-        (ce-upd COCOLOG_MACHINES_update 3 (aof ($ c row)) (aof claimed))
-        ;; the claim now RIDES THE TURN'S ONE TRANSACTION: the stamps stay
-        ;; staged until the turn commits, but the statements after this run
-        ;; at READ COMMITTED, and the SERIALIZABLE slot of one goes back to
-        ;; the next claimant instead of being held for a whole turn
-        (set_isolation_level (txn) READ_COMMITTED)
-        (emit_result s CE_RETURN)
-        (emit_str s CE_TDB_STRING (($ ($ claimed NAME) c_str)))
-        (emit_result s CE_DONE))))
+    (let ((int free_only . #'(? (== named 1) 0 1))
+          (int looking . 1)
+          (std::string got))
+      (while looking
+        (let ((MachinesCtx c))
+          (set ($ c s) s)
+          (set ($ c kb) (? (== named 1) nil (arg_str s 0)))
+          (set ($ c name) (? (== named 1) (arg_str s 0) nil))
+          (set ($ c status) "suspended")
+          (set ($ c emit) 0)
+          (set ($ c first_only) 1)
+          (set ($ c got) 0)
+          (engine_skip_held free_only)
+          (machines_walk (aof c))
+          (engine_skip_held 0)
+          (if (== ($ c got) 0)
+              ;; none that is free: one in a worker's hands, or none at all
+              (if (== free_only 1) (set free_only 0) (set looking 0))
+            (let ((COCOLOG_MACHINES claimed . #'($ c row))
+                  (int64_t before . tl_rows_written))
+              (set ($ claimed STATUS) (std::string (arg_str s 1)))
+              (try
+                (letin* ((streams (Streams (aof ce_mem))))
+                  ;; looked at and written in one hold: no wait for a machine
+                  ;; that was free a moment ago
+                  (if (or (== free_only 0)
+                          (not (row_held (aof ce_mem) (aof ($ ($ c row) pointer)))))
+                      (ce-upd COCOLOG_MACHINES_update 3 (aof ($ c row)) (aof claimed)))
+                  (cast void 0))
+                (catch ((const RowMoved & moved)) (cast void moved)))
+              (if (!= before tl_rows_written)
+                  (block
+                    (set got ($ claimed NAME))
+                    (set looking 0))
+                (if (== named 0) (set free_only 1)))))))
+      (emit_result s CE_RETURN)
+      (emit_str s CE_TDB_STRING (($ got c_str)))
+      (emit_result s CE_DONE)))
 
   (func run_machine_release ((CeSess * s)) (out void)
-    (let ((COCOLOG_MACHINES old))
-      (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
-          (let ((COCOLOG_MACHINES back . old))
-            (set ($ back STATUS) (std::string "suspended"))
-            (ce-upd COCOLOG_MACHINES_update 3 (aof old) (aof back)))))
+    (ce-again
+      (let ((COCOLOG_MACHINES old))
+        (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
+            (let ((COCOLOG_MACHINES back . old))
+              (set ($ back STATUS) (std::string "suspended"))
+              (ce-upd COCOLOG_MACHINES_update 3 (aof old) (aof back))))))
     (emit_result s CE_RETURN)
     (emit_num s CE_TDB_LONG 1)
     (emit_result s CE_DONE))
@@ -1305,12 +1354,17 @@
     (IDX_COCOLOG_HUNGRY_KB_equal (aof ce_mem) (std::string kb)
                                  (cast (void *) c) hungry_cb))
 
-  (func hungry_delete ((int64_t id)) (out void)
+  ;; FREE_ONLY 1: not one another transaction has in hand, looked at and
+  ;; deleted in one hold of the streams
+  (func hungry_delete ((int64_t id) (int free_only)) (out void)
     (let ((HungryRowCtx rc))
       (set ($ rc got) 0)
       (IDX_COCOLOG_HUNGRY_ID_equal (aof ce_mem) id (cast (void *) (aof rc)) hungry_row_cb)
       (if (== ($ rc got) 1)
-          (ce-del COCOLOG_HUNGRY_delete 7 (aof ($ rc row))))))
+          (letin* ((streams (Streams (aof ce_mem))))
+            (if (or (== free_only 0) (not (row_held (aof ce_mem) (aof ($ ($ rc row) pointer)))))
+                (ce-del COCOLOG_HUNGRY_delete 7 (aof ($ rc row))))
+            (cast void 0)))))
 
   (func run_hungry_set ((CeSess * s)) (out void)
     (let ((HungryCtx c) (int64_t id . 0))
@@ -1333,7 +1387,7 @@
       (hungry_walk (aof c) (arg_str s 0) (arg_str s 1))
       (let ((int i . 0))
         (while (< i ($ ($ c ids) n))
-          (hungry_delete (nth i ($ ($ c ids) v)))
+          (hungry_delete (nth i ($ ($ c ids) v)) 0)
           (set i (+ i 1))))
       (ce_ids_free (aof ($ c ids)))
       (emit_result s CE_RETURN)
@@ -1343,7 +1397,10 @@
   ;; the first hungry worker's name, its rows deleted, or '' -- as the Parsi
   ;; procedure answers it
   (func run_hungry_take ((CeSess * s)) (out void)
-    (let ((HungryCtx c) (char who [256]))
+    ;; a row another busy worker has taken, or the hungry one is taking back,
+    ;; is passed by, and one is one worker's to take (02-procedures.parsi)
+    (let ((HungryCtx c) (char who [256]) (int64_t before . tl_rows_written))
+      (engine_skip_held 1)
       (hungry_walk (aof c) (arg_str s 0) nil)
       (snprintf who (sizeof who) "%s" ($ c firstw))
       (ce_ids_free (aof ($ c ids)))
@@ -1352,9 +1409,11 @@
             (hungry_walk (aof w) (arg_str s 0) who)
             (let ((int i . 0))
               (while (< i ($ ($ w ids) n))
-                (hungry_delete (nth i ($ ($ w ids) v)))
+                (hungry_delete (nth i ($ ($ w ids) v)) 1)
                 (set i (+ i 1))))
             (ce_ids_free (aof ($ w ids)))))
+      (engine_skip_held 0)
+      (if (== before tl_rows_written) (set (nth 0 who) (cast char 0)))
       (emit_result s CE_RETURN)
       (emit_str s CE_TDB_STRING who)
       (emit_result s CE_DONE)))
@@ -1488,12 +1547,14 @@
   ;; one machine's note set to NOTE, its status left as it is: 1, or 0 when
   ;; there is no machine of the name
   (func run_machine_note_set ((CeSess * s)) (out void)
-    (let ((COCOLOG_MACHINES old) (int64_t found . 0))
-      (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
-          (let ((COCOLOG_MACHINES noted . old))
-            (set found 1)
-            (set ($ noted NOTE) (std::string (arg_str s 1)))
-            (ce-upd COCOLOG_MACHINES_update 3 (aof old) (aof noted))))
+    (let ((int64_t found . 0))
+      (ce-again
+        (let ((COCOLOG_MACHINES old))
+          (if (== 1 (machine_by_name (arg_str s 0) (aof old)))
+              (let ((COCOLOG_MACHINES noted . old))
+                (set found 1)
+                (set ($ noted NOTE) (std::string (arg_str s 1)))
+                (ce-upd COCOLOG_MACHINES_update 3 (aof old) (aof noted))))))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG found)
       (emit_result s CE_DONE)))
@@ -1566,12 +1627,13 @@
   (func outbox_delete_ids ((OutboxCtx * c)) (out void)
     (let ((int i . 0))
       (while (< i ($ (-> c ids) n))
-        (let ((OutboxRowCtx rc))
-          (set ($ rc got) 0)
-          (IDX_COCOLOG_OUTBOX_ID_equal (aof ce_mem) (nth i ($ (-> c ids) v))
-                                       (cast (void *) (aof rc)) outbox_row_cb)
-          (if (== ($ rc got) 1)
-              (ce-del COCOLOG_OUTBOX_delete 8 (aof ($ rc row)))))
+        (ce-again
+          (let ((OutboxRowCtx rc))
+            (set ($ rc got) 0)
+            (IDX_COCOLOG_OUTBOX_ID_equal (aof ce_mem) (nth i ($ (-> c ids) v))
+                                         (cast (void *) (aof rc)) outbox_row_cb)
+            (if (== ($ rc got) 1)
+                (ce-del COCOLOG_OUTBOX_delete 8 (aof ($ rc row))))))
         (set i (+ i 1))))
     (ce_ids_free (aof (-> c ids))))
 
@@ -1603,13 +1665,14 @@
       (emit_result s CE_CLOSE)
       (emit_result s CE_DONE)))
 
-  ;;; (id, old, new): the row's note made NEW where it says OLD, at
-  ;;; SERIALIZABLE, as a claim of a machine is (`run_machine_claim'): the
-  ;;; read stamps the row, so two dispatchers asking at once cannot both
-  ;;; walk away holding it. 1, or 0 when the note said something else.
+  ;;; (id, old, new): the row's note made NEW where it says OLD, asked of the
+  ;;; row as it is when the write has it, as a claim of a machine is
+  ;;; (`run_machine_claim'): two dispatchers asking at once cannot both walk
+  ;;; away holding it. 1, or 0 when the note said something else.
   (func run_outbox_mark ((CeSess * s)) (out void)
-    (set_isolation_level (txn) SERIALIZABLE)
-    (let ((OutboxRowCtx rc) (int64_t done . 0))
+    (let ((int64_t done . 0))
+     (ce-again
+      (let ((OutboxRowCtx rc) (int64_t before . tl_rows_written))
       (set ($ rc got) 0)
       (IDX_COCOLOG_OUTBOX_ID_equal (aof ce_mem) (arg_num s 0)
                                    (cast (void *) (aof rc)) outbox_row_cb)
@@ -1618,8 +1681,7 @@
           (let ((COCOLOG_OUTBOX marked . #'($ rc row)))
             (set ($ marked NOTE) (std::string (arg_str s 2)))
             (ce-upd COCOLOG_OUTBOX_update 8 (aof ($ rc row)) (aof marked))
-            (set done 1)))
-      (set_isolation_level (txn) READ_COMMITTED)
+            (if (!= before tl_rows_written) (set done 1))))))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG done)
       (emit_result s CE_DONE)))
@@ -1739,12 +1801,11 @@
     (if (== 0 (strcmp p "cocolog::machine_drop"))    (return 1))
     (if (== 0 (strcmp p "cocolog::answers_forget"))  (return 1))
     (if (== 0 (strcmp p "cocolog::hungry_set"))      (return 1))
-    ;; NOT the claims: a claim's check_lock WAITS for row locks and must
-    ;; release the streams while it does -- under this wrapper its nested
-    ;; guard cannot, and the row's holder needs the streams to commit:
-    ;; measured as a full-swarm deadlock. A claim missing a just-committed
-    ;; machine only polls again, and its own update is protected by the
-    ;; row locks its SERIALIZABLE cursor stamps.
+    ;; NOT the claims: a claim WAITS for a row, and through 4.0.3 a wait under
+    ;; this wrapper slept with the streams in hand, which the row's holder
+    ;; needs to commit: measured as a full-swarm deadlock. (ZiguratIP 1.0.9's
+    ;; wait gives back what the thread holds, whoever's it is.) Its write asks
+    ;; the row, so it needs no guard over the look.
     ;;
     ;; NOR THE HUNGRY WORKERS' TWO DELETES, FOR THE SAME REASON (3.80.0):
     ;; 2, a write with no guard of its own. A busy worker's `hungry_take'
@@ -1764,7 +1825,7 @@
     (if (== 0 (strcmp p "cocolog::hungry_take"))     (return 2))
     ;; 3.82.0's: a put finds its key and inserts under the guard, as
     ;; hungry_set does; a note set and a forget may wait on a row a turn or a
-    ;; dispatcher holds, so they are 2; a mark is a claim, 0, at SERIALIZABLE
+    ;; dispatcher holds, so they are 2; a mark is a claim, 0
     (if (== 0 (strcmp p "cocolog::outbox_put"))       (return 1))
     (if (== 0 (strcmp p "cocolog::outbox_forget"))    (return 2))
     (if (== 0 (strcmp p "cocolog::outbox_forget_key")) (return 2))

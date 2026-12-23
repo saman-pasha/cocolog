@@ -27931,3 +27931,48 @@ beside vacuums and those cases, none of them wrong. On the embedded store:
 store-lock, store-kill, standby, replicate, distribute, groups, gc and script;
 and lint. ZiguratIP's own end-to-end test of the three modes
 (`Test/run-cache-e2e.sh`) is new.
+
+## Two workers that reach for one machine: one has it (4.0.4)
+
+On the owner's word, of a recommendation: "And build what have you suggested." The
+question was what the second of two sessions that write one row should do, and the
+answer is PostgreSQL's. At `READ COMMITTED` it waits, then makes its change on the
+new row; at `REPEATABLE READ` and `SNAPSHOT` it is told, and may try again. The
+engine is ZiguratIP 1.0.9, whose `MVCCS-cicili/README.md`, "Two sessions and one
+row", has the account of it; cocolog wants that release now, on a server (`make
+schema` after the update) and in the embedded store alike.
+
+**WHAT WAS WRONG HERE.** `cocolog::machine_claim` read a suspended machine and then
+wrote it, at `SERIALIZABLE`. The level was lost with the transaction's first row,
+and a second writer wrote on the row as it had been. So two sessions that claimed at
+one moment and committed the claim by itself were both told the machine was theirs,
+every time, on a server; and a machine could come to have two rows.
+`cocolog work W`, whose claim is committed with its whole turn, was covered by that.
+
+**WHAT IT DOES NOW.**
+
+- **A claim is one conditional write**: `suspended` is asked of the row as it is
+  when the write's turn comes, and how many rows were written says who has it
+  (`engine_rows_written`). `machine_claim_named` and `outbox_mark` are the same.
+- **A machine in somebody's hands is passed by** (`engine_skip_held`, SQL's `SKIP
+  LOCKED`). For the length of a turn everybody else reads its row as it was,
+  `suspended`, and a claim of whatever is free used to wait for it. The first look
+  is for one that is free now; one another worker has is waited for only when there
+  is no other. `hungry_take` passes by the same way.
+- **No claim is at `SERIALIZABLE`** any more, so none waits for a claim of another
+  machine or another base's.
+- **The embedded store finds again where a row moved** (`ce-again`): its procedures
+  find a row first and write it after, outside a cursor's callback, so the engine
+  cannot call them again by itself. And a write that found its row gone is not kept
+  for the standby, which would have been sent a change that was never made.
+
+MEASURED. Two sessions that claim at once, each committing its claim: on a server 0
+of 18 machines owned by both, where it was every one; embedded 0 of 6; the outbox's
+mark 0 of 5 on both. Six workers over four machines, 400 claims: none wrong, no turn
+run twice.
+
+CHECKED. `zigurat` has a section of it, 22 checks, two sessions of one server. Green
+with it: groups, distribute, ruler, standby, replicate, store-lock, store-kill, gc,
+kbs, zigurat-lib, tunnel, zigurat-tls, vacuum, reconsult, httpd, script and lint.
+ZiguratIP's own: `update-check.cpp`, 1 500 cases of two writers of which 1.0.8 had
+446 wrong, with twenty-six arms; and `Test/run-update-e2e.sh` over a server.

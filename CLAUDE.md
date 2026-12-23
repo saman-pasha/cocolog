@@ -107,7 +107,11 @@ and a mass delete's place kept for each tree by itself -- 1.0.6; a socket
 closed once and always, its number forgotten -- 1.0.7; a compiled object kept
 open for its transaction under `LIBRARY/CACHE_MODE: NONE`, a table's indexes
 attached before the streams guard and a new index's catalogue row written under
-it -- 1.0.8). After touching it: rebuild it, then `make schema` here. A change to
+it -- 1.0.8; a row two sessions write -- the second on the new row or refused, a
+`UNIQUE` key waited for at every level, a refused write leaving nothing, a level
+that outlasts its transaction's first row, a circle told at once, and
+`engine_rows_written()` and `engine_skip_held(1)` for claims -- 1.0.9, which
+cocolog 4.0.4 needs). After touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and
@@ -762,15 +766,25 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     embedded store (a MACHINE of `-` is a pool worker's under `--split`,
     `swarm_thread`), the answers read back from `cocolog answers`.
   - **An embedded procedure that can WAIT on a row lock takes no guard of
-    its own** (`ce_write_intent` answers 2 for it, the claims 0): the
-    write guard `ce_dispatch` takes for a procedure's whole body is not
-    the one `check_lock` hands back while it waits, and the lock's holder
+    its own** (`ce_write_intent` answers 2 for it, the claims 0). Through
+    ZiguratIP 1.0.8 the write guard `ce_dispatch` takes for a procedure's
+    whole body was not the one a wait handed back, and the lock's holder
     needs the streams to commit -- every such wait was the engine's whole
-    lock wait timeout, 10 s. 3.79.0's `hungry_take` and `hungry_clear` were
-    guarded, and a `swarm` pool met it three runs in four (gdb: the take in
-    `check_lock`, the holder's save at `Streams::lock`). **A new embedded
-    procedure that updates or deletes a row another session may hold is a
-    2**, or it is a deadlock.
+    lock wait timeout, 10 s: 3.79.0's `hungry_take` and `hungry_clear` were
+    guarded, and a `swarm` pool met it three runs in four. 1.0.9's wait
+    gives back what the thread holds, whoever took it, so it is no deadlock
+    now; it is still a hold over what need not be held.
+  - **An embedded procedure that finds a row and then writes it is a
+    `ce-again`** (4.0.4): the write throws RowMoved where another
+    session has written a newer version, and the engine calls only a
+    cursor's own callback again. Without it the turn fails with `row
+    changed by another transaction`. And **a claim is one conditional
+    write**, asked of the row as the write has it, its answer
+    `engine_rows_written()` before and after -- never a read and then a
+    write, at any level; one that takes whatever is free looks under
+    `engine_skip_held(1)` first (`run_machine_claim`, and
+    `machine_claim` in parsi/02-procedures.parsi, which say the same: a
+    change to one goes into both).
   - **`cocolog dump FILE` and `cocolog restore FILE` carry a knowledge base
     WHOLE** (3.81.0, `cmd_dump`, `cmd_restore`; library(replicate), lesson
     59, test/replicate.pl): clauses, declarations, machines chunk for
@@ -831,8 +845,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     zigurat module's Prolog half (`*zigurat-prolog*`), since a turn's
     process loads no library its program named when consulted; a key
     once a knowledge base, checked at READ COMMITTED; a claim is
-    `outbox_mark`'s compare-and-swap at SERIALIZABLE; delivery at least
-    once. `cocolog outbox [forget]`.
+    `outbox_mark`'s compare-and-swap, one conditional write since 4.0.4;
+    delivery at least once. `cocolog outbox [forget]`.
   - **A worker's note and hungry row name its INCARNATION** (3.82.0,
     `HOST:BOOT:PID:START`, `coco_incarnation`, `coco_inc_alive`):
     `owner_gone` takes a note whose process is gone at once, where through

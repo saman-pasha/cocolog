@@ -425,7 +425,7 @@
   ;;; is allowed to be a judgement in the first place because what it decides is
   ;;; only WHEN A WORKER GOES HOME: it cannot make two workers advance one
   ;;; machine, lose a turn, or produce an answer twice. The claim settles all of
-  ;;; that exactly, inside one SERIALIZABLE transaction.
+  ;;; that exactly, by one conditional write.
   (var const int COCO_GONE_CONFIRM . 2)
 
   ;;; And how long a worker waits for a machine it has NEVER SEEN. Much longer,
@@ -480,7 +480,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.0.3"))
+  (func coco_version_text () (out const char *) (return "4.0.4"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -2891,7 +2891,7 @@
   ;;;
   ;;; TELLING 1 FROM 2 IS WHAT MAKES A CROWD CHEAP. A worker whose machine is
   ;;; busy used to find that out by ATTEMPTING THE CLAIM -- a write transaction,
-  ;;; at SERIALIZABLE, committed, several times a second, per waiting worker.
+  ;;; at SERIALIZABLE then, committed, several times a second, per waiting worker.
   ;;; Twelve workers over four machines meant eight of them were always doing
   ;;; that, and the eight idle ones cost more than the four doing the work: the
   ;;; same run took 8s with one worker per machine and 52s with three. This is a
@@ -2971,10 +2971,8 @@
           ;; turn-final commit in cmd_step is what makes it stand, and a
           ;; worker that dies or fails mid-turn takes its claim down with the
           ;; rollback -- the machine goes straight back to the pool instead
-          ;; of sitting stranded as that worker's own. The claim procedure
-          ;; hands SERIALIZABLE back to READ COMMITTED before returning, so
-          ;; the slot of one is held for the claim's few statements, not the
-          ;; whole turn.
+          ;; of sitting stranded as that worker's own. Everybody else passes
+          ;; the machine by meanwhile, or waits for it by name (4.0.4).
           (return (? (and got (!= (nth 0 name) (cast char 0))) 1 0))))
 
   ;;; Claim, advance, put back. A worker loop, and several of these against one

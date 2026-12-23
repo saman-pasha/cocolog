@@ -383,52 +383,69 @@ END
 -- leaves the machine marked as its own and nothing will pick it up again;
 -- `cocolog::machine_release' is how a supervisor puts one back. A lease with
 -- an expiry would be the real answer and would need a clock in the schema.
+--
+-- A CLAIM IS ONE CONDITIONAL UPDATE (4.0.4, on ZiguratIP 1.0.9), at READ
+-- COMMITTED: `suspended' is asked of the row as it is when the write's turn
+-- comes, so of two workers that reach for one machine one writes, and the other
+-- finds it is `suspended' no longer and writes nothing. `cocolog_wrote' says
+-- which: how many rows this session has written, before and after.
+--
+-- Through 4.0.3 this was a read and then a write at SERIALIZABLE. ZiguratIP lost
+-- the level with the transaction's first row, on every transaction of a
+-- connection but its first, and a second writer wrote on the row as it had been:
+-- of two sessions that claimed at once both could come away with one machine,
+-- and the machine with two rows.
+--
+-- AND A MACHINE IN SOMEBODY'S HANDS IS PASSED BY. The claim rides the turn's one
+-- transaction, so for the length of a turn every other session reads the
+-- machine's row as it was, `suspended', and a claim of it waits. The first look
+-- is for one that is free now; only when there is none is one waited for that
+-- another worker has in hand, because its turn may put it back.
 PROCEDURE cocolog::machine_claim(p_kb AS String, p_worker AS String)
 RETURNS String
 REQUIRES cocolog::machines
+BEGIN CPP
+#include "typelong.hpp"
+#include "engine.hpp"
+static Zigurat::Long cocolog_wrote() { return Zigurat::Long((long)engine_rows_written()); }
+static Zigurat::Long cocolog_free_only(int on) { return Zigurat::Long((long)engine_skip_held(on)); }
+END
 BEGIN
-    -- SERIALIZABLE, AND THIS IS THE ONE PLACE IN COCOLOG THAT NEEDS IT.
-    -- Everything here is a read followed by a write of the row that was read:
-    -- find an idle machine, then mark it. Under READ COMMITTED -- which is what
-    -- every other procedure runs at, and rightly -- two workers arriving
-    -- together both SELECT the row while it still says `suspended' and both
-    -- UPDATE it, and both walk away believing they own it. They then advance
-    -- the same state from the same point and the answers come out twice. That
-    -- is not a hypothetical: it is what twelve workers did the first time they
-    -- ran without a lock around the whole transaction.
-    --
-    -- WHAT IT COSTS, EXACTLY. ZiguratIP's SERIALIZABLE is a semaphore of one,
-    -- and only against other SERIALIZABLE transactions -- a READ COMMITTED
-    -- transaction never waits for it. So the claims of twelve workers queue
-    -- behind each other for the few microseconds each takes, while the work
-    -- that matters -- loading a machine, proving, saving it -- goes on at READ
-    -- COMMITTED all at once. A short critical section at the strongest level,
-    -- and everything else at the weakest that is still correct.
-    TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    DECLARE found  AS String = '';
+    DECLARE idle   AS String = 'suspended';
+    DECLARE empty  AS String = '';
+    DECLARE done   AS Long = 0;
+    DECLARE before AS Long = 0;
+    DECLARE was    AS Long = `cocolog_free_only(1);
 
-    DECLARE found AS String = '';
-    DECLARE idle  AS String = 'suspended';
-    DECLARE empty AS String = '';
+    WHILE done == 0 BEGIN
+        SET found = empty;
+        SELECT found = name
+        FROM cocolog::machines
+        WHERE kb == p_kb AND status == idle;
 
-    SELECT found = name
-    FROM cocolog::machines
-    WHERE kb == p_kb AND status == idle;
-
-    -- `<>' is Parsi's not-equal; `!=' is not an operator here.
-    IF found <> empty BEGIN
-        UPDATE cocolog::machines
-        SET status = p_worker
-        WHERE name == found;
+        IF found == empty BEGIN
+            -- none that is free: one in a worker's hands, if there is one
+            SET was = `cocolog_free_only(0);
+            IF was == 0 BEGIN SET done = 1; END
+        END
+        -- `<>' is Parsi's not-equal; `!=' is not an operator here.
+        IF found <> empty BEGIN
+            SET before = `cocolog_wrote();
+            UPDATE cocolog::machines
+            SET status = p_worker
+            WHERE name == found AND status == idle;
+            DECLARE now AS Long = `cocolog_wrote();
+            IF now > before BEGIN
+                SET done = 1;
+            END ELSE BEGIN
+                -- somebody else was quicker: look again for one that is free
+                SET was = `cocolog_free_only(1);
+            END
+        END
     END
 
-    -- The claim now RIDES THE TURN'S ONE TRANSACTION instead of committing
-    -- ahead of it, so the strong level must be handed back here: the stamps
-    -- the claim took stay staged until the turn commits, but the statements
-    -- after this -- loading, proving, saving -- run at READ COMMITTED, and
-    -- the SERIALIZABLE slot of one goes back to the next claimant instead of
-    -- being held for a whole turn.
-    TRANSACTION ISOLATION LEVEL READ COMMITTED;
-
+    SET was = `cocolog_free_only(0);
     RETURN found;
 END
 
@@ -446,31 +463,27 @@ END
 -- interpreters taking turns on the same machine, and two other interpreters
 -- doing the same on a different one, all four at once. Claiming by name rather
 -- than by whatever is free is what keeps a group on its own state.
+-- A partner's turn is waited for, and its machine taken as the turn left it.
 PROCEDURE cocolog::machine_claim_named(p_name AS String, p_worker AS String)
 RETURNS String
 REQUIRES cocolog::machines
+BEGIN CPP
+#include "typelong.hpp"
+#include "engine.hpp"
+static Zigurat::Long cocolog_wrote() { return Zigurat::Long((long)engine_rows_written()); }
+END
 BEGIN
-    -- Read then write of the same row, so it needs the same level and for the
-    -- same reason as cocolog::machine_claim above.
-    TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    DECLARE found  AS String = '';
+    DECLARE idle   AS String = 'suspended';
+    DECLARE before AS Long = `cocolog_wrote();
 
-    DECLARE found AS String = '';
-    DECLARE idle  AS String = 'suspended';
-    DECLARE empty AS String = '';
-
-    SELECT found = name
-    FROM cocolog::machines
+    -- one conditional write, as cocolog::machine_claim's above
+    UPDATE cocolog::machines
+    SET status = p_worker
     WHERE name == p_name AND status == idle;
 
-    IF found <> empty BEGIN
-        UPDATE cocolog::machines
-        SET status = p_worker
-        WHERE name == found;
-    END
-
-    -- Handed back for the same reason as cocolog::machine_claim above.
-    TRANSACTION ISOLATION LEVEL READ COMMITTED;
-
+    DECLARE now AS Long = `cocolog_wrote();
+    IF now > before BEGIN SET found = p_name; END
     RETURN found;
 END
 
@@ -550,16 +563,23 @@ END
 
 -- A busy worker takes one hungry worker's row, to split its machine for it:
 -- the worker's name, or '' when nobody is waiting. The piece the split makes
--- is that worker's (its note says so, `by:WORKER@TIME'). Two busy workers
--- that take the same row both split, and the piece whose commit comes second
--- is the one its worker takes -- the other waits for its owner's note to age,
--- and is anybody's then: work queued, never work lost.
+-- is that worker's (its note says so, `by:WORKER@TIME'). A row another busy
+-- worker has taken, or the hungry one is taking back, is passed by (4.0.4), and
+-- a row is one worker's to take: through 4.0.3 the second waited out the first
+-- one's whole turn and then split for the same worker again.
 PROCEDURE cocolog::hungry_take(p_kb AS String)
 RETURNS String
 REQUIRES cocolog::hungry
+BEGIN CPP
+#include "typelong.hpp"
+#include "engine.hpp"
+static Zigurat::Long cocolog_wrote() { return Zigurat::Long((long)engine_rows_written()); }
+static Zigurat::Long cocolog_free_only(int on) { return Zigurat::Long((long)engine_skip_held(on)); }
+END
 BEGIN
     DECLARE found AS String = '';
     DECLARE empty AS String = '';
+    DECLARE was AS Long = `cocolog_free_only(1);
     -- THE WORKER THAT HAS WAITED LONGEST, the row of the least id: the
     -- cursor reads `low' as each row passes, so the WHERE keeps the least.
     -- Kept as the last row the walk met, the first worker to say it was
@@ -567,8 +587,12 @@ BEGIN
     DECLARE low AS Long = 9223372036854775807;
     SELECT low = id, found = worker FROM cocolog::hungry WHERE kb == p_kb AND id < low;
     IF found <> empty BEGIN
+        DECLARE before AS Long = `cocolog_wrote();
         DELETE FROM cocolog::hungry WHERE kb == p_kb AND worker == found;
+        DECLARE now AS Long = `cocolog_wrote();
+        IF now == before BEGIN SET found = empty; END
     END
+    SET was = `cocolog_free_only(0);
     RETURN found;
 END
 
@@ -707,20 +731,24 @@ BEGIN
 END
 
 -- A row's note made P_NEW where it says P_OLD: a dispatcher's claim, its
--- delivery and its giving up are each this. At SERIALIZABLE, as a
--- machine's claim is, so two dispatchers asking at once cannot both walk
--- away holding one row. The row's id, or 0 when the note said otherwise.
+-- delivery and its giving up are each this. One conditional write, as a
+-- machine's claim is (cocolog::machine_claim), so two dispatchers asking at once
+-- cannot both walk away holding one row. The row's id, or 0 when the note said
+-- otherwise.
 PROCEDURE cocolog::outbox_mark(p_id AS Long, p_old AS String, p_new AS String)
 RETURNS Long
 REQUIRES cocolog::outbox
+BEGIN CPP
+#include "typelong.hpp"
+#include "engine.hpp"
+static Zigurat::Long cocolog_wrote() { return Zigurat::Long((long)engine_rows_written()); }
+END
 BEGIN
-    TRANSACTION ISOLATION LEVEL SERIALIZABLE;
     DECLARE found AS Long = 0;
-    SELECT found = id FROM cocolog::outbox WHERE id == p_id AND note == p_old;
-    IF found <> 0 BEGIN
-        UPDATE cocolog::outbox SET note = p_new WHERE id == found;
-    END
-    TRANSACTION ISOLATION LEVEL READ COMMITTED;
+    DECLARE before AS Long = `cocolog_wrote();
+    UPDATE cocolog::outbox SET note = p_new WHERE id == p_id AND note == p_old;
+    DECLARE now AS Long = `cocolog_wrote();
+    IF now > before BEGIN SET found = p_id; END
     RETURN found;
 END
 

@@ -29,6 +29,7 @@
                "-lcocologc" "-o" "cocolog_zigurat_test"))
 
   (include <pthread.h>)
+  (include <unistd.h>)
   (include <zigurat.h>)
 
   (import "../lib/zigurat.cicili" :zg)
@@ -49,6 +50,117 @@
             (printf "ok   %-46s %s\n" what got)
           (block (printf "FAIL %-46s got [%s] want [%s]\n" what got want)
                  (set failures (+ failures 1)))))
+
+  ;; ---- two sessions that want one thing (4.0.4) -------------------------
+  ;; A claim rides its turn's transaction, uncommitted: what another session
+  ;; does meanwhile is what makes several workers a scheduler. Through 4.0.3,
+  ;; on ZiguratIP 1.0.8, both came away with the machine.
+  (var zg_conn * first_session)
+
+  ;; the first session's turn ends a while from now
+  (func turn_ends ((void * u)) (out void *)
+    (cast void u)
+    (usleep 200000)
+    (zg_commit first_session)
+    (return nil))
+
+  (func claimed ((zg_conn * c) (const char * proc) (const char * what)
+                 (const char * who) (char * name)) (out int)
+    (let ((int ok . 0))
+      (set (nth 0 name) (cast char 0))
+      (set ok (zg.call c proc (string what) (string who)
+                (returns got (string))
+                (snprintf name 256 "%s" got)))
+      (return ok)))
+
+  (func machine_put ((zg_conn * c) (const char * name)) (out int)
+    (let ((int ok . 0))
+      (set ok (zg.call c "cocolog::machine_open"
+                (string name) (string "citest-claims") (string "suspended")
+                (int 0) (string "-")
+                (returns mid (long)) (cast void mid)))
+      (return ok)))
+
+  (func marked ((zg_conn * c) (int64_t id) (const char * old) (const char * new_)) (out llong)
+    (let ((llong did . -1))
+      (cast void (zg.call c "cocolog::outbox_mark" (long id) (string old) (string new_)
+                   (returns got (long))
+                   (set did (? (== got 0) 0 1))))
+      (return did)))
+
+  (func two_sessions ((zg_conn * a) (const char * host) (const char * port)) (out void)
+    (let ((char err [512]) (char x [256]) (char y [256]) (char z [256])
+          (pthread_t t) (int64_t row . 0) (int rows . 0)
+          (zg_conn * b . nil))
+      (set b (zg.open host port 20 err (sizeof err)))
+      (check "a second session" (cast llong (!= b nil)) 1)
+      (if (== b nil) (return))
+      (set first_session a)
+      (check "two machines" (cast llong (and (machine_put a "citest-c1") (machine_put a "citest-c2"))) 1)
+      (zg_commit a)
+
+      ;; one is in the first's hands: the second takes the other, and at once
+      (claimed a "cocolog::machine_claim" "citest-claims" "wA" x)
+      (claimed b "cocolog::machine_claim" "citest-claims" "wB" y)
+      (check "each session has a machine" (cast llong (and (!= (nth 0 x) 0) (!= (nth 0 y) 0))) 1)
+      (check "and not the same one" (cast llong (!= 0 (strcmp x y))) 1)
+      ;; none is free: the second waits for the first's turn, whose machine is
+      ;; the first's when it ends
+      (zg_commit b)
+      (pthread_create (aof t) nil turn_ends nil)
+      (claimed b "cocolog::machine_claim" "citest-claims" "wB" z)
+      (pthread_join t nil)
+      (check_str "a third claim has nothing" z "")
+      (zg_commit b)
+
+      ;; by name, while the first has it
+      (cast void (zg.call a "cocolog::machine_release" (string "citest-c1")
+                   (returns r (long)) (cast void r)))
+      (zg_commit a)
+      (claimed a "cocolog::machine_claim_named" "citest-c1" "wA" x)
+      (pthread_create (aof t) nil turn_ends nil)
+      (claimed b "cocolog::machine_claim_named" "citest-c1" "wB" y)
+      (pthread_join t nil)
+      (check_str "a machine claimed by name" x "citest-c1")
+      (check_str "is not its partner's too" y "")
+      (zg_commit b)
+      ;; and by name, when the first's turn puts it back: a claim and a save in
+      ;; one transaction, as a turn is
+      (cast void (zg.call a "cocolog::machine_release" (string "citest-c1")
+                   (returns r (long)) (cast void r)))
+      (zg_commit a)
+      (claimed a "cocolog::machine_claim_named" "citest-c1" "wA" x)
+      (cast void (zg.call a "cocolog::machine_release" (string "citest-c1")
+                   (returns r (long)) (cast void r)))
+      (pthread_create (aof t) nil turn_ends nil)
+      (claimed b "cocolog::machine_claim_named" "citest-c1" "wB" y)
+      (pthread_join t nil)
+      (check_str "put back, it is the one's who waited" y "citest-c1")
+      (zg_commit b)
+      (set rows 0)
+      (cast void (zg.call b "cocolog::machine_find" (string "citest-c1")
+                   (row (id (long)) (kb (string)) (st (string)) (n (int)))
+                   (cast void id) (cast void kb) (cast void n)
+                   (cast void st)
+                   (set rows (+ rows 1))))
+      (check "and the machine is one row" (cast llong rows) 1)
+
+      ;; an outbox row, marked by two
+      (cast void (zg.call a "cocolog::outbox_put" (string "citest-claims") (string "k")
+                   (string "t") (text "body") (string "-")
+                   (returns got (long)) (set row got)))
+      (zg_commit a)
+      (check "a note is marked" (marked a row "-" "wA") 1)
+      (pthread_create (aof t) nil turn_ends nil)
+      (check "and by one session" (marked b row "-" "wB") 0)
+      (pthread_join t nil)
+      (zg_commit b)
+
+      (cast void (zg.call a "cocolog::machine_drop" (string "citest-c1") (returns r (long)) (cast void r)))
+      (cast void (zg.call a "cocolog::machine_drop" (string "citest-c2") (returns r (long)) (cast void r)))
+      (cast void (zg.call a "cocolog::outbox_forget" (string "citest-claims") (long 0) (returns r (long)) (cast void r)))
+      (zg_commit a)
+      (zg_close b)))
 
   (func main ()
     (let ((char err [512])
@@ -136,6 +248,8 @@
         (free big))
 
       (check "committed" (cast llong (zg.commit db)) 1)
+
+      (two_sessions db host port)
 
       (zg.close db)
       (printf "\n%s: %d failure(s) in %d checks\n"
