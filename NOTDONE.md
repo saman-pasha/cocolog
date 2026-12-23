@@ -142,7 +142,7 @@ that entry has the detail.
     list alone.
   - A growth given less than it asked for stops the engine at its next
     step. So an assert whose row was already written can raise afterwards.
-- **What ZiguratIP 1.0.10 leaves** (4.0.5). Two sessions that write one row are
+- **What ZiguratIP 1.0.11 leaves** (4.0.6). Two sessions that write one row are
   put right (STATUS.md, 4.0.4), and so are the claims here. What is left of what
   was found on the way is older than that work, and the engine is the owner's, so
   each waits for a word. Its own README and `MVCCS-cicili/README.md` have them too.
@@ -150,8 +150,6 @@ that entry has the detail.
     of one key, made before 4.0.4 are two rows still: which of them is right is
     not in the store. A machine or an outbox row with a twin is listed twice
     (`cocolog list`, `cocolog outbox`).
-  - **A range read through a tree index beside a writer that splits its node
-    ends early.** cocolog makes none: its indexed reads are equalities.
   - **A machine that stops** (its power gone, its kernel dead) is not a killed
     process. A commit that returned is on the disk. But the kernel writes the
     other pages in any order, so an index in the middle of a change can be left

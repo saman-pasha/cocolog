@@ -112,7 +112,10 @@ it -- 1.0.8; a row two sessions write -- the second on the new row or refused, a
 that outlasts its transaction's first row, a circle told at once, and
 `engine_rows_written()` and `engine_skip_held(1)` for claims -- 1.0.9, which
 cocolog 4.0.4 needs; `auto_commit(true)` kept with the connection, a call whose
-commit fails said to have failed -- 1.0.10). After touching it: rebuild it, then `make schema` here. A change to
+commit fails said to have failed -- 1.0.10; a walk of a tree index that a split,
+a vacuum or a drop met in its window gone down again from the root, a statement
+shown no row it inserts itself, and a turn at `SERIALIZABLE` that ends with its
+transaction -- 1.0.11). After touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and

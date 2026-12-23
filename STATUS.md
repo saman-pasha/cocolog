@@ -28023,3 +28023,30 @@ CHECKED. `zigurat-lib`: twelve new checks, six over the wire and embedded alike,
 of a world's tasks and one of a worker's two machines; 4.0.4 fails nine of them.
 `httpd` has one, two pages of one server. The
 turn, the outbox and the argument each taken out again turns its own check red.
+
+## A knowledge base read whole beside its writers (4.0.6)
+
+The second of the four: a range read through an index could end early. The cure is
+the engine's (ZiguratIP 1.0.11, `MVCCS-cicili/README.md`, "A walk, and the split
+under it"), and cocolog's part is the embedded engine built again from it.
+
+**WHAT WAS WRONG.** A walk of an index kept as a tree gives the store back around each
+row. If a node of the tree was split in that moment, by another session or by the
+statement itself, the walk went past the upper half of it and said nothing.
+
+**IT WAS COCOLOG'S TOO.** NOTDONE.md said that cocolog makes no such walk, its indexed
+reads being equalities. That was wrong. A read of a whole knowledge base (`list`,
+`dump`, `copy`, `warm`) binds the first column of the index over (kb, name, arity) and
+walks the other two, and so does `forget` of one. Beside another process that adds
+predicates it could miss some of them. Eleven dumps beside two writers on the engine
+of before happened to miss none; the engine's own check has the fault every time.
+
+**AND TWO FAULTS BESIDE IT**, both the engine's: an UPDATE of a row could be lost when
+another row stood where that row's old version had been and a third session had read
+it at REPEATABLE READ; and a server configured to `SERIALIZABLE` was one client's for as
+long as that client stayed connected.
+
+CHECKED. ZiguratIP's `range-check.cpp`, 68 checks of which 1.0.10 had 28 wrong, and
+its whole build, 2 017 checks. Here: groups, distribute, ruler, standby, replicate,
+store-lock, store-kill, gc, kbs, zigurat-lib, tunnel, zigurat-tls, vacuum, reconsult,
+httpd, script, lint, and the two compiled cases zigurat and shared.
