@@ -882,8 +882,8 @@ make test               # the suite: ask the owner first
 
 ## 16. The suite, and proving a change
 
-`make test` is `./cocolog -s test/run.pl`: 73 lines, seven Cicili test
-binaries (term, syntax, solve, module, state, zigurat, shared) and sixty-six
+`make test` is `./cocolog -s test/run.pl`: 78 lines, seven Cicili test
+binaries (term, syntax, solve, module, state, zigurat, shared) and seventy-one
 Prolog cases, each with its seconds.
 
 ```sh

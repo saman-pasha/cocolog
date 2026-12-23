@@ -144,14 +144,40 @@ that entry has the detail.
     step. So an assert whose row was already written can raise afterwards.
 - **What ZiguratIP 1.0.6 leaves** (4.0.2). Three faults found while the vacuum
   was made safe beside other sessions and killed processes were mended, older
-  than that work, and one limit of what was done for a killed process. The
-  engine is the owner's, so each waits for a word. Its own README and
-  `MVCCS-cicili/README.md` have them too.
-  - **Two sessions that update one row at the same moment**, below
-    `SERIALIZABLE`: both new versions are live. A table with a unique index
-    refuses the second with `unique key` instead, and every table here has
-    one, so here a turn fails and says so. What the second should do is a
-    decision, not a repair.
+  than that work, what the first of them does to a claim here, and one limit
+  of what was done for a killed process. The engine is the owner's, so each
+  waits for a word. Its own README and `MVCCS-cicili/README.md` have the three
+  and the limit too.
+  - **Two sessions that update one row at the same moment.** The second waits
+    for the first to commit (`READ UNCOMMITTED` can drop its edit at once
+    instead), and what comes then is right at `SERIALIZABLE` alone, and there
+    only between two sessions that both ask for it.
+    Measured, two sessions and one row, found by a scan and through each kind
+    of index:
+
+    | the level | no unique index on the table | with one |
+    |---|---|---|
+    | `READ UNCOMMITTED` | the second's edit is dropped with no error, or both new versions are live | dropped, or refused with `unique key` |
+    | `READ COMMITTED`, `SNAPSHOT` | both new versions are live | refused with `unique key` |
+    | `REPEATABLE READ` | both are live, or the second's is dropped with no error | refused, dropped, or right, by the index the row was found through |
+    | `SERIALIZABLE` | right: the second reads the new row and edits that | right |
+
+    Every table here has a primary key and every procedure but the claims
+    runs at `READ COMMITTED`, so here the second's turn fails and says so.
+    What the second should do is a decision, not a repair.
+  - **`cocolog::machine_claim` can give one machine to two sessions**, on a
+    server. It hands `SERIALIZABLE` back before the commit, so a session that
+    asks in between waits for the first's commit and is then shown the row the
+    first replaced: both were told the machine was theirs, 3 times of 3. An
+    embedded store refuses the second with `unique key`, and the two claims
+    that find their row by a unique key, `machine_claim_named` and
+    `outbox_mark`, answer one session alone. A worker that names no machine
+    (`cocolog work W`) is not harmed: its claim is committed with its whole
+    turn, so the second begins where the first's turn ended. Six such workers
+    over two machines, 25 rounds: 1 275 claims, every answer once, no turn run
+    twice, and 25 claims of a machine that had just finished, after which the
+    worker asks again. A program that calls the procedure and commits the claim
+    by itself has nothing to cover it.
   - **A range read through a tree index beside a writer that splits its node
     ends early.** cocolog makes none: its indexed reads are equalities.
   - **A server set to `LIBRARY/CACHE_MODE: NONE` dies at its first consult**

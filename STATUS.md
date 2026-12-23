@@ -5,8 +5,8 @@ again rather than to look finished.
 
 ## Done and tested
 
-`make test` ends `red: 0` over **77 case lines** — seven `.cicili` binaries
-and seventy Prolog scripts, each line with its seconds. The database
+`make test` ends `red: 0` over **78 case lines** — seven `.cicili` binaries
+and seventy-one Prolog scripts, each line with its seconds. The database
 suites **skip** rather than fail when there is no server, because "no server
 here" and "the backend is wrong" are different findings, so **count the
 SKIPs**: `red: 0` is printed over a run where nothing happened just as
@@ -27895,4 +27895,7 @@ zigurat-tls, the two binaries that speak to a server, and errors, stream, thread
 and async, which build a preload as store-kill does (test/prelude.pl's `shim/3`),
 were green one build earlier, before the open's mend moved after the last attach.
 The interpreter's own instructions are 4.0.1's to the last one
-(tools/flow/zero.sh). The full suite was not run.
+(tools/flow/zero.sh). The full suite, run after the release on the binary
+released, is `red: 0` over its 78 lines: 70 green, and 8 SKIP for a library this
+machine has none of (tensors, the three torch cases, tensorflow, numpy, ray,
+opencv).

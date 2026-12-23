@@ -326,8 +326,8 @@ image and a macOS section are in the long tour. `make EMBED=0` builds the same
 binary without ZiguratIP.
 
 The suite is one cocolog script -- `make test` -- and it ends `red: 0` over
-**73 lines: seven Cicili test binaries (term, syntax, solve, module, state,
-zigurat, shared) and sixty-six Prolog cases**. Cases that need a server,
+**78 lines: seven Cicili test binaries (term, syntax, solve, module, state,
+zigurat, shared) and seventy-one Prolog cases**. Cases that need a server,
 a reference Prolog 9.0.4, raylib, libtensorflow or a CUDA toolkit say `SKIP`
 by name rather than failing, so read the lines and count the SKIPs, not only
 the verdict.
