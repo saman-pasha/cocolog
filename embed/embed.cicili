@@ -1777,19 +1777,32 @@
   ;; Each table is one hold of the streams guard (ZiguratIP 1.0.5): another
   ;; thread of this process, a swarm's, waits for it and finds the table as
   ;; it was or as it is.
+  ;;; WHAT IT FOUND OF ROWS AN OLDER RELEASE DOUBLED (4.1.1, ZiguratIP 1.2.0) is
+  ;;; said on stderr, a line a table, and left as it is: a server says it on its
+  ;;; own console. Through 4.0.3 two workers of one moment could each write a
+  ;;; machine's row, or open one of a name
+  (func ce_vacuum_said ((const char * table)) (out void)
+    (let ((char found [600]))
+      (if (engine_truncate_found found 600)
+          (fprintf stderr "cocolog: vacuum: %s: %s%s\n" table found
+                   (? (== 0 (strcmp table "machines")) " (`cocolog list` names them)" "")))))
+  (DEFMACRO ce-vacuum (table)
+    `(block (,(INTERN (CONCATENATE 'STRING "COCOLOG_" (STRING-UPCASE table) "_truncate")) (aof ce_mem))
+            (ce_vacuum_said ,table)))
+
   (func run_vacuum ((CeSess * s)) (out void)
     (let ((int64_t live . 0))
       ;; machine_state before machines only so that the bulkiest table
       ;; goes first; nothing here depends on the order.
-      (COCOLOG_MACHINE_STATE_truncate (aof ce_mem))
-      (COCOLOG_MACHINES_truncate (aof ce_mem))
-      (COCOLOG_CLAUSES_truncate (aof ce_mem))
-      (COCOLOG_PROPS_truncate (aof ce_mem))
-      (COCOLOG_TENSORS_truncate (aof ce_mem))
-      (COCOLOG_ANSWERS_truncate (aof ce_mem))
-      (COCOLOG_HUNGRY_truncate (aof ce_mem))
-      (COCOLOG_OUTBOX_truncate (aof ce_mem))
-      (COCOLOG_REPLICA_truncate (aof ce_mem))
+      (ce-vacuum "machine_state")
+      (ce-vacuum "machines")
+      (ce-vacuum "clauses")
+      (ce-vacuum "props")
+      (ce-vacuum "tensors")
+      (ce-vacuum "answers")
+      (ce-vacuum "hungry")
+      (ce-vacuum "outbox")
+      (ce-vacuum "replica")
       (COCOLOG_CLAUSES_cursor (aof ce_mem) (cast (void *) (aof live)) vac_clauses_cb)
       (COCOLOG_PROPS_cursor (aof ce_mem) (cast (void *) (aof live)) vac_props_cb)
       (COCOLOG_MACHINES_cursor (aof ce_mem) (cast (void *) (aof live)) vac_machines_cb)

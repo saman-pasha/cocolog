@@ -480,7 +480,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.1.0"))
+  (func coco_version_text () (out const char *) (return "4.1.1"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -3469,8 +3469,25 @@
           (printf "reaped %d hungry row(s) and %d note(s) in '%s'\n" nrows nset ($ opts kb))
           (return 0)))
 
+  ;;; TWO MACHINES OF ONE NAME ARE SAID TO BE TWO (4.1.1), on stderr. A name is
+  ;;; one machine's, and through 4.0.3 two workers that opened one at the same
+  ;;; moment were both let: a turn takes the one or the other by it
+  (func names_cmp ((const void * a) (const void * b)) (out int)
+        (return (strcmp (cof (cast (char **) a)) (cof (cast (char **) b)))))
+  (func names_twice ((char ** names) (size_t n)) (out void)
+        (if (> n 1) (qsort (cast (void *) names) n (sizeof (char *)) names_cmp))
+        (let ((size_t i . 0))
+          (while (< i n)
+            (let ((size_t k . #'(+ i 1)))
+              (while (and (< k n) (== 0 (strcmp (nth i names) (nth k names)))) (set k (+ k 1)))
+              (if (> (- k i) 1)
+                  (fprintf stderr "cocolog: %d machines are named '%s', left by a release before 4.0.4: `cocolog drop %s' drops one of them\n"
+                           (cast int (- k i)) (nth i names) (nth i names)))
+              (set i k)))))
+
   (func cmd_list () (out int)
-        (let ((zg_result_t r) (char cols [256]) (int rows . 0))
+        (let ((zg_result_t r) (char cols [256]) (int rows . 0)
+              (char ** names . nil) (size_t nnames . 0) (size_t cnames . 0))
           (if ($ opts local)
               (block (fprintf stderr "cocolog: list needs a database\n") (return 1)))
           (if (not (zg_call db "cocolog::machine_list")) (return 1))
@@ -3491,10 +3508,22 @@
                  ;; versions of one row carry the same one. Ninety rows of a
                  ;; name were argued over for a day without anyone seeing it.
                  (printf "  %-28s %-12s %d chunk(s)  #%lld\n" nm status chunks (cast llong id))
-                 (set rows (+ rows 1))))
+                 (set rows (+ rows 1))
+                 ;; (a name there is no memory for is one the check below misses)
+                 (if (== nnames cnames)
+                     (let ((char ** grown . #'(cast (char **) (realloc (cast (void *) names) (* (+ (* 2 cnames) 64) (sizeof (char *)))))))
+                       (if (!= grown nil)
+                           (block (set names grown) (set cnames (+ (* 2 cnames) 64))))))
+                 (if (< nnames cnames)
+                     (block (set (nth nnames names) (strdup nm))
+                            (if (!= (nth nnames names) nil) (set nnames (+ nnames 1)))))))
               ((== r ZG_RETURN_VALUE) (zg_skip_field db))
               (#t (block))))
           (if (== rows 0) (printf "  no suspended machines in '%s'\n" ($ opts kb)))
+          (fflush stdout)
+          (names_twice names nnames)
+          (for ((size_t i . 0)) (< i nnames) ((++ i)) (free (nth i names)))
+          (free (cast (void *) names))
           (return 0)))
 
   ;;; Forgets clauses. With no predicate, the whole knowledge base.

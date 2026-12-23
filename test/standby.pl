@@ -293,11 +293,13 @@ apart(D, Port) :-
     check('the standby is up', St1, up),
     run(P, 'replicate off', _, X2),
     check('replicate off', X2, 0),
-    findall(X, ( between(1, 5, I), sh_join(['query "assertz(apart(', I, '))"'], Q), run(P, Q, _, X) ), Xs),
+    %% a predicate each: a second commit of one would write its rows again, and
+    %% the standby, not finding those it names, would ask for the whole store
+    findall(X, ( between(1, 5, I), sh_join(['query "assertz(apart', I, '(yes))"'], Q), run(P, Q, _, X) ), Xs),
     check('  five commits, to nobody', Xs, [0, 0, 0, 0, 0]),
     run(P, ['replicate 127.0.0.1:', Port], _, X3),
     check('replicate again', X3, 0),
-    run(P, 'query "assertz(apart(6))"', _, X4),
+    run(P, 'query "assertz(apart6(yes))"', _, X4),
     check('  and one more', X4, 0),
     proc_stop(Pid1),
     same_store(D, P, S, Same5),

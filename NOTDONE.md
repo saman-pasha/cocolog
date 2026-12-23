@@ -147,14 +147,10 @@ that entry has the detail.
   synced when it has not, a block the disk itself loses, a store opened with
   `ZIGURATIP_JOURNAL=0`, and on macOS the last commits before the stop, whose
   sync there is a barrier: the store is whole, as it was some moments before.
-- **What ZiguratIP 1.0.11 leaves** (4.0.6). Two sessions that write one row are
-  put right (STATUS.md, 4.0.4), and so are the claims here. What is left of what
-  was found on the way is older than that work, and the engine is the owner's, so
-  each waits for a word. Its own README and `MVCCS-cicili/README.md` have them too.
-  - **A store an older release forked stays forked.** Two live rows of one row, or
-    of one key, made before 4.0.4 are two rows still: which of them is right is
-    not in the store. A machine or an outbox row with a twin is listed twice
-    (`cocolog list`, `cocolog outbox`).
+- **Two rows of one key that a release before 4.0.4 let in** are two rows still
+  (4.1.1). `cocolog vacuum` counts them and `cocolog list` names the machines,
+  and nothing chooses between them: which one is right is not in the store.
+  `cocolog drop NAME` drops one. An outbox row with a twin is listed twice.
 - **`vacuum_kb/0,1`** (3.63.1). It still flushes the host's dirty list
   before its pass (`coco_zg_vacuum` in lib/zigurat-kb.cicili). A green task
   that then changes a predicate the turn changed, by anything but an

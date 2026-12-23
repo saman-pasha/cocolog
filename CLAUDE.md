@@ -117,7 +117,10 @@ a vacuum or a drop met in its window gone down again from the root, a statement
 shown no row it inserts itself, and a turn at `SERIALIZABLE` that ends with its
 transaction -- 1.0.11; a WHERE that says the same by a key and without one --
 1.0.12; a journal, so that a machine's stop leaves the last commit, and a commit
-the disk refuses refused -- 1.1.0, which cocolog 4.1.0 needs). After touching it: rebuild it, then `make schema` here. A change to
+the disk refuses refused -- 1.1.0, which cocolog 4.1.0 needs; rows that 1.0.8
+doubled counted by every TRUNCATE and made one where a transaction asks
+(`engine_truncate_found`, `engine_settle_forks`) -- 1.2.0, which cocolog 4.1.1's
+vacuum asks). After touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and

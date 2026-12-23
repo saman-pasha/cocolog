@@ -28117,3 +28117,34 @@ on the directory; `standby`: the three on replication; and groups,
 distribute, ruler, replicate, store-lock, vacuum, gc, kbs, zigurat-lib, tunnel,
 zigurat-tls, reconsult, httpd, script, repl, library and lint. The full suite has not been
 run on it.
+
+## What an older release left twice is said to be there twice (4.1.1)
+
+The last of the four: rows that a release before 4.0.4 doubled stayed doubled, and nothing
+said so.
+
+**HOW THEY CAME.** Through ZiguratIP 1.0.8 two sessions that updated one row at once could
+each make a new version of the one they had read, and two could insert one `UNIQUE` key.
+4.0.4 ended both. What stood by then stood still.
+
+**A `TRUNCATE` COUNTS THEM NOW** (ZiguratIP 1.2.0, `MVCCS-cicili/README.md`, "Rows an older
+release doubled"), and settles those that are versions of one row where a transaction asks
+it to. Six rows that eight clients of a 1.0.8 server had added to 320 times stood in
+916 428 live versions, since an update of a doubled row doubles both; today's server says
+so at its first `TRUNCATE`, and one that is asked leaves the six.
+
+**COCOLOG'S OWN TABLES CANNOT HOLD SUCH A FORK**: each has a `UNIQUE` id, and the second
+version was refused for it (0 of 114 tries on the old engine). What they can hold is two
+rows of one key, two machines of one name above all. So:
+
+- `cocolog vacuum` says it, a line a table on stderr: `cocolog: vacuum: machines: 1 row(s)
+  have a UNIQUE key another row has too (...)`. A server says it on its own console.
+- `cocolog list` says it by name: `2 machines are named 'job', left by a release before
+  4.0.4: `cocolog drop job' drops one of them`. The other goes on as it was.
+
+CHECKED. ZiguratIP's `fork-check.cpp`, over a store that 1.0.8 wrote, and its whole build,
+3 142 checks; the 1.0.8 server above, by hand. cocolog's two lines by hand, over a store of
+three machines of one name that a build which allows it had made: said, dropped, said,
+dropped, silent, and the last one finished its query. `standby`'s section on `replicate
+off` had passed without its cure, its commits all to one predicate; it does not now. The
+cases of 4.1.0 again.
