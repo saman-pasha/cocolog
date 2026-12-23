@@ -100,7 +100,10 @@ guard's writer preference, the page list, the chunked grow, the commit clock
 settle, the open's hexmap read a page at a time -- 1.0.1; a row's chain
 read inside its page's hexmap slice, so a reader whose mapping a writer
 shrank under it takes no SIGBUS -- 1.0.2; a TRUNCATE beside other sessions,
-each index built beside itself and moved with one write -- 1.0.5). After
+each index built beside itself and moved with one write -- 1.0.5; a process
+killed between any two of its writes, the order a control, a record, a page
+and a commit's stamp are written in, and a cut tree built again at the open,
+and a mass delete's place kept for each tree by itself -- 1.0.6). After
 touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
@@ -855,8 +858,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 69 `.pl` cases in `pl_names/1`
--- **76 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 70 `.pl` cases in `pl_names/1`
+-- **77 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -1229,6 +1232,25 @@ expansion can be read.
   stack grow there**: test/store-lock.pl's `lim_deep` reads 800 brackets
   deep across the floor, which 3.62.3 ended by SIGSEGV across 192 KB of
   limits every time.
+* **A process killed in the middle of a write leaves a store the next open
+  mends** (4.0.2, ZiguratIP 1.0.6; test/store-kill.pl over test/cut.c, the
+  engine's `kill-check.cpp`): the open finishes or takes back what stood half
+  made, and says which tables had rows in a killed writer's hands
+  (`memory_cut`), whose indexes are then built from their rows. Through 4.0.1 a
+  few kills in a hundred, at the wrong write, left a predicate a clause short or
+  one too many, and one in the middle of a new page left a store no cocolog
+  opened (`the store in DIR is damaged`). What a session must keep: **a new
+  table of the embedded store gets its `_mend` in the open's list, and that
+  list stands after the LAST attach** (embed/embed.cicili): an index joins its
+  table's list as it is attached, and one attached later stays cut (the
+  machines' name index did, in the first cut); and in the
+  engine **a record is written whole before the control that makes it one, a
+  page before its slice of the hexmap, a settled record's lock last**
+  (`record_begin`, `allocate_page`, `dump_control`), so a new write of any of
+  the three goes through those. test/cut.c kills at a chosen write: `LD_PRELOAD
+  =cut.so CUT_N=k` (`CUT_HALF=1` half of it, `CUT_LENGTH=1` counting only where a
+  file grows or is cut back, `CUT_REPORT=1` the count), and works on a server
+  too. A machine that stops is not covered (NOTDONE.md).
 * **A clause must fit one page** (65536 on a store made since 1.10.0 and
   ZiguratIP 1.0.0, 8192 on an older one, ~8014 characters there): the store
   sets `clause_max = page - 190 - len(kb)` and `assertz/1` raises

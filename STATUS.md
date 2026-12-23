@@ -5,8 +5,8 @@ again rather than to look finished.
 
 ## Done and tested
 
-`make test` ends `red: 0` over **76 case lines** — seven `.cicili` binaries
-and sixty-nine Prolog scripts, each line with its seconds. The database
+`make test` ends `red: 0` over **77 case lines** — seven `.cicili` binaries
+and seventy Prolog scripts, each line with its seconds. The database
 suites **skip** rather than fail when there is no server, because "no server
 here" and "the backend is wrong" are different findings, so **count the
 SKIPs**: `red: 0` is printed over a run where nothing happened just as
@@ -81,6 +81,7 @@ happily as over a real one.
 | `test/argv.pl` | `current_prolog_flag(argv, V)` out of `main()`'s own argv with `--` ending cocolog's arguments, `library(main)` over it, the `-s`-versus-`run` difference in what reaches the store, and `--version`'s SHAPE — deliberately not its number |
 | `test/directives.pl` | `:- G` is a GOAL, `initialization/1,2` puts one off, and a directive that fails or throws is REPORTED in SWI's shapes rather than ending the load — a syntax error being the only thing that still does. Its last section runs the same files under `swipl` and diffs what the programs printed. Since 1.11.9 a syntax error SAYS WHERE AND WHY in swipl's shape, `ERROR: FILE:LINE:COL: Syntax error: REASON` (the column from 0, in bytes as swipl counts it: two letters of two bytes move it four), from `run`, from `-s` naming the module's own file a directive loaded (a spec written without `.pl`) and from the load a goal's ask makes; a stray `endif` names its line; and the place is held to swipl's in two files -- where 1.11.8 said `syntax error at offset N`, and `-s` only that the top file's `clauses would not consult`. Each of five arms goes red: the error unplaced (7 checks), the module's reason not handed back (2), the module named by its spec (2), the column in characters (2), the other stops unplaced (1) |
 | `test/store-lock.pl` | an `--embed` store ONE PROCESS'S AT A TIME, and a damaged one SAYING SO (3.0.3, cicilang 0.240's three requests): cicilang's four writers at once over one fresh store, each reading its 40 rows of 3 500 characters back and exiting 0, and a fifth process finding all 160; the holder's process id in `DIR/lock`, `COCOLOG_STORE_WAIT=0` refused at once naming it and `=1` after its second; a waiter with no limit running when the holder is done, having said once whom it waited for; a holder that reads its own `DIR/lock` keeping it (a record lock went at that close); no lock left by a holder killed with SIGKILL, nor by a child it left running; a store whose data file was cut to half, emptied, or left without its hexmap refused at its open, `the store in DIR is damaged: ...`; and a store whose hexmap was cut to half said to be damaged at its first torn read, in a consulted `dynamic` directive (`dynamic: out of memory` through 3.0.2, cicilang's every later process) and in dynamic/1 as a goal (`representation_error(max_arity)` through 3.0.2). 37 checks; 31 red on a build without the change, and each of seven arms red (below) |
+| `test/store-kill.pl` | a cocolog killed in the middle of a write leaves a store the next one MENDS (4.0.2, ZiguratIP 1.0.6): seven kinds of work -- asserts with a retract, a consult that changes, drops and adds clauses, a forget, a vacuum, a machine's turn, a machine started, an assert that makes a page -- each run again and again and ended by `test/cut.c`, a preload, at a chosen write into the store (a hundred spread over all it makes, every other one with half of it made; for the page, wherever a file grows or is cut back), and sixty consults killed by the shell at any moment: after each the next cocolog's dump is the one of before or of after to the byte, every predicate and every machine reads by its name as it does there, a vacuum changes neither, and the store takes a write and gives it back. Six of the seven kinds are red on 4.0.1. The preload interposes glibc, so those sections skip by name on a Mac |
 
 ### The suite is Prolog files now, one process a case, and no shell at all
 
@@ -27815,3 +27816,83 @@ more kills in a vacuum broke no store.
 COST: the interpreter's own instructions are 4.0.0's (tools/flow/zero.sh: the
 three within 11). Over an embedded store a consult of 20 003 clauses is 0.4 %
 fewer, the first read of them 0.2 % fewer and a `forget` 1.4 % more.
+
+## A cocolog killed in the middle of a write leaves a whole store (4.0.2)
+
+The second half of what 4.0.1 found and left (NOTDONE.md), on the owner's word:
+"Do cures". The faults were ZiguratIP's and so is the cure, ZiguratIP 1.0.6:
+its `MVCCS-cicili/README.md`, "A writer killed in the middle of a write", has
+the account of the engine.
+
+**WHAT WAS WRONG.** `kill -9`, or the kernel's own kill when memory is gone,
+ends a process between two of the writes it makes into its embedded store. A
+commit is some thousands of them. At the wrong one, a few in a hundred,
+through 4.0.1:
+
+- a predicate came back a clause short, or with one twice, or with a clause its
+  own index did not know, until the next vacuum, and nothing said so;
+- a kill in the middle of a new page left a store no cocolog opened: `the store
+  in DIR is damaged: its hexmap describes 23 pages of 65536 bytes and its data
+  file holds 1441792 bytes, 22 pages`;
+- a commit killed before it returned was not seen by the next process for some
+  milliseconds, and a consult that began in them left the file's clauses there
+  twice: 7 of 1 720 consults, each killed about its commit and followed at once
+  by another.
+
+**WHAT IT IS NOW.** The next cocolog finds the knowledge base as it was before
+the commit or as it is after it. A row, a page and a commit are written in an
+order the open can finish or take back. An index is written in place, and no
+order makes that one step, so the open says which tables a killed writer had in
+hand and builds their indexes from their rows again, before anybody reads
+(`COCOLOG_CLAUSES_mend` and its seven kin in embed/embed.cicili's open). A
+server does the same as it starts, and says `Indexes rebuilt: N table(s), whose
+writer was killed`.
+
+**HOW LONG IT TAKES.** The open after a killed writer builds the indexes of the
+tables that writer had in hand: 0.3 s, once, over 100 000 clauses, where an open
+takes 0.02. After a process that ended it is an open as before. A commit makes
+half as many writes as it did, so a consult of 20 003 clauses is 18 % fewer
+instructions (0.24 s, was 0.32) and a `forget` of them 6 % fewer; a start, a
+first read and an assert of one clause are what they were.
+
+**A CONSULT OR A `forget` THAT NOW AND THEN TOOK A HUNDRED TIMES AS LONG** was
+found while that was measured: in one or two processes of a hundred, deleting
+the 20 003 rows of one predicate took 15 seconds of CPU where it takes a fraction
+of one, on 4.0.1 and long before it, and the time grew with the square
+of the predicate. The engine remembers where the last delete ended, in a place
+chosen by the address of an index that stands on the stack, and a process whose
+stack fell badly kept losing it. Each index has a place of its own now
+(ZiguratIP 1.0.6's `ageing-test.cpp` counts the reads at each of the 64 places).
+
+**WHAT IT DOES NOT COVER** (NOTDONE.md): a machine that stops, whose kernel
+writes its files' pages in any order. `cocolog vacuum` puts such a store right.
+
+CHECKED. test/store-kill.pl is new, with test/cut.c, a preload that ends a
+process at a chosen write into its store. Seven kinds of work are each killed at a
+hundred writes spread over all they make, and sixty consults at any moment;
+after each the next cocolog's dump is the one of before or of after to the
+byte, every predicate and every machine reads by its name as it does there, a
+vacuum changes neither, and the store takes a write. Six of the seven are red on
+4.0.1, where 3 to 19 of a hundred cuts left another store. By hand, at every
+write of four of them and at a thousand of the others', 5 452 kills left none.
+The machines were asked for by name only once the first cut of the open had
+mended their name index before it was attached, which is not at all: 12 of 125
+kills of a `start` that splits a node of it left other machines nobody found.
+A server ended the same way at 83 of its writes, in the middle of a client's
+consult, came back whole each time with its cut indexes built again.
+In the engine every write of eight transactions was cut (`kill-check.cpp`): 1 142
+of 18 652 cuts were wrong on 1.0.5, and none of 9 411 now, the writes being half
+as many; nor any with half of the last write made, with every index a tree, or
+with the process that opens the store killed in its turn. Twelve rules were
+taken out one at a time: the test is red without nine of them, without two more
+once the rule that covers the same moment is out as well, and green without one,
+a row's payload written before its control, which costs nothing.
+
+The cases that touch a store are green on the final builds: store-kill,
+store-lock, reconsult, kbs, repl, script, zigurat-lib, groups, distribute,
+replicate, standby, gc, flowdebug, vacuum, and lint. Ruler, httpd, tunnel,
+zigurat-tls, the two binaries that speak to a server, and errors, stream, thread
+and async, which build a preload as store-kill does (test/prelude.pl's `shim/3`),
+were green one build earlier, before the open's mend moved after the last attach.
+The interpreter's own instructions are 4.0.1's to the last one
+(tools/flow/zero.sh). The full suite was not run.

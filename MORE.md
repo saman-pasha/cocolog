@@ -1602,7 +1602,10 @@ the default". A write still takes the guard alone.)
 And a worker killed mid-write no longer bricks the store: the recovery
 walk salvages a torn tail — what a kill catches in flight never reached
 its commit sync, so by shadow paging's own rule it never happened — keeps
-every parseable record, and refrees the rest.
+every parseable record, and refrees the rest. Since 4.0.2 that holds of a kill
+between any two of its writes: the next process finds the knowledge base as it
+was before the commit or as it is after it, every index with it, and nothing in
+between. `test/store-kill.pl` ends a cocolog at chosen writes to hold it to that.
 
 ## One query, several workers at once
 

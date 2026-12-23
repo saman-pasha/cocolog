@@ -249,13 +249,16 @@ raised_tail(_, Text) :-
 %%   store-lock  an embedded store one process's at a time: four writers
 %%           at once, the holder named, a waiter in its turn, and a
 %%           damaged store said to be
+%%   store-kill  a cocolog killed in the middle of its work (4.0.2), at a
+%%           chosen write into its store and at any moment: the next one
+%%           finds the store of before or of after, and nothing between
 pl_names([files, trace, backtrace, cyclic, window, journal, vacuum, repl, script, tunnel, reconsult, tensors,
           'torch-graph', 'torch-grad', 'torch-replay', tensorflow, library, bigint,
           'zigurat-lib', tcp, engine, errors, gc, meter, thread, process, text, regex, os, signal, async, kbs, http,
           curl, ray, clay, stream, numpy, opencv, hex, astar, andpar, serialize, flowchart, flowdebug, httpd, 'httpd-tls', websocket, crypto,
           cowork,
           tls, 'zigurat-tls', tutorials, colab, lint, static, argv, string, units, langs, tokens,
-          directives, groups, distribute, replicate, standby, ruler, template, rationals, 'store-lock']).
+          directives, groups, distribute, replicate, standby, ruler, template, rationals, 'store-lock', 'store-kill']).
 
 pl_cases(Only, Red0, Red) :-
     pl_names(All),

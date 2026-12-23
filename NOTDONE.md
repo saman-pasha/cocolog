@@ -142,30 +142,11 @@ that entry has the detail.
     list alone.
   - A growth given less than it asked for stops the engine at its next
     step. So an assert whose row was already written can raise afterwards.
-- **What ZiguratIP 1.0.5 leaves** (4.0.1). Four faults found while the
-  vacuum was made safe beside other sessions. Each is older than that work,
-  none needs a vacuum, and each waits for the owner's word, since the engine
-  is the owner's. `MVCCS-cicili/README.md` there has them too.
-  - **A process killed in the middle of a write leaves an index off its
-    table** (`SIGKILL`, a machine that stops). 6 of 970 consults of 6 000
-    clauses killed at a random moment left a predicate a clause too many or
-    too few; 1 000 kills of a writer that commits a clause at a time left
-    none. There are two ways to it. A dead row's state is written before the
-    time of its death, and between the two it reads as alive: writing the
-    three state bytes at once, and taking a death with no time for a death,
-    ends that one (tried in a copy). And a key put in a tree is several
-    writes: only redoing them at the next open would end that. `cocolog
-    vacuum` rebuilds every index from its rows, and put every such store
-    right.
-  - **A commit killed before it returned is not seen for a moment, and a
-    writer that starts in that moment leaves two versions of a clause.** 7 of
-    1 720 consults killed about their commit, each followed at once by
-    another, ended with clauses of the file there twice. A commit stamps
-    its rows a few milliseconds ahead of the clock and waits for the clock
-    before it returns (`clock_settle`), which a killed one does not. A
-    proposed fix, not applied: wait before the commit takes its stamp. In the
-    engine alone 30 commits of 150 killed ones were unseen by the next
-    process, and none of 600 in a copy that waits first.
+- **What ZiguratIP 1.0.6 leaves** (4.0.2). Three faults found while the vacuum
+  was made safe beside other sessions and killed processes were mended, older
+  than that work, and one limit of what was done for a killed process. The
+  engine is the owner's, so each waits for a word. Its own README and
+  `MVCCS-cicili/README.md` have them too.
   - **Two sessions that update one row at the same moment**, below
     `SERIALIZABLE`: both new versions are live. A table with a unique index
     refuses the second with `unique key` instead, and every table here has
@@ -173,6 +154,15 @@ that entry has the detail.
     decision, not a repair.
   - **A range read through a tree index beside a writer that splits its node
     ends early.** cocolog makes none: its indexed reads are equalities.
+  - **A server set to `LIBRARY/CACHE_MODE: NONE` dies at its first consult**
+    (on 1.0.4 too). It unloads each compiled object after a call, and the
+    entries a transaction queues for its commit name indexes that stand in one.
+    `GLOBAL`, the default, and `LOCAL` do not.
+  - **A machine that stops** (its power gone, its kernel dead) is not a killed
+    process. A commit that returned is on the disk. But the kernel writes the
+    other pages in any order, so an index in the middle of a change can be left
+    in pieces with nothing to say so. `cocolog vacuum` builds every index from
+    its rows and puts such a store right.
 - **`vacuum_kb/0,1`** (3.63.1). It still flushes the host's dirty list
   before its pass (`coco_zg_vacuum` in lib/zigurat-kb.cicili). A green task
   that then changes a predicate the turn changed, by anything but an

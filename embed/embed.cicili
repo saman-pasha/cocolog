@@ -3172,6 +3172,30 @@
                             (if (!= mk nil) (fclose mk)))
                           (fprintf stderr "cocolog: the store in %s holds %lld machine(s) whose name another machine already carries, so its UNIQUE name index cannot be built; by-name lookups scan until one twin of each is dropped (machine_drop) and the store is reopened\n"
                                    dir (cast llong refused)))))))
+              ;; A STORE WHOSE LAST WRITER WAS KILLED (4.0.2, ZiguratIP
+              ;; 1.0.6): kill -9, no memory left. Its rows are whole, the
+              ;; open having finished or taken back what stood half made;
+              ;; an index it was writing may be cut in the middle, which no
+              ;; order of the writes prevents. The open says which tables
+              ;; had rows in that writer's hands, and theirs are built from
+              ;; their rows again here, before anybody reads: some
+              ;; milliseconds for ten thousand clauses, and nothing after a
+              ;; writer that ended. Through 4.0.1 a predicate could be a
+              ;; clause short, or have one too many, until a vacuum.
+              ;;
+              ;; AFTER THE LAST ATTACH: an index joins its table's list as it
+              ;; is attached, and one that is not in it is passed by here
+              (if (!= (memory_cut (aof ce_mem)) 0)
+                  (block
+                    (COCOLOG_CLAUSES_mend (aof ce_mem))
+                    (COCOLOG_PROPS_mend (aof ce_mem))
+                    (COCOLOG_MACHINES_mend (aof ce_mem))
+                    (COCOLOG_MACHINE_STATE_mend (aof ce_mem))
+                    (COCOLOG_TENSORS_mend (aof ce_mem))
+                    (COCOLOG_ANSWERS_mend (aof ce_mem))
+                    (COCOLOG_HUNGRY_mend (aof ce_mem))
+                    (COCOLOG_OUTBOX_mend (aof ce_mem))
+                    (memory_mended (aof ce_mem))))
               (COCOLOG_CLAUSES_SEQ_attach (aof ce_mem))
               (COCOLOG_PROPS_SEQ_attach (aof ce_mem))
               (COCOLOG_MACHINES_SEQ_attach (aof ce_mem))
