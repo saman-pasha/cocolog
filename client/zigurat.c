@@ -152,6 +152,8 @@ struct zg_conn {
    * predicate's rows hold only while this has not moved. Atomic: a green
    * world's workers each have a session on the one connection. */
   uint32_t unsure;
+  /* a program asked for a commit after each call it makes (zg_commit_each) */
+  int each;
 };
 
 /* ------------------------------------------------------------------ */
@@ -713,6 +715,22 @@ static int dial(zg_conn *c, const char *host, const char *service,
     c->transaction_id = (uint64_t)tid;
   }
 
+  /* NOTHING IS COMMITTED BUT WHERE THIS CLIENT SAYS SO. A server set to
+   * `TRANSACTION/MODE: AUTOCOMMIT' begins a connection committing after every
+   * call, and a predicate written back is a delete of its rows and an insert
+   * of each: `restore' emptied a knowledge base, failed, and said nothing had
+   * been written. ZiguratIP 1.0.10 keeps what is said here for the
+   * connection; a server before it keeps it to the first commit. */
+  {
+    zg_result_t r = ZG_SUCCESSFUL_DONE;
+    uint8_t off = 0;
+    if (!wr_std_string(c, "auto_commit") || !wr(c, &off, 1) ||
+        !zg_result(c, &r) || !zg_result(c, &r)) {
+      if (c->fd >= 0) { close(c->fd); c->fd = -1; }
+      return 0;
+    }
+  }
+
   c->err[0] = '\0';
   return 1;
 }
@@ -943,11 +961,21 @@ int zg_auto_commit(zg_conn *c, int on)
   zg_result_t r = ZG_SUCCESSFUL_DONE;
   uint8_t b = on ? 1 : 0;
   int ok;
-  if (c->embed) return 1;
+  if (c->embed) return say(c, "an embedded store has no auto_commit verb: commit after the call");
   if (!verb(c, "auto_commit")) return 0;
   ok = wr(c, &b, 1) && zg_result(c, &r) && r == ZG_SUCCESSFUL_DONE;
   if (!ok && c->err[0] == '\0') return say(c, "auto_commit was refused");
   return ok;
+}
+
+void zg_set_commit_each(zg_conn *c, int on)
+{
+  if (c) __atomic_store_n(&c->each, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int zg_commit_each(zg_conn *c)
+{
+  return c ? __atomic_load_n(&c->each, __ATOMIC_ACQUIRE) : 0;
 }
 
 int zg_isolate(zg_conn *c, zg_isolation_t level)

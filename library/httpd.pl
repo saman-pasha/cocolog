@@ -748,8 +748,12 @@ httpd_one(C, Options) :-
 %% proof and its connection is settled by whoever opened it -- see
 %% httpd_worker. This is the single-threaded loop's own settlement, where
 %% the process's one connection is the only one there is.
-httpd_settle(ok)    :- catch(zigurat_commit,   _, true).
-httpd_settle(broke) :- catch(zigurat_rollback, _, true).
+%%
+%% AND A PAGE'S zigurat_auto_commit/1 IS ITS REQUEST'S (4.0.5): the connection
+%% is the next visitor's too, whose page may count on both of its writes or
+%% neither.
+httpd_settle(ok)    :- catch(( zigurat_commit,   zigurat_auto_commit(false) ), _, true).
+httpd_settle(broke) :- catch(( zigurat_rollback, zigurat_auto_commit(false) ), _, true).
 
 httpd_loop(_, _, 0) :- !.
 httpd_loop(S, Options, N) :-

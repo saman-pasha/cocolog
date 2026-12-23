@@ -105,6 +105,8 @@
      (decl) (func zg_call_wait ((zg_conn * c) (const char * procedure)) (out int))
      (decl) (func zg_owns ((zg_conn * c)) (out int))
      (decl) (func zg_auto_commit ((zg_conn * c) (int on)) (out int))
+     (decl) (func zg_set_commit_each ((zg_conn * c) (int on)))
+     (decl) (func zg_commit_each ((zg_conn * c)) (out int))
      (decl) (func zg_isolate ((zg_conn * c) (zg_isolation_t level)) (out int))
      (decl) (func zg_commit ((zg_conn * c)) (out int))
      (decl) (func zg_rollback ((zg_conn * c)) (out int))

@@ -260,6 +260,7 @@
   ;;; loaded earlier -- needs no file found for it.
   (decl) (func coco_module_find ((const char * name)) (out const coco_module *))
   (decl) (func coco_module_is_library ((const char * name)) (out int))
+  (decl) (func coco_module_owns_file ((const char * real)) (out int))
   ;;; and whether a loaded object holds NAME/ARITY (4.0.0, its `names')
   (decl) (func coco_module_foreign_has ((const char * name) (u32 arity)) (out int))
 
@@ -1010,7 +1011,7 @@
         (coco_extern_install_resolve coco_module_call_resolving coco_module_call_at)
         (coco_extern_install_library coco_module_is_library)
         ;; and for a program's own definition of a library's name (4.0.0)
-        (coco_libmod_install coco_module_is_library coco_module_foreign_has)
+        (coco_libmod_install coco_module_is_library coco_module_foreign_has coco_module_owns_file)
         (coco_extern_install_names coco_module_name_at))
 
   (func coco_module_free ()
@@ -1087,6 +1088,15 @@
   (func coco_module_is_library ((const char * name)) (out int)
         (let ((const coco_module * mod . #'(coco_module_find name)))
           (return (and (!= mod nil) (not (-> mod own))))))
+
+  ;;; A program's own file, by its real path (4.0.5): the clauses its load
+  ;;; muted are the program's, whatever predicate they went into
+  (func coco_module_owns_file ((const char * real)) (out int)
+        (for ((size_t i . 0)) (< i coco_nmodules) ((++ i))
+          (if (and ($ (nth i coco_modules) own) (!= ($ (nth i coco_modules) real) nil)
+                   (== 0 (strcmp real ($ (nth i coco_modules) real))))
+              (return 1)))
+        (return 0))
 
   (func coco_module_set_own ((const char * name))
         (if (== name nil) (return))

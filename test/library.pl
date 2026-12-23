@@ -41,7 +41,7 @@
 
 main :-
     scratch(D),
-    registered, from_the_path(D), held_store(D), keeps_builtins(D), lends_ops(D), errors(D), includes(D),
+    registered, from_the_path(D), held_store(D), keeps_builtins(D), joins_library(D), lends_ops(D), errors(D), includes(D),
     nested_loads(D), shared_object(D), across_processes(D),
     always_present, still_answers, expansions(D), module_names(D), first_calls(D),
     shl(['rm -rf ', D]),
@@ -341,6 +341,28 @@ keeps_builtins(D) :-
           G4, answer(done, [a, b], yes, gc_no, mine)),
     sh_join(['run ', T4, ' go5'], Args5), cocolog_answer(Args5, G5),
     check('and loaded by a first call', G5, answer(found, [mine])).
+
+%% A PROGRAM'S CLAUSE IN A LIBRARY'S PREDICATE IS THE PROGRAM'S (4.0.5). A
+%% library with no module/2 shares its predicates with the program -- a page is
+%% a clause of library(httpd)'s httpd_page/3 -- and an `-s' file's clauses are
+%% muted as a library's are. Through 4.0.4 such a clause's call of a name the
+%% program defines and a library does too was made the library's, and the
+%% page said `Unknown procedure: '$system:append'/1'.
+joins_library(D) :-
+    section('a program''s clause in a library''s predicate calls the program''s names'),
+    atom_concat(D, '/plib/pages.pl', Lib),
+    fixture(Lib, ['page_(none, _) :- fail.', 'page_(lib, L) :- append([1], [2], L).']),
+    atom_concat(D, '/joins.pl', J),
+    fixture(J, [ ':- use_module(library(pages)).',
+                 'page_(a, L) :- append(L).', 'page_(b, L) :- findall(X, append(X), L).',
+                 'page_(c, L) :- call(append, L).', 'page_(d, L) :- catch(append(L), _, true).',
+                 'append(mine).', 'append(_, _, ours).',
+                 'main :- findall(L, ( member(P, [a, b, c, d, lib]), page_(P, L) ), Ls), write(answer(Ls)), nl.' ]),
+    sh_join(['-s ', J], Args1), cocolog_answer(Args1, G1),
+    check('an -s file''s', G1, answer([mine, [mine], mine, mine, [1, 2]])),
+    sh_join(['run ', J, ' main'], Args2), cocolog_answer(Args2, G2),
+    check('and a consulted file''s, the library''s own clause keeping the library''s', G2,
+          answer([mine, [mine], mine, mine, [1, 2]])).
 
 %% A LIBRARY LENDS ITS OPERATORS to the file that names it (`lb_lend_ops'):
 %% its text is walked for `:- op' before the file reads on, so the file's

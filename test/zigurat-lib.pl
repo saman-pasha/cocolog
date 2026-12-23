@@ -22,6 +22,11 @@
 %%   a default server; the positive road needs an operator who turned the
 %%   gate, and is documented rather than assumed here.
 %%
+%%   A COMMIT AFTER EACH CALL IS THE PROGRAM'S CALLS' (4.0.5), and the same
+%%   over the wire and in an embedded store: zigurat_auto_commit(true) holds
+%%   until it says false, and what the knowledge base itself writes down the
+%%   connection stays in its transaction.
+%%
 %%   --local HAS NO CONNECTION, and every predicate says so as a catchable
 %%   error instead of pretending a local store has a transaction to steer.
 %%
@@ -55,7 +60,11 @@ main :-
     sh_join([W, ' forget >/dev/null 2>&1'], Forget),
     cocolog_run(Forget, _, _),
     the_verbs(W), commit(W), rollback(W), dml(W), lost_nothing(W), ddl(W),
+    each_call(W, 'over the wire'),
     cocolog_run(Forget, _, _),
+    scratch(Dir), sh_join(['--embed ', Dir], E),
+    each_call(E, 'in an embedded store'), each_task(E), each_turn(E),
+    sh_join(['rm -rf ', Dir], Rm), shell(Rm, _, _),
     checks_done.
 
 %% a child's stdout, and how many of its lines match an anchored pattern
@@ -138,6 +147,73 @@ lost_nothing(W) :-
     sh_join([W, ' query "zigurat_call(''cocolog::clauses_of'', [ziglib_test, zlib_b, int(1)], Rows), msort(Rows, S), write(S), nl"'], A3),
     lines(A3, '^\\[\\[0,zlib_b\\(1\\)\\],\\[1,zlib_b\\(2\\)\\],\\[1000,zlib_b\\(\\]\\]$', N3),
     check('and a second process finds all three rows, the unread one too', N3, 1).
+
+%% A COMMIT AFTER EACH CALL (4.0.5). Through 4.0.4 the setting went to the
+%% server, which kept it for the next call alone, and an embedded store said
+%% yes and did nothing: of three rows put before a rollback one was there, or
+%% none. The knowledge base's own calls must NOT be committed one by one -- a
+%% predicate is written back as a delete of its rows and their inserts -- so
+%% an assertz a rollback takes back is taken back under the setting too.
+each_call(W, Where) :-
+    atom_concat('a commit after each call, ', Where, Title), section(Title),
+    each_put(ec1, P1), each_put(ec2, P2), each_put(ec3, P3),
+    each_query(W, ['zigurat_auto_commit(true), ', P1, ', ', P2, ', ', P3, ', zigurat_rollback']),
+    each_keys(W, K1), check('said once, and three calls before a rollback stand', K1, 'ec1 ec2 ec3'),
+    each_put(ec4, P4), each_put(ec5, P5),
+    each_query(W, ['zigurat_auto_commit(true), ', P4, ', zigurat_auto_commit(false), ', P5, ', zigurat_rollback']),
+    each_keys(W, K2), check('until it says false', K2, 'ec1 ec2 ec3 ec4'),
+    each_put(ec6, P6),
+    each_query(W, ['assertz(zlib_ec(1)), zigurat_auto_commit(true), ', P6, ', assertz(zlib_ec(2)), zigurat_rollback']),
+    sh_join([W, ' query "findall(X, zlib_ec(X), L), write(L), nl"'], A3), lines(A3, '^\\[1\\]$', N3),
+    check('a clause asserted before a call is committed with it, one after it is not', N3, 1),
+    each_query(W, ['zigurat_auto_commit(true), outbox_put(ec7, ec, body), zigurat_rollback']),
+    each_keys(W, K4), check('outbox_put/3 stays in the turn''s transaction', K4, 'ec1 ec2 ec3 ec4 ec6'),
+    %% an argument that is none is refused before the call is sent: through
+    %% 4.0.4 the server went on waiting for it, and read the next verb as one
+    each_put(ec8, P8),
+    each_query(W, ['zigurat_auto_commit(true), catch(zigurat_call(''cocolog::outbox_put'', [k, f(x)]), error(type_error(zigurat_argument, _), _), true), ', P8]),
+    each_keys(W, K5), check('a call refused for its argument leaves the connection good', K5, 'ec1 ec2 ec3 ec4 ec6 ec8'),
+    each_forget(W).
+
+%% the tasks of a world each have a session of their own on the connection
+each_task(E) :-
+    section('and by every task of a world'),
+    findall(P, ( member(K, [et1, et2, et3, et4, et5, et6, et7, et8]), each_put(K, P) ), Ps),
+    findall(G, ( member(P, Ps), atomic_list_concat(['(yield, ', P, ')'], G) ), Gs),
+    atomic_list_concat(Gs, ', ', Go),
+    each_query(E, ['zigurat_auto_commit(true), async_run((findall(F, (member(G, [', Go, ']), async(G, F)), Fs), await_all(Fs)))']),
+    each_keys(E, K), check('eight tasks'' calls are all there', K, 'et1 et2 et3 et4 et5 et6 et7 et8'),
+    each_forget(E).
+
+%% a worker keeps one connection for every machine it runs: the first one's
+%% setting is not the second's, whose rollback takes its call back
+each_turn(E) :-
+    section('and in no machine but the one whose program asked'),
+    each_put(eu1, P1), each_put(eu2, P2), each_put(eu3, P3),
+    sh_join([E, ' start ea "zigurat_auto_commit(true), ', P1, ', ', P2, '" >/dev/null 2>&1'], S1), cocolog_run(S1, _, _),
+    sh_join([E, ' start eb "', P3, ', zigurat_rollback" >/dev/null 2>&1'], S2), cocolog_run(S2, _, _),
+    sh_join([E, ' work w1 >/dev/null 2>&1'], W1), cocolog_run(W1, _, _),
+    each_keys(E, K1), check('one worker, two machines', K1, 'eu1 eu2'),
+    each_forget(E).
+
+each_put(K, P) :-
+    sh_join(['zigurat_kb(', K, 'B), zigurat_call(''cocolog::outbox_put'', [', K, 'B, ', K, ', ec, text(body), ''-''], [_])'], P0),
+    each_var(P0, K, P).
+%% a clause has one scope, and so has a query: KB1, KB2, ... for the base
+each_var(P0, K, P) :-
+    atom_concat(K, 'B', V0), atom_concat('B', V0, V),
+    atomic_list_concat(Parts, V0, P0), atomic_list_concat(Parts, V, P).
+
+each_query(W, Gs) :-
+    append([W, ' query "'|Gs], ['" >/dev/null 2>&1'], L), sh_join(L, A), cocolog_run(A, _, _).
+
+each_keys(W, Keys) :-
+    sh_join([W, ' query "zigurat_kb(B), zigurat_call(''cocolog::outbox_list'', [B], Rs), findall(K, (member([_, K|_], Rs)), Ks), msort(Ks, S), writeq(answer(S)), nl"'], A),
+    cocolog_answer(A, Ans),
+    ( Ans = answer(Ks) -> atomic_list_concat(Ks, ' ', Keys) ; Keys = Ans ).
+
+each_forget(W) :-
+    each_query(W, ['zigurat_kb(B), zigurat_call(''cocolog::outbox_list'', [B], Rs), forall(member([_, K|_], Rs), zigurat_call(''cocolog::outbox_forget_key'', [B, K]))']).
 
 ddl(W) :-
     section('DDL: the compiler''s gate answers as an error'),

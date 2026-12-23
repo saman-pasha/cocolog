@@ -1364,6 +1364,15 @@
   ;;; (`coco_sys_mentions'): through 3.93.3 each name taken was a walk, some
   ;;; four million instructions, and each clause a library read after was
   ;;; looked through as it was added.
+  ;;; A PROGRAM'S CLAUSE IN A LIBRARY'S PREDICATE IS THE PROGRAM'S (4.0.5): an
+  ;;; `-s' file's page, a clause of library(httpd)'s httpd_page/3, is muted
+  ;;; as a library's is, and through 4.0.4 its call of the program's own
+  ;;; append/1 was made the library's: `Unknown procedure: $system:append/1'
+  (static)
+  (func coco_sys_program ((coco_machine * m) (u64 origin)) (out int)
+        (return (and (!= origin 0) (and (!= coco_ownfile_hook nil)
+                     (coco_ownfile_hook (coco_atom_name m (- origin 1)))))))
+
   (func coco_sys_library ((coco_store * st) (coco_machine * m))
         (set (-> st sysdue) (bitand (-> st sysdue) 2))
         (if (== (+ (-> st ntaken) (-> st nown)) 0) (return))
@@ -1374,7 +1383,8 @@
                 (for ((size_t i . 0)) (< i ($ (coco-pred-at (-> st predp) pi) nclauses)) ((++ i))
                   (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
                     (if (and (!= (nth i (-> p muted)) 0) (not (coco_pred_dead p i))
-                             (coco_sys_mentions st m (nth i (-> p clauses)) 0))
+                             (coco_sys_mentions st m (nth i (-> p clauses)) 0)
+                             (not (coco_sys_program m (nth i (-> p origins)))))
                         (let ((size_t mark . #'(-> m heap_len))
                               (size_t c . #'(coco_store_get m st (nth i (-> p clauses))))
                               (size_t h . 0) (size_t bd . 0))

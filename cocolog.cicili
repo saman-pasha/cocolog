@@ -480,7 +480,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.0.4"))
+  (func coco_version_text () (out const char *) (return "4.0.5"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -2562,6 +2562,10 @@
           (coco_sb_init (aof out))
           (coco_zg_attach (aof z) db (aof m) (aof st) ($ opts kb))
           (gate_vacuum (aof st))
+          ;; a program's zigurat_auto_commit/1 is its turn's (4.0.5): a worker
+          ;; keeps one connection for every machine it runs, and the turn that
+          ;; resumes this one may be another worker's
+          (zg_set_commit_each db 0)
           ;; A TURN IS WHERE THE ASSERTING HAPPENS, so this is the path the
           ;; batch matters most on: a machine that accumulates clauses used
           ;; to pay a whole-predicate rewrite per clause, every turn.

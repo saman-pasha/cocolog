@@ -320,7 +320,7 @@ store's `conn` hook rather than a second socket:
 | `zigurat_commit/0` | `commit` | commit NOW, before the turn's own commit |
 | `zigurat_rollback/0` | `rollback` | take the uncommitted work back NOW |
 | `zigurat_isolation/1` | `isolate` | `read_uncommitted`, `read_committed`, `repeatable_read`, `snapshot`, `serializable` |
-| `zigurat_auto_commit/1` | `auto_commit` | `true`/`false`: commit after every procedure call, server-side |
+| `zigurat_auto_commit/1` | — | `true`: a `zigurat_commit/0` after every `zigurat_call/2,3`, until `false` or the end of the machine's turn or the web request (4.0.5). `outbox_put/2,3` stays in the turn's transaction, and so does what the knowledge base itself writes; the call's own commit makes what was put or asserted before it stand |
 | `zigurat_transaction_id/1` | — | the id the server answered at connect |
 | `zigurat_compile/1` | `compile` | Parsi source — DDL and procedures — to the server's own compiler; refused (catchably) unless the operator set `COMPILER/REMOTE_MODE TRUE` |
 | `zigurat_call/2,3` | `call` | a compiled procedure, arguments typed by shape: a bare integer travels as Long, a float as Double, an atom as String, and `int(N)`, `bool(B)`, `text(A)` pick the narrower types; `/3` unifies its Reply with a list — a RETURNS value as itself, each cursor row as a list of its fields (nulls as `null`, strings as atoms, vectors as lists) |

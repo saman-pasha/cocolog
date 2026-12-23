@@ -2835,10 +2835,12 @@
                ((func h ((const char * name) (u32 arity)) (out const char *))))
   ;;; and whether a module of that name is registered and no program file's,
   ;;; by lib/module.cicili; and whether a loaded object holds NAME/ARITY
-  ;;; (its `names'), by the same
+  ;;; (its `names'), by the same; and whether the file REAL is one the
+  ;;; program loaded as a module of its own (4.0.5)
   (decl) (func coco_libmod_install
                ((func h ((const char * name)) (out int))
-                (func f ((const char * name) (u32 arity)) (out int))))
+                (func f ((const char * name) (u32 arity)) (out int))
+                (func o ((const char * real)) (out int))))
   ;;; WHETHER A MODULE OF COCOLOG'S HOLDS NAME/ARITY, loaded or not
   ;;; (4.0.0): lib/autoload.cicili's table alone, no file looked for
   (decl) (func coco_claims_moved ())
@@ -2967,9 +2969,14 @@
         (set coco_libspec_hook h))
   (static) (var func coco_libmod_hook ((const char * name)) (out int))
   (static) (var func coco_foreign_hook ((const char * name) (u32 arity)) (out int))
+  ;; whether the file REAL, a clause's origin, is one the program loaded as a
+  ;; module of its own (4.0.5)
+  (static) (var func coco_ownfile_hook ((const char * real)) (out int))
   (func coco_libmod_install ((func h ((const char * name)) (out int))
-                             (func f ((const char * name) (u32 arity)) (out int)))
+                             (func f ((const char * name) (u32 arity)) (out int))
+                             (func o ((const char * real)) (out int)))
         (set coco_libmod_hook h)
+        (set coco_ownfile_hook o)
         (set coco_foreign_hook f))
   ;; moved on by whatever may change what a name claims: a module
   ;; registered, a loaded object's names known (`clgen' on the store)

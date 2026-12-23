@@ -41,6 +41,7 @@ main :-
     a_file(Root), every_byte(Root), path_rules(Root), never_served(Root), methods(Root),
     the_builtin, the_fence, outer_budget(D), head(Root), no_root,
     pages(D, Root), over_a_socket(D, Root), keep_alive(D, Root), over_a_file(D, Root),
+    a_visitors_setting(D),
     the_timings, the_pool(D, Root), green_pool(D, Root),
     module_registry(D), knowledge_base(D, Root), the_prewarm(D),
     shl(['rm -rf ', D]),
@@ -538,6 +539,34 @@ over_a_file(D, Root) :-
     atom_concat(D, '/tls.sock', Sock5),
     ( catch(httpd_serve(unix(Sock5), [tls([])], 1), error(E5, _), true) -> true ; E5 = failed ),
     check('tls(...) on a socket file is refused, by name', E5, domain_error(tcp_port, unix(Sock5))).
+
+%% ONE PROCESS SERVES EVERY VISITOR OVER ONE CONNECTION (4.0.5), so what one
+%% page asks of it must not be the next one's: a page that says
+%% zigurat_auto_commit(true) says it for its own request. The second page's
+%% call is taken back by its own rollback, and was not while the first one's
+%% setting stood.
+a_visitors_setting(D) :-
+    section('one page''s zigurat_auto_commit(true) is not the next one''s'),
+    atom_concat(D, '/each.sock', Sock),
+    atom_concat(D, '/each-pages.pl', Pages),
+    atom_concat(D, '/each-server.pl', Server),
+    atom_concat(D, '/each-store', Store),
+    sh_join([':- use_module(''', Pages, ''').'], UsePages),
+    sh_join(['serve :- httpd_serve(unix(''', Sock, '''), [], 3).'], Serve),
+    fixture(Pages,
+            [ 'httpd_page(''/mine'', _, reply(200, [], ok)) :- zigurat_auto_commit(true), put(mine), zigurat_rollback.',
+              'httpd_page(''/next'', _, reply(200, [], ok)) :- put(next), zigurat_rollback.',
+              'httpd_page(''/list'', _, reply(200, [], A)) :- zigurat_kb(B), zigurat_call(''cocolog::outbox_list'', [B], Rs), findall(K, member([_, K|_], Rs), Ks), atomic_list_concat([keys|Ks], '' '', A).',
+              'put(K) :- zigurat_kb(B), zigurat_call(''cocolog::outbox_put'', [B, K, t, text(x), ''-''], [_]).' ]),
+    fixture(Server, [':- use_module(library(httpd)).', UsePages, Serve]),
+    cocolog(C),
+    sh_join(['timeout 60 ', C, ' --embed ', Store, ' run ', Server, ' serve >/dev/null 2>&1'], Cmd),
+    spawn(Cmd, Pid),
+    unix_listening(Sock),
+    findall(R, ( member(P, [mine, next, list]),
+                 shl_atom(['timeout 30 curl -s --unix-socket ', Sock, ' http://localhost/', P], R) ), Rs),
+    check('the first page''s call stands, the second''s was taken back', Rs, [ok, ok, 'keys mine']),
+    ( proc_wait(Pid, 5000, _) -> true ; proc_stop(Pid) ).
 
 the_pool(D, Root) :-
     section('the worker pool: a slow request no longer holds everybody'),

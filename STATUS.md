@@ -27976,3 +27976,50 @@ with it: groups, distribute, ruler, standby, replicate, store-lock, store-kill, 
 kbs, zigurat-lib, tunnel, zigurat-tls, vacuum, reconsult, httpd, script and lint.
 ZiguratIP's own: `update-check.cpp`, 1 500 cases of two writers of which 1.0.8 had
 446 wrong, with twenty-six arms; and `Test/run-update-e2e.sh` over a server.
+
+## A commit after each call, and nobody's but the program's (4.0.5)
+
+On the owner's word: "Do all open items", of the four ZiguratIP 1.0.9 left. This is
+the first: `zigurat_auto_commit(true)` lasted for one call.
+
+**WHAT WAS WRONG.** The server kept the setting with the transaction, so the commit
+it asked for set it back (cured there in 1.0.10). An embedded store said yes and did
+nothing: of three rows put before a rollback, none was there.
+
+**WHY COCOLOG DOES NOT SEND IT TO THE SERVER ANY MORE.** A review of the design
+found that a setting that lasts would have been worse than one that did not. The
+connection is the knowledge base's too. A predicate is written back as a delete of
+its rows and an insert of each, a machine's turn is its claim, its answers and its
+state, and the server would have committed every one of those by itself: a process
+killed between two of them loses the predicate, or the proof. So the setting is
+cocolog's own, kept with the connection and asked by `zigurat_call/2,3` alone, which
+say what `zigurat_commit/0` says when their answer has been read. That is the same
+over the wire and in an embedded store, and it needs no new server.
+
+**WHAT ELSE THE REVIEW FOUND**, each with a check in `test/zigurat-lib.pl`:
+
+- A worker keeps one connection for every machine it runs, and the single-threaded
+  httpd one for every visitor: the setting ends with the turn and with the request.
+- `outbox_put/2,3` is a call of a procedure as well, and an effect must not be asked
+  for by a turn that is then taken back. It stays in the turn's transaction
+  (`'$zigurat_call'/3`).
+- An argument that is none was refused after the call's name had been sent. The
+  server went on waiting for it and read the next verb in its place, so the
+  connection was lost. Every argument is asked before anything is sent.
+- A server set to `TRANSACTION/MODE: AUTOCOMMIT` committed each of cocolog's own
+  calls: `restore` could empty a knowledge base, fail, and say nothing had been
+  written. A connection says `auto_commit(false)` as it opens. A server older than
+  1.0.10 forgets that at the first commit.
+
+**AND A FAULT OF 4.0.0'S, met by the web server's check.** A page is a program's
+clause in a library's predicate (`httpd_page/3` of library(httpd), which has no
+module/2 and shares its predicates). Loaded by `-s` it is muted as a library's
+clause is, so its call of a name both the program and a library define was made the
+library's: a page with its own `append/1` or `put/1` answered `Unknown procedure:
+'$system:put'/1`. Whose a clause is, is asked of the file it came from now
+(`coco_sys_program`, test/library.pl).
+
+CHECKED. `zigurat-lib`: twelve new checks, six over the wire and embedded alike, one
+of a world's tasks and one of a worker's two machines; 4.0.4 fails nine of them.
+`httpd` has one, two pages of one server. The
+turn, the outbox and the argument each taken out again turns its own check red.

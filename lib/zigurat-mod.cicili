@@ -19,8 +19,8 @@
 ;;;   zigurat_rollback        roll it back NOW
 ;;;   zigurat_isolation(L)    read_uncommitted | read_committed |
 ;;;                           repeatable_read | snapshot | serializable
-;;;   zigurat_auto_commit(B)  true | false: commit after every procedure
-;;;                           call, server-side
+;;;   zigurat_auto_commit(B)  true | false: a zigurat_commit after every
+;;;                           zigurat_call/2,3, until it says false
 ;;;   zigurat_transaction_id(T)  the id the server answered at connect
 ;;;
 ;;; DDL AND DML travel the same two roads they travel for every other
@@ -74,6 +74,7 @@
     ("zigurat_compile"        1 zm_compile)
     ("zigurat_call"           2 zm_call2)
     ("zigurat_call"           3 zm_call3)
+    ("$zigurat_call"          3 zm_call_in_turn)
     ;; 3.82.0: the knowledge base the connection is under, this process's
     ;; incarnation, and whether another's is running
     ("zigurat_kb"             1 zm_kb)
@@ -97,7 +98,7 @@
            "'$ob_text'(PI, Topic, Body, BT) :- must_be(atom, Topic), ( Topic == '' -> throw(error(domain_error(outbox_topic, Topic), context(PI, _))) ; true ), format(atom(BT), '~k', [Body])."
            "'$ob_key'(Topic, BT, Key) :- atom_codes(Topic, Ts), atom_codes(BT, Bs), append(Ts, [47|Bs], Cs), foldl('$ob_fnv', Cs, 2166136261, H1), reverse(Cs, Rs), foldl('$ob_fnv', Rs, 3735928559, H2), format(atom(Key), 'h~16r.~16r', [H1, H2])."
            "'$ob_fnv'(C, H0, H) :- H is ((H0 xor C) * 16777619) /\\ 4294967295."
-           "'$ob_put'(Key, Topic, Body) :- zigurat_kb(KB), zigurat_call('cocolog::outbox_put', [KB, Key, Topic, text(Body), '-'], [_])."
+           "'$ob_put'(Key, Topic, Body) :- zigurat_kb(KB), '$zigurat_call'('cocolog::outbox_put', [KB, Key, Topic, text(Body), '-'], [_])."
            )))
 
 (DEFMACRO zm-prolog-text () *zigurat-prolog*)
@@ -161,17 +162,20 @@
   ;;; the batch would cross the boundary and be committed on the wrong side of
   ;;; it: `test/zigurat-lib.sh' has a goal that asserts and rolls itself back,
   ;;; and a second process could see the assertion.
-  (func zm_commit ((coco_engine * e) (size_t g)) (out int)
-        (cast void g)
-        (let ((zg_conn * db . #'(zm_conn e))
-              (coco_zg * z . #'(coco_zg_of (-> e st))))
-          (if (== db nil) (return (zm_refuse e)))
+  (func zm_commit_now ((coco_engine * e) (zg_conn * db)) (out int)
+        (let ((coco_zg * z . #'(coco_zg_of (-> e st))))
           (if (!= z nil)
               (if (not (coco_zg_flush z))
                   (return (coco_m_error e "zigurat"
                                         "writing the goal's clauses before the commit"))))
           (if (not (zg_commit db)) (return (zm_wire e db)))
           (return 1)))
+
+  (func zm_commit ((coco_engine * e) (size_t g)) (out int)
+        (cast void g)
+        (let ((zg_conn * db . #'(zm_conn e)))
+          (if (== db nil) (return (zm_refuse e)))
+          (return (zm_commit_now e db))))
 
   (func zm_rollback ((coco_engine * e) (size_t g)) (out int)
         (cast void g)
@@ -200,6 +204,15 @@
                     (return (zm_wire e db)))
                 (return 1))))))
 
+  ;;; A COMMIT AFTER EVERY CALL THE PROGRAM MAKES (4.0.5): zigurat_call/2,3
+  ;;; end in what zigurat_commit/0 does, over the wire and in an embedded
+  ;;; store alike, until the program says false. The connection is the
+  ;;; knowledge base's as well, and what IT calls stays in its transaction: a
+  ;;; predicate is written back as a delete of its rows and their inserts, and
+  ;;; the server's own verb would commit each of those by itself -- a process
+  ;;; killed between two of them leaves the predicate short. That verb is what
+  ;;; this was through 4.0.4. It held for the next call alone (ZiguratIP 1.0.9
+  ;;; and before), and an embedded store said yes and did nothing.
   (func zm_auto_commit ((coco_engine * e) (size_t g)) (out int)
         (coco-mod-args e g ((flag 0))
           (let ((const char * name . #'(coco_m_atom e flag)))
@@ -210,7 +223,7 @@
               (if (< on 0) (return (coco_m_domain_error e "boolean" flag)))
               (let ((zg_conn * db . #'(zm_conn e)))
                 (if (== db nil) (return (zm_refuse e)))
-                (if (not (zg_auto_commit db on)) (return (zm_wire e db)))
+                (zg_set_commit_each db on)
                 (return 1))))))
 
   (func zm_transaction_id ((coco_engine * e) (size_t g)) (out int)
@@ -237,7 +250,11 @@
   ;;; ---- DML: calling a compiled procedure -------------------------------
 
   ;;; One parameter onto the wire, by the term's shape. TBUF is the shared
-  ;;; text scratch (65536).
+  ;;; text scratch (65536). With no connection (DB nil) it says whether the
+  ;;; term is one, and writes nothing: asked of every argument BEFORE the call
+  ;;; is sent (4.0.5). The procedure reads its own parameters, so one refused
+  ;;; after its name had gone left the server waiting for it, and the
+  ;;; connection's next verb was read in its place.
   (static)
   (func zm_write_arg ((coco_engine * e) (zg_conn * db) (size_t a)
                       (char * tbuf) (int * type_ok)) (out int)
@@ -254,16 +271,16 @@
                     (block
                      (if (not (coco_m_int e inner (aof iv)))
                          (block (set (cof type_ok) 0) (return 0)))
-                     (return (zg_write_int db (cast i32 iv)))))
+                     (return (? (== db nil) 1 (zg_write_int db (cast i32 iv))))))
                 (if (== 0 (strcmp f "bool"))
                     (let ((const char * b . #'(coco_m_atom e inner)))
                       (if (== b nil) (block (set (cof type_ok) 0) (return 0)))
-                      (return (zg_write_bool db (? (== 0 (strcmp b "true")) 1 0)))))
+                      (return (? (== db nil) 1 (zg_write_bool db (? (== 0 (strcmp b "true")) 1 0))))))
                 (if (== 0 (strcmp f "text"))
                     (block
                      (if (not (coco_m_text e inner tbuf 65536))
                          (block (set (cof type_ok) 0) (return 0)))
-                     (return (zg_write_text db tbuf))))
+                     (return (? (== db nil) 1 (zg_write_text db tbuf)))))
                 ;; vec(List), a Vector<Double> parameter (3.81.0): a proper
                 ;; list of numbers, sent as the doubles they are -- how a
                 ;; program writes a tensor's piece without library(torch)
@@ -277,12 +294,12 @@
                         (if (not (coco_m_float e (nth k items) (aof (nth k dv2)))) (set good 0)))
                       (free items)
                       (if (not good) (block (free dv2) (set (cof type_ok) 0) (return 0)))
-                      (let ((int sent . #'(zg_write_dvector db dv2 (cast u32 n))))
+                      (let ((int sent . #'(? (== db nil) 1 (zg_write_dvector db dv2 (cast u32 n)))))
                         (free dv2)
                         (return sent))))))
-          (if (coco_m_int e a (aof iv)) (return (zg_write_long db iv)))
-          (if (coco_m_float e a (aof dv)) (return (zg_write_double db dv)))
-          (if (coco_m_text e a tbuf 256) (return (zg_write_string db tbuf)))
+          (if (coco_m_int e a (aof iv)) (return (? (== db nil) 1 (zg_write_long db iv))))
+          (if (coco_m_float e a (aof dv)) (return (? (== db nil) 1 (zg_write_double db dv))))
+          (if (coco_m_text e a tbuf 256) (return (? (== db nil) 1 (zg_write_string db tbuf))))
           (set (cof type_ok) 0)
           (return 0)))
 
@@ -347,6 +364,14 @@
                   ;; (3.63.1): what the store's write-through knew of a
                   ;; predicate's rows is asked again at its next write
                   ;; (`coco_zg_rows' in lib/zigurat-kb.cicili)
+                  (for ((size_t i . 0)) (< i nargs) ((++ i))
+                    (let ((int type_ok . 1))
+                      (if (not (zm_write_arg e nil (nth i items) tbuf (aof type_ok)))
+                          (let ((size_t culprit . #'(nth i items)))
+                            (free tbuf)
+                            (free items)
+                            (if type_ok (return (coco_m_resource_error e "memory")))
+                            (return (coco_m_type_error e "zigurat_argument" culprit))))))
                   (zg_unsettle db)
                   (if (not (zg_call db pname))
                       (block (free items) (free tbuf) (return (zm_wire e db))))
@@ -355,10 +380,6 @@
                       (if (not (zm_write_arg e db (nth i items) tbuf (aof type_ok)))
                           (block
                            (free tbuf)
-                           (if (not type_ok)
-                               (let ((size_t culprit . #'(nth i items)))
-                                 (free items)
-                                 (return (coco_m_type_error e "zigurat_argument" culprit))))
                            (free items)
                            (return (zm_wire e db))))))
                   (free items)
@@ -416,14 +437,35 @@
                     (free acc)
                     (return 1))))))))
 
+  ;;; the call's own commit, where the program asked for one: 1, or the
+  ;;; raise's answer
+  (func zm_call_done ((coco_engine * e)) (out int)
+        (let ((zg_conn * db . #'(zm_conn e)))
+          (return (? (zg_commit_each db) (zm_commit_now e db) 1))))
+
   (func zm_call2 ((coco_engine * e) (size_t g)) (out int)
-        (let ((size_t unused . 0))
-          (return (zm_call_work e g 0 (aof unused)))))
+        (let ((size_t unused . 0) (int rc . 0))
+          (set rc (zm_call_work e g 0 (aof unused)))
+          (if (!= rc 1) (return rc))
+          (return (zm_call_done e))))
+
+  ;;; '$zigurat_call'/3: zigurat_call/3 in the transaction the program runs
+  ;;; in, whatever zigurat_auto_commit/1 says -- outbox_put/2,3's, whose effect
+  ;;; stands and falls with the turn that asked for it
+  (func zm_call_in_turn ((coco_engine * e) (size_t g)) (out int)
+        (let ((size_t reply . 0)
+              (int rc . 0))
+          (set rc (zm_call_work e g 1 (aof reply)))
+          (if (!= rc 1) (return rc))
+          (coco-mod-args e g ((r 2))
+            (return (? (coco_m_unify e r reply) 1 0)))))
 
   (func zm_call3 ((coco_engine * e) (size_t g)) (out int)
         (let ((size_t reply . 0)
               (int rc . 0))
           (set rc (zm_call_work e g 1 (aof reply)))
+          (if (!= rc 1) (return rc))
+          (set rc (zm_call_done e))
           (if (!= rc 1) (return rc))
           (coco-mod-args e g ((r 2))
             (return (? (coco_m_unify e r reply) 1 0)))))

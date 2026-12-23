@@ -21,7 +21,7 @@
 %%     zigurat_begin                  open one explicitly
 %%     zigurat_commit                 make writes durable BEFORE the turn ends
 %%     zigurat_rollback               take uncommitted writes back
-%%     zigurat_auto_commit(+Bool)     one transaction per statement, or not
+%%     zigurat_auto_commit(+Bool)     a commit after each zigurat_call, or not
 %%     zigurat_isolation(+Level)      read_uncommitted .. serializable
 %%     zigurat_transaction_id(-Id)    which transaction am I in
 %%     zigurat_call(+Proc, +Args, -Rows)   call a compiled Parsi procedure

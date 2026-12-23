@@ -142,14 +142,10 @@ that entry has the detail.
     list alone.
   - A growth given less than it asked for stops the engine at its next
     step. So an assert whose row was already written can raise afterwards.
-- **What ZiguratIP 1.0.9 leaves** (4.0.4). Two sessions that write one row are
+- **What ZiguratIP 1.0.10 leaves** (4.0.5). Two sessions that write one row are
   put right (STATUS.md, 4.0.4), and so are the claims here. What is left of what
   was found on the way is older than that work, and the engine is the owner's, so
   each waits for a word. Its own README and `MVCCS-cicili/README.md` have them too.
-  - **`auto_commit(true)` lasts for one call.** Said on a connection
-    (`zigurat_auto_commit/1`), it commits after the next procedure and no more
-    after that: of three inserts, one was in the table when the connection had
-    gone. cocolog itself commits every turn by name and uses it nowhere.
   - **A store an older release forked stays forked.** Two live rows of one row, or
     of one key, made before 4.0.4 are two rows still: which of them is right is
     not in the store. A machine or an outbox row with a twin is listed twice

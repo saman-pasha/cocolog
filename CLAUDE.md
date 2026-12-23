@@ -111,7 +111,8 @@ it -- 1.0.8; a row two sessions write -- the second on the new row or refused, a
 `UNIQUE` key waited for at every level, a refused write leaving nothing, a level
 that outlasts its transaction's first row, a circle told at once, and
 `engine_rows_written()` and `engine_skip_held(1)` for claims -- 1.0.9, which
-cocolog 4.0.4 needs). After touching it: rebuild it, then `make schema` here. A change to
+cocolog 4.0.4 needs; `auto_commit(true)` kept with the connection, a call whose
+commit fails said to have failed -- 1.0.10). After touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and
@@ -847,6 +848,14 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     once a knowledge base, checked at READ COMMITTED; a claim is
     `outbox_mark`'s compare-and-swap, one conditional write since 4.0.4;
     delivery at least once. `cocolog outbox [forget]`.
+  - **`zigurat_auto_commit/1` is about the PROGRAM'S calls alone** (4.0.5): a
+    commit after each `zigurat_call/2,3` (`zm_call_done`), the setting kept in
+    `zg_conn` and never sent to the server, which would commit each of the
+    knowledge base's own calls down the connection -- a predicate's delete
+    without its inserts. **A new call of cocolog's own through
+    zigurat_call/3's road that must stay in the turn goes through
+    `'$zigurat_call'/3`**, as outbox_put/2,3 does; a host that serves another
+    program next on its connection clears it (`cmd_step`, httpd_settle/1).
   - **A worker's note and hungry row name its INCARNATION** (3.82.0,
     `HOST:BOOT:PID:START`, `coco_incarnation`, `coco_inc_alive`):
     `owner_gone` takes a note whose process is gone at once, where through

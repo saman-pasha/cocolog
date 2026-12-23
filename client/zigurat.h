@@ -230,7 +230,16 @@ int zg_call(zg_conn *c, const char *procedure);
 int zg_call_send(zg_conn *c, const char *procedure);
 int zg_call_wait(zg_conn *c, const char *procedure);
 
+/* The server's own verb: from here on it commits after every call of this
+ * connection, each by itself (ZiguratIP 1.0.10; through 1.0.9 after the next
+ * call alone). An embedded store has no such verb, and says so. */
 int zg_auto_commit(zg_conn *c, int on);
+/* cocolog's (zigurat_auto_commit/1): the caller commits after each call the
+ * PROGRAM makes, and the knowledge base's own calls on this connection stay in
+ * their transaction. Kept here because a connection is what it is said of;
+ * nothing goes down the wire. */
+void zg_set_commit_each(zg_conn *c, int on);
+int zg_commit_each(zg_conn *c);
 int zg_isolate(zg_conn *c, zg_isolation_t level);
 int zg_commit(zg_conn *c);
 int zg_rollback(zg_conn *c);
