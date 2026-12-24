@@ -28631,6 +28631,45 @@ promoted, and that stops the old primary. One that does not answer stops the com
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
 
+## What two sessions both add is there once, where it is asked (4.8.0)
+
+**A FILE THAT TWO SESSIONS CONSULT AT THE SAME MOMENT IS THERE ONCE.** A commit is refused over a clause that
+two sessions both take; where both only ADD, neither sees what the other has not committed, and a new file, or
+an edit of one, that two processes ran at one moment was there twice. What a file adds is written under the
+file's name now, which a transaction holds to its end (`cocolog::hold`, a row of the new table `holds`): the
+second session waits for the first, looks at the rows after it, and finds them.
+
+**`zigurat_hold/1` (new) DOES THE SAME FOR A PREDICATE.** Whoever else holds it is waited for, and the next call of
+it reads what they committed, beside what this program has changed and not committed:
+
+    add_once(X) :- zigurat_hold(seen/1), ( seen(X) -> true ; assertz(seen(X)) ).
+
+Four sessions that each add the same fifteen facts leave fifteen. It binds those who ask for it: an assert made
+without it is as it was, and nothing in the knowledge base says of a predicate that its facts are to be there
+once. Two that each hold what the other asks for next are told at once,
+`error(permission_error(commit, predicate, PI), _)`, the ball a commit is refused with, so what makes a turn again
+makes that one again: `cocolog work`, and a page under `again(N)`. A green task holds nothing and is told so, as
+each of its changes is a transaction of its own.
+
+**ONE LETTER A KEY.** `outbox_put/2,3` looked for its key and put the letter if there was none, so two turns that put
+one key at one moment both did, and it was sent twice. The key is UNIQUE now: the second waits for the first,
+and is given its row, or puts its own where the first rolled back. Of two letters that an older release put under
+one key the first is the letter: the other goes as either is asked for, and `cocolog vacuum` counts them until
+then. (Found while this was tested: the UNIQUE index refuses every change of a row whose key another has, so the
+first cut could deliver neither.)
+
+**A THREAD'S FIRST CALL OF `open/3` LOADS library(stream)**, as the main thread's does and as swipl's: since 4.7.1 a
+load and a reader of the modules can go on at once. Through that release it raised existence_error wherever
+another thread ran. Only in a green world is it so still, whose tasks share one store.
+
+**AFTER THE UPDATE**: `make schema`, and the server started again, for `holds` and its procedure. A server without them
+answers as before, the client says so once, and `zigurat_hold/1` raises.
+
+CHECKED. test/writers.pl's sections `what two sessions both add' and `a letter of one key', in an embedded store and
+over the wire, 24 of their checks red on 4.7.1; test/thread.pl's first call. By hand, a store and a server's
+base that 4.7.1 left with two letters of one key: opened, vacuumed, delivered, replicated; and this release's client
+against 4.7.1's procedures.
+
 ## Threads that load, and that declare operators, at one moment (4.7.1)
 
 **THREADS THAT LOADED THE SAME FILES CRASHED.** Three threads of library(thread), each of which loads the

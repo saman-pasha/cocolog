@@ -405,6 +405,7 @@ flow_mode(vacuum_kb, 0, [], det).
 flow_mode(vacuum_kb, 1, ['+'], det).
 flow_mode(zigurat_begin, 0, [], det).
 flow_mode(zigurat_commit, 0, [], det).
+flow_mode(zigurat_hold, 1, ['+'], det).
 flow_mode(zigurat_rollback, 0, [], det).
 flow_mode(zigurat_auto_commit, 1, ['+'], det).
 flow_mode(zigurat_isolation, 1, ['+'], det).

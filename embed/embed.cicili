@@ -140,11 +140,21 @@
     '($$$
       (deftable COCOLOG::OUTBOX ID (TEXT KB) (TEXT OKEY) (TEXT TOPIC) (TEXT BODY) (TEXT NOTE))
       (defindex IDX_COCOLOG_OUTBOX_ID COCOLOG::OUTBOX ID 1 65)
-      (defindex IDX_COCOLOG_OUTBOX_KB_OKEY COCOLOG::OUTBOX (KB OKEY) 0 65)
+      (defindex IDX_COCOLOG_OUTBOX_KB_OKEY COCOLOG::OUTBOX (KB OKEY) 1 65)
       ))
   (DEFMACRO define-COCOLOG_OUTBOX_SEQ ()
     '($$$
       (defsequence COCOLOG::OUTBOX_SEQ 1 9223372036854775807 1)))
+  ;; and 4.8.0's: what a transaction holds to its end (`run_hold')
+  (DEFMACRO define-COCOLOG_HOLDS ()
+    '($$$
+      (deftable COCOLOG::HOLDS ID (TEXT NAME))
+      (defindex IDX_COCOLOG_HOLDS_ID COCOLOG::HOLDS ID 1 65)
+      (defindex IDX_COCOLOG_HOLDS_NAME COCOLOG::HOLDS NAME 1 65)
+      ))
+  (DEFMACRO define-COCOLOG_HOLDS_SEQ ()
+    '($$$
+      (defsequence COCOLOG::HOLDS_SEQ 1 9223372036854775807 1)))
   ;; 4.1.0's, and this store's alone, no knowledge base's: the commits it has
   ;; shared with its standby or its primary, one row, written in the commit it
   ;; counts (`ce_repl_count')
@@ -161,6 +171,8 @@
   (define-COCOLOG_PIECES_SEQ)
   (define-COCOLOG_OUTBOX)
   (define-COCOLOG_OUTBOX_SEQ)
+  (define-COCOLOG_HOLDS)
+  (define-COCOLOG_HOLDS_SEQ)
 
   ;; ---- what a commit carries to a standby (3.82.0) --------------------
   ;;;
@@ -1719,6 +1731,13 @@
       (set (-> c got) 1)
       (return #t)))
 
+  ;; the row of the least number among those of one key
+  (func outbox_least_cb ((void * u) (COCOLOG_OUTBOX * r)) (out bool)
+    (let ((OutboxRowCtx * c . #'(cast (OutboxRowCtx *) u)))
+      (if (or (== (-> c got) 0) (< (-> r ID) ($ (-> c row) ID)))
+          (block (set (-> c row) (cof r)) (set (-> c got) 1)))
+      (return #t)))
+
   ;; KB's rows, KEY's alone where it is not nil
   (func outbox_walk ((OutboxCtx * c) (CeSess * s) (const char * kb) (const char * okey)
                      (int emit) (int done_only)) (out void)
@@ -1751,23 +1770,73 @@
     (ce_ids_free (aof (-> c ids))))
 
   ;; (kb, key, topic, body, note): the key's row, put once
+  ;; A KEY THAT ANOTHER TRANSACTION HAS PUT AND NOT COMMITTED IS WAITED FOR (4.8.0),
+  ;; as cocolog::outbox_put does: the index refuses the insert once that one
+  ;; commits, and the row to answer is there to be found; it is taken back, and the
+  ;; insert goes through. Three times, as at SNAPSHOT the look never finds it
   (func run_outbox_put ((CeSess * s)) (out void)
-    (let ((OutboxCtx c) (int64_t id . 0))
-      (outbox_walk (aof c) s (arg_str s 0) (arg_str s 1) 0 0)
-      (set id ($ c first))
-      (ce_ids_free (aof ($ c ids)))
-      (if (== id 0)
-          (let ((COCOLOG_OUTBOX row))
-            (set id (COCOLOG_OUTBOX_SEQ_next))
-            (set ($ row ID) id)
+    (let ((OutboxCtx c) (int64_t id . 0) (int tries . 0))
+      (while (== id 0)
+        (outbox_walk (aof c) s (arg_str s 0) (arg_str s 1) 0 0)
+        (set id ($ c first))
+        (ce_ids_free (aof ($ c ids)))
+        (if (!= id 0) break)
+        (set tries (+ tries 1))
+        (try
+          (let ((COCOLOG_OUTBOX row) (int64_t fresh . #'(COCOLOG_OUTBOX_SEQ_next)))
+            (set ($ row ID) fresh)
             (set ($ row KB) (std::string (arg_str s 0)))
             (set ($ row OKEY) (std::string (arg_str s 1)))
             (set ($ row TOPIC) (std::string (arg_str s 2)))
             (set ($ row BODY) (std::string (arg_str s 3)))
             (set ($ row NOTE) (std::string (arg_str s 4)))
-            (ce-ins COCOLOG_OUTBOX_insert 8 (aof row))))
+            (ce-ins COCOLOG_OUTBOX_insert 8 (aof row))
+            (set id fresh))
+          (catch ((const IndexException & e))
+            (if (> tries 2) (throw* (IndexException (($ e what))))))))
       (emit_result s CE_RETURN)
       (emit_num s CE_TDB_LONG id)
+      (emit_result s CE_DONE)))
+
+  ;;; ---- what a transaction holds (4.8.0) ------------------------------------
+  ;;;
+  ;;; NAME, HELD TO THE TRANSACTION'S END, as cocolog::hold does: a look at
+  ;;; REPEATABLE READ keeps the row, whoever has it waited for, and leaves no
+  ;;; version for the next to walk past; the row is made the first time. Not at
+  ;;; SERIALIZABLE, whose own look keeps it and whose turn another level would
+  ;;; give back. NOT SHIPPED TO A STANDBY, nor numbered for one: a lock is nobody's
+  ;;; state
+  (struct HoldCtx
+    (member int64_t id))
+  (func hold_cb ((void * u) (COCOLOG_HOLDS * r)) (out bool)
+    (let ((HoldCtx * c . #'(cast (HoldCtx *) u))) (set (-> c id) (-> r ID)))
+    (return #f))
+
+  ;; the level put back however the look is left
+  (struct CeLevelHeld
+    (member IsolationLevel was_)
+    (ctor () (init (was_ (-> (txn) isolation_level)))
+      (if (!= ($ this was_) SERIALIZABLE) (set_isolation_level (txn) REPEATABLE_READ)))
+    (dtor () (if (!= (-> (txn) isolation_level) ($ this was_)) (set_isolation_level (txn) ($ this was_)))))
+
+  (func run_hold ((CeSess * s)) (out void)
+    (let ((HoldCtx c) (int tries . 0))
+      (set ($ c id) 0)
+      (letin* ((held (CeLevelHeld)))
+        (while (== ($ c id) 0)
+          (IDX_COCOLOG_HOLDS_NAME_equal (aof ce_mem) (std::string (arg_str s 0)) (cast (void *) (aof c)) hold_cb)
+          (if (!= ($ c id) 0) break)
+          (set tries (+ tries 1))
+          (try
+            (let ((COCOLOG_HOLDS row) (int64_t fresh . #'(COCOLOG_HOLDS_SEQ_next)))
+              (set ($ row ID) fresh)
+              (set ($ row NAME) (std::string (arg_str s 0)))
+              (COCOLOG_HOLDS_insert (aof ce_mem) (aof row))
+              (set ($ c id) fresh))
+            (catch ((const IndexException & e))
+              (if (> tries 2) (throw* (IndexException (($ e what)))))))))
+      (emit_result s CE_RETURN)
+      (emit_num s CE_TDB_LONG ($ c id))
       (emit_result s CE_DONE)))
 
   ;; every row of KB: (id, okey, topic, body, note)
@@ -1782,13 +1851,35 @@
   ;;; row as it is when the write has it, as a claim of a machine is
   ;;; (`run_machine_claim'): two dispatchers asking at once cannot both walk
   ;;; away holding it. 1, or 0 when the note said something else.
+  ;; OF TWO LETTERS OF ONE KEY, which releases before 4.8.0 let in, the first is
+  ;; the letter: the UNIQUE index refuses a change of either while both are there,
+  ;; so the others go as one of them is asked for. 0 where ROW was one of those
+  (func outbox_one_letter ((COCOLOG_OUTBOX * row)) (out int)
+    (let ((OutboxCtx c) (int i . 0) (int mine . 1))
+      (outbox_walk (aof c) nil (($ (-> row KB) c_str)) (($ (-> row OKEY) c_str)) 0 0)
+      (for ((int j . 0)) (< j ($ c ids n)) ((++ j))
+        (if (< (nth j ($ c ids v)) (-> row ID)) (set mine 0)))
+      (if (> ($ c ids n) 1)
+          (while (< i ($ c ids n))
+            (let ((OutboxRowCtx rc) (int64_t id . #'(nth i ($ c ids v))))
+              (if (? mine (> id (-> row ID)) (== id (-> row ID)))
+                  (block
+                    (set ($ rc got) 0)
+                    (IDX_COCOLOG_OUTBOX_ID_equal (aof ce_mem) id (cast (void *) (aof rc)) outbox_row_cb)
+                    (if (== ($ rc got) 1) (ce-del COCOLOG_OUTBOX_delete 8 (aof ($ rc row)))))))
+            (set i (+ i 1))))
+      (ce_ids_free (aof ($ c ids)))
+      (return mine)))
+
   (func run_outbox_mark ((CeSess * s)) (out void)
     (let ((int64_t done . 0))
      (ce-again
-      (let ((OutboxRowCtx rc) (int64_t before . tl_rows_written))
+      (let ((OutboxRowCtx rc) (int64_t before . 0))
       (set ($ rc got) 0)
       (IDX_COCOLOG_OUTBOX_ID_equal (aof ce_mem) (arg_num s 0)
                                    (cast (void *) (aof rc)) outbox_row_cb)
+      (if (== ($ rc got) 1) (set ($ rc got) (outbox_one_letter (aof ($ rc row)))))
+      (set before tl_rows_written)
       (if (and (== ($ rc got) 1)
                (== 0 (strcmp (($ ($ ($ rc row) NOTE) c_str)) (arg_str s 1))))
           (let ((COCOLOG_OUTBOX marked . #'($ rc row)))
@@ -1996,7 +2087,7 @@
     (LET ((n (STRING-UPCASE table)))
       `(let ((char any [900]) (int64_t once . 0))
          (,(INTERN (CONCATENATE 'STRING "COCOLOG_" n "_truncate")) (aof ce_mem))
-         ,@(IF (MEMBER n '("MACHINES" "OUTBOX" "REPLICA") :TEST 'EQUAL) NIL
+         ,@(IF (MEMBER n '("MACHINES" "OUTBOX" "HOLDS" "REPLICA") :TEST 'EQUAL) NIL
                `((if (engine_truncate_found any 900)
                      (set once (? (ce_repl_alone)
                                   (,(INTERN (CONCATENATE 'STRING "ce_once_" n)) 0) -1)))))
@@ -2014,6 +2105,7 @@
       (ce-vacuum "answers")
       (ce-vacuum "hungry")
       (ce-vacuum "outbox")
+      (ce-vacuum "holds")
       (ce-vacuum "replica")
       (COCOLOG_CLAUSES_cursor (aof ce_mem) (cast (void *) (aof live)) vac_clauses_cb)
       (COCOLOG_PROPS_cursor (aof ce_mem) (cast (void *) (aof live)) vac_props_cb)
@@ -2061,6 +2153,9 @@
     ;; wait gives back what the thread holds, whoever's it is.) Its write asks
     ;; the row, so it needs no guard over the look.
     ;;
+    ;; NOR outbox_put AND hold (4.8.0), which wait for whoever has put the key, or
+    ;; holds the name.
+    ;;
     ;; NOR THE HUNGRY WORKERS' TWO DELETES, FOR THE SAME REASON (3.80.0).
     ;; A busy worker's `hungry_take'
     ;; deletes the row a hungry worker's turn deleted already
@@ -2087,7 +2182,6 @@
     ;; chunk of a machine were taken for reads. A call refused after one of
     ;; them rolled the claim back, and the commit was told that it stood: a
     ;; second worker took the machine meanwhile, and both ran its turn.
-    (if (== 0 (strcmp p "cocolog::outbox_put"))       (return 1))
     (return 0))
 
   (decl) (func ce_run ((const char * p) (CeSess * s)) (out int))
@@ -2107,6 +2201,7 @@
         ((== 0 (strcmp p "cocolog::clauses_of"))         (run_clauses_of s 0))
         ((== 0 (strcmp p "cocolog::clause_rows"))        (run_clauses_of s 1))
         ((== 0 (strcmp p "cocolog::forget_rows"))        (run_forget_rows s))
+        ((== 0 (strcmp p "cocolog::hold"))               (run_hold s))
         ((== 0 (strcmp p "cocolog::clause_count"))       (run_clause_count s))
         ((== 0 (strcmp p "cocolog::predicates_of"))      (run_predicates_of s))
         ((== 0 (strcmp p "cocolog::declare_dynamic"))    (run_declare_dynamic s))
@@ -2530,9 +2625,32 @@
           ((== tbl 6) (return (ce_rp_apply_ANSWERS op p n)))
           ((== tbl 7) (return (ce_rp_apply_HUNGRY op p n)))
           ((== tbl 8) (return (ce_rp_apply_OUTBOX op p n))))
+    ;; `holds' has no number here, and is to have none (4.8.0): a lock is nobody's
+    ;; state, and what a primary's transaction holds a standby has nobody to hold for
     (return 0))
 
   ;;; every row of the store, as the transaction sees it
+  ;;; ...AND OF TWO LETTERS UNDER ONE KEY THE FIRST (4.8.0), which releases before
+  ;;; this one let in: the standby's index is UNIQUE, and refused the whole store.
+  ;;; A change of the other's row finds none there, and brings the store again
+  (func ce_rp_all_letters ((CeBuf * b)) (out void)
+    (let ((CeIds ids) (int i . 0))
+      (set ($ ids v) nil) (set ($ ids n) 0) (set ($ ids cap) 0)
+      (COCOLOG_OUTBOX_cursor (aof ce_mem) (cast (void *) (aof ids)) ce_rp_id_cb_OUTBOX)
+      (while (< i ($ ids n))
+        (let ((OutboxRowCtx rc) (OutboxRowCtx least))
+          (set ($ rc got) 0)
+          (set ($ least got) 0)
+          (IDX_COCOLOG_OUTBOX_ID_equal (aof ce_mem) (nth i ($ ids v)) (cast (void *) (aof rc)) outbox_row_cb)
+          (if (== ($ rc got) 1)
+              (block
+                (IDX_COCOLOG_OUTBOX_KB_OKEY_equal (aof ce_mem) ($ ($ rc row) KB) ($ ($ rc row) OKEY)
+                                                  (cast (void *) (aof least)) outbox_least_cb)
+                (if (or (== ($ least got) 0) (>= ($ ($ least row) ID) ($ ($ rc row) ID)))
+                    (ce_buf_row b 73 8 (cast (BaseTable *) (aof ($ rc row))))))))
+        (set i (+ i 1)))
+      (ce_ids_free (aof ids))))
+
   (func ce_rp_all ((CeBuf * b)) (out void)
     (ce_rp_all_CLAUSES b)
     (ce_rp_all_PROPS b)
@@ -2541,7 +2659,7 @@
     (ce_rp_all_TENSORS b)
     (ce_rp_all_ANSWERS b)
     (ce_rp_all_HUNGRY b)
-    (ce_rp_all_OUTBOX b))
+    (ce_rp_all_letters b))
 
   ;;; every row of the store deleted, in the transaction open
   (func ce_rp_wipe () (out void)
@@ -4268,6 +4386,11 @@
                   (IDX_COCOLOG_OUTBOX_ID_rebuild (aof ce_mem)))
               (if (== 1 (IDX_COCOLOG_OUTBOX_KB_OKEY_attach (aof ce_mem)))
                   (IDX_COCOLOG_OUTBOX_KB_OKEY_rebuild (aof ce_mem)))
+              ;; 4.8.0's holds
+              (if (== 1 (IDX_COCOLOG_HOLDS_ID_attach (aof ce_mem)))
+                  (IDX_COCOLOG_HOLDS_ID_rebuild (aof ce_mem)))
+              (if (== 1 (IDX_COCOLOG_HOLDS_NAME_attach (aof ce_mem)))
+                  (IDX_COCOLOG_HOLDS_NAME_rebuild (aof ce_mem)))
               ;; and 4.1.0's count of shared commits
               (if (== 1 (IDX_COCOLOG_REPLICA_ID_attach (aof ce_mem)))
                   (IDX_COCOLOG_REPLICA_ID_rebuild (aof ce_mem)))
@@ -4316,6 +4439,7 @@
                     (COCOLOG_ANSWERS_mend (aof ce_mem))
                     (COCOLOG_HUNGRY_mend (aof ce_mem))
                     (COCOLOG_OUTBOX_mend (aof ce_mem))
+                    (COCOLOG_HOLDS_mend (aof ce_mem))
                     (COCOLOG_REPLICA_mend (aof ce_mem))
                     (memory_mended (aof ce_mem))))
               (COCOLOG_CLAUSES_SEQ_attach (aof ce_mem))
@@ -4327,6 +4451,7 @@
               (COCOLOG_HUNGRY_SEQ_attach (aof ce_mem))
               (COCOLOG_PIECES_SEQ_attach (aof ce_mem))
               (COCOLOG_OUTBOX_SEQ_attach (aof ce_mem))
+              (COCOLOG_HOLDS_SEQ_attach (aof ce_mem))
               ;; AND WHETHER IT REPLICATES, and to whom (3.82.0, DIR/replica),
               ;; and how many commits it has shared, its own row (4.1.0)
               (set counted (ce_repl_load dir))

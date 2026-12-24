@@ -148,6 +148,10 @@
     (member int          taken)
     (member int          ncommits)
     (member char         err [256])
+    ;; WHAT THE OWNER'S TRANSACTION HOLDS TO ITS END (4.8.0, `coco_zg_hold'): the
+    ;; hash of each name, asked for once
+    (member u64          held [64])
+    (member size_t       nheld)
     ;; THE ID OF THE MACHINE THIS ATTACHMENT IS WORKING ON, 0 for none.
     ;; Set by `coco_zg_load' out of the header it just read and by
     ;; `coco_zg_save' when it creates one; cleared by `coco_zg_drop'.
@@ -206,6 +210,9 @@
   ;;; it is to be opened again
   (decl) (func coco_zg_probe ((zg_conn * db)) (out int))
   (decl) (func coco_zg_rolled_back ((coco_zg * z)))
+  ;;; PREDICATE NID/AR HELD to the end of this thread's transaction (4.8.0,
+  ;;; zigurat_hold/1), and read again by its next call: 1, or 0 with Z's `err'
+  (decl) (func coco_zg_hold_pred ((coco_zg * z) (u64 nid) (u32 ar)) (out int))
   ;; the same with the caller's write barrier around it, and then, outside it,
   ;; the pause where two sessions waited for each other
   (decl) (func coco_zg_take_back ((coco_zg * z)))
@@ -264,6 +271,8 @@
   ;; (`coco_zg_probe')
   (static) (var int coco_zg_old . 0)
   (static) (var int coco_zg_asked . 0)
+  ;; ...or of one before 4.8.0, which has no `hold'
+  (static) (var int coco_zg_holdless . 0)
 
   ;; what the file a green task consults had sent is rolled back
   (static) (decl) (func coco_zg_spoil ((coco_zg * z)))
@@ -964,7 +973,8 @@
         (return 0))
 
   (func coco_zg_committed ((coco_zg * z))
-        (if (zg_owns (-> z db)) (block (set (-> z circle) 0) (set (-> z ncommits) (+ (-> z ncommits) 1))))
+        (if (zg_owns (-> z db))
+            (block (set (-> z circle) 0) (set (-> z nheld) 0) (set (-> z ncommits) (+ (-> z ncommits) 1))))
         (if (not (-> z turned)) (return))
         (if (not (zg_owns (-> z db))) (return))
         (let ((coco_store * st . #'(-> z st)) (int left . 0))
@@ -1046,7 +1056,7 @@
 
   (func coco_zg_take_back ((coco_zg * z))
         (coco_zg_forget_dirty z)
-        (if (zg_owns (-> z db)) (set (-> z clash) 0))
+        (if (zg_owns (-> z db)) (block (set (-> z clash) 0) (set (-> z nheld) 0)))
         (if (not (-> z turned)) (return))
         (if (not (zg_owns (-> z db))) (return))
         (with-green-write nil
@@ -2075,6 +2085,24 @@
   ;;; A file consulted again puts every clause of its anew, and writes those
   ;;; that changed.
 
+  ;;; ...and whether it can hold a name (4.8.0): `-' holds nothing
+  (static)
+  (func coco_zg_probe_hold ((zg_conn * db)) (out int)
+        (let ((zg_result_t r) (i64 had . 0) (int ok . 1))
+          (set ok (and (zg_call db "cocolog::hold") (zg_write_string db "-")))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) (return 1))
+            (if (== r ZG_RETURN_VALUE)
+                (if (not (zg_read_long db (aof had) nil)) (set ok 0))
+              (set ok 0)))
+          (if (!= (strstr (zg_error db) "HOLD") nil)
+              (block
+                (set coco_zg_holdless 1)
+                (fprintf stderr "cocolog: the server's procedures are an older cocolog's -- run `make schema' for it: until then two processes that consult one file at the same moment each write it\n"))
+            (set coco_zg_asked 0))
+          (return 0)))
+
   ;;; WHETHER THE KNOWLEDGE BASE AT THE OTHER END KNOWS ITS ROWS, asked by the
   ;;; process's first connection before anything stands on it: a server has no
   ;;; other answer to a procedure it has not than to end the connection. 1 go
@@ -2090,7 +2118,7 @@
                                       (and (zg_write_long db 1) (zg_write_long db 0)))))))
           (while ok
             (if (not (zg_result db (aof r))) (block (set ok 0) break))
-            (if (== r ZG_SUCCESSFUL_DONE) (return 1))
+            (if (== r ZG_SUCCESSFUL_DONE) (return (coco_zg_probe_hold db)))
             (if (== r ZG_RETURN_VALUE)
                 (if (not (zg_read_long db (aof took) nil)) (set ok 0))
               (set ok 0)))
@@ -2575,6 +2603,107 @@
           (if (!= ($ (nth j (-> r fr)) at) 0) (set (nth (- ($ (nth j (-> r fr)) at) 1) mark) (cast char 2))))
         (return 1))
 
+  ;;; ---- what a transaction holds (4.8.0) ------------------------------------
+  ;;;
+  ;;; A COMMIT IS REFUSED WHERE ANOTHER SESSION TOOK A CLAUSE THAT THIS ONE TAKES, and
+  ;;; nothing refused it where two ADD the same: neither sees what the other has not
+  ;;; committed. So what is to be added once is added under a NAME that a
+  ;;; transaction holds to its end (cocolog::hold): the second waits for the first,
+  ;;; looks after it, and finds what it put there. A file that is consulted is held
+  ;;; by its path, as its clauses are written, and a predicate where the program asks
+  ;;; (zigurat_hold/1).
+
+  ;;; NAME held to the end of this thread's transaction: 1, or 0 with Z's `err'.
+  ;;; ONE THAT THE HOST OF A GREEN WORLD HOLDS IS REFUSED ITS TASKS AT ONCE: the host
+  ;;; waits for them, and they would wait for it
+  (static)
+  (func coco_zg_hold ((coco_zg * z) (const char * name)) (out int)
+        (let ((u64 h . #'(cast u64 -3750763034362895579)) (int mine . #'(zg_owns (-> z db))) (i64 upto . 0))
+          (if coco_zg_holdless (return 1))
+          (for ((size_t i . 0)) (!= (nth i name) (cast char 0)) ((++ i))
+            (set h (* (xor h (cast u64 (cast u8 (nth i name)))) 1099511628211)))
+          (for ((size_t i . 0)) (< i (-> z nheld)) ((++ i))
+            (if (== (nth i (-> z held)) h)
+                (block
+                  (if mine (return 1))
+                  (snprintf (-> z err) 256 "%.180s is held by the program that this task runs beside, until it commits" name)
+                  (return 0))))
+          (if (not (and (zg_call (-> z db) "cocolog::hold")
+                        (and (zg_write_string (-> z db) name) (coco_zg_finish z (aof upto)))))
+              (return (coco_zg_fail z "hold")))
+          (if (and mine (< (-> z nheld) 64))
+              (block (set (nth (-> z nheld) (-> z held)) h) (set (-> z nheld) (+ (-> z nheld) 1))))
+          (return 1)))
+
+  ;;; the files whose clauses of NM, those of V that have no row yet, are to be
+  ;;; written: `f:KB:HASH', the hash of the file's real path that `$defs:HASH' has,
+  ;;; whose facts are the file's too
+  (static)
+  (func coco_zg_hold_files ((coco_zg * z) (const char * nm) (const coco_dbrow * v) (size_t n)) (out int)
+        (let ((char name [600]) (u64 last . 0))
+          (if (== 0 (strncmp nm "$defs:" 6))
+              (block (snprintf name 600 "f:%s:%s" (-> z kb) (+ nm 6)) (return (coco_zg_hold z name))))
+          (for ((size_t j . 0)) (< j n) ((++ j))
+            (let ((const coco_dbrow * d . #'(aof (nth j v))))
+              (if (and (== (-> d id) 0) (and (!= (-> d origin) 0) (!= (-> d origin) last)))
+                  (let ((const char * p . #'(coco_atom_name (-> z m) (- (-> d origin) 1)))
+                        (u64 h . #'(cast u64 -3750763034362895579)))
+                    (set last (-> d origin))
+                    (for ((size_t i . 0)) (!= (nth i p) (cast char 0)) ((++ i))
+                      (set h (* (xor h (cast u64 (cast u8 (nth i p)))) 1099511628211)))
+                    (snprintf name 600 "f:%s:%016llx" (-> z kb) (cast ullong h))
+                    (if (not (coco_zg_hold z name)) (return 0))))))
+          (return 1)))
+
+  ;;; A PREDICATE'S: `p:KB:NAME/N', a long name by its hash. AND ITS NEXT CALL READS IT
+  ;;; AGAIN, which is what the hold is for: what others have committed comes in, and
+  ;;; what this program has changed and not written stays (`coco_zg_refresh')
+  (func coco_zg_hold_pred ((coco_zg * z) (u64 nid) (u32 ar)) (out int)
+        (let ((coco_store * st . #'(-> z st)) (const char * nm . #'(coco_atom_name (-> z m) nid))
+              (char name [900]) (size_t pi . 0))
+          (if (or coco_zg_old coco_zg_holdless)
+              (block (snprintf (-> z err) 256 "%s" "the server's procedures are an older cocolog's, which holds nothing: run `make schema' for it")
+                     (return 0)))
+          (if (< (strlen nm) 500) (snprintf name 900 "p:%s:%s/%u" (-> z kb) nm ar)
+            (let ((u64 h . #'(cast u64 -3750763034362895579)))
+              (for ((size_t i . 0)) (!= (nth i nm) (cast char 0)) ((++ i))
+                (set h (* (xor h (cast u64 (cast u8 (nth i nm)))) 1099511628211)))
+              (snprintf name 900 "p:%s:#%016llx/%u" (-> z kb) (cast ullong h) ar)))
+          (if (not (coco_zg_hold z name)) (return 0))
+          (with-green-write nil
+            (set pi (coco_pred_find st nid ar))
+            (if (< pi (-> st npreds))
+                (if ($ (coco-pred-at (-> st predp) pi) loaded)
+                    (let ((coco_wrows * r . #'(coco_zg_row_of z pi)))
+                      (if (!= r nil)
+                          (block (set (-> r stale) 2)
+                                 (set ($ (coco-pred-at (-> st predp) pi) loaded) 0)))))))
+          (return 1)))
+
+  ;;; PI'S WRITE DID NOT GO THROUGH: TOOK -1 another session had changed what it goes by.
+  ;;; Where that is so, or two sessions waited for each other (the engine's words),
+  ;;; the turn is to be made again, and Z and the store say so. 0
+  (static)
+  (func coco_zg_lost ((coco_zg * z) (size_t pi) (coco_wrows * r) (int took) (const char * nm) (u32 ar)) (out int)
+        (let ((coco_store * st . #'(-> z st)))
+          (if (== took -1)
+              (block
+                (snprintf (-> z err) 256 "another session changed %s/%u since it was read" nm ar)
+                (if (not (zg_owns (-> z db))) (coco_zg_give_up z))))
+          ;; and so did one that has a row of these and waits for one
+          ;; of this transaction's (the engine's words)
+          (let ((int circle . #'(!= (strstr (-> z err) "roll back and try again") nil)))
+            (if (or (== took -1) circle)
+                (block
+                  (set (-> st wclash) (+ pi 1))
+                  (if (zg_owns (-> z db))
+                      (block (set (-> z clash) (+ pi 1))
+                             (if circle (set (-> z circled) 1)))
+                    ;; a task has no rollback that reads it again
+                    (block (set (-> r stale) 2)
+                           (set ($ (coco-pred-at (-> st predp) pi) loaded) 0))))))
+          (return 0)))
+
   ;;; ...AND ALL OF IT GONE THROUGH, where more than an assertz's has changed: R
   ;;; its record, LCELL the rules' last clause, and FILE whether the predicate
   ;;; is one of cocolog's own. 1, or 0 refused
@@ -2648,6 +2777,13 @@
               (set ($ w n) 0))
           (free row) (free front)
           (set v ($ w v))
+          ;; A FILE'S CLAUSES ARE WRITTEN BY ONE SESSION AT A TIME (4.8.0): two that
+          ;; consulted one file at the same moment each wrote it, neither seeing the
+          ;; other's rows. The second waits here, and finds them
+          (if (and ok said)
+              (if (not (coco_zg_hold_files z nm v ($ w n)))
+                  (block (free ids) (free (cast (void *) keep)) (coco_zg_plan_free (aof w))
+                         (return (coco_zg_lost z pi r 0 nm ar)))))
           (if (and ok (or said (and far (== lcell none))))
               (block
                 (if (not (coco_zg_say_now z nm ar (aof s) (aof ns)))
@@ -2710,23 +2846,7 @@
               (block
                 (free (cast (void *) keep))
                 (coco_zg_plan_free (aof w))
-                (if (== took -1)
-                    (block
-                      (snprintf (-> z err) 256 "another session changed %s/%u since it was read" nm ar)
-                      (if (not (zg_owns (-> z db))) (coco_zg_give_up z))))
-                ;; and so did one that has a row of these and waits for one
-                ;; of this transaction's (the engine's words)
-                (let ((int circle . #'(!= (strstr (-> z err) "roll back and try again") nil)))
-                  (if (or (== took -1) circle)
-                      (block
-                        (set (-> st wclash) (+ pi 1))
-                        (if (zg_owns (-> z db))
-                            (block (set (-> z clash) (+ pi 1))
-                                   (if circle (set (-> z circled) 1)))
-                          ;; a task has no rollback that reads it again
-                          (block (set (-> r stale) 2)
-                                 (set (-> p loaded) 0))))))
-                (return 0)))
+                (return (coco_zg_lost z pi r took nm ar))))
           (free (cast (void *) ($ w g)))
           (for ((size_t j . 0)) (< j nkeep) ((++ j))
             (set (nth ($ w n) v) (nth j keep))

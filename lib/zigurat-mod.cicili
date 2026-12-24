@@ -75,6 +75,8 @@
     ("zigurat_call"           2 zm_call2)
     ("zigurat_call"           3 zm_call3)
     ("$zigurat_call"          3 zm_call_in_turn)
+    ;; 4.8.0: a predicate held to the transaction's end, and read again
+    ("zigurat_hold"           1 zm_hold)
     ;; 3.82.0: the knowledge base the connection is under, this process's
     ;; incarnation, and whether another's is running
     ("zigurat_kb"             1 zm_kb)
@@ -196,6 +198,31 @@
                                                           (coco_make2 m "context" who (coco_new_atom m (zm_clash_why z)))))
                              2 -1)))))
           (return (coco_m_error e "zigurat" "writing the goal's clauses before the commit"))))
+
+  ;;; TWO TURNS THAT WAITED FOR EACH OTHER, and this one was told of it at a call of
+  ;;; its own (4.8.0): the ball that a commit's is, for NAME/AR, said by WHO/WN, so
+  ;;; that what makes a turn again makes this one again -- a pool worker, a page
+  ;;; under again(N). Any other refusal is the connection's
+  (static)
+  (func zm_lost ((coco_engine * e) (zg_conn * db) (const char * name) (u32 ar) (const char * who) (u32 wn)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (coco_zg * z . #'(coco_zg_of (-> e st)))
+              (const char * why . #'(? (and (!= z nil) (!= (strstr (-> z err) "roll back and try again") nil))
+                                       (-> z err) (zg_error db))))
+          (if (== (strstr why "roll back and try again") nil) (return (zm_wire e db)))
+          (if (and (!= z nil) (zg_owns db))
+              (block (if (!= why (-> z err)) (snprintf (-> z err) 256 "%s" why))
+                     (set (-> z circled) 1)
+                     (set (-> z clash) (cast size_t -1))))
+          (let ((size_t args [3]) (size_t formal . 0) (size_t ctx . 0))
+            (set (nth 0 args) (coco_new_atom m "commit"))
+            (set (nth 1 args) (coco_new_atom m "predicate"))
+            (set (nth 2 args) (coco_make2 m "/" (coco_new_atom m name) (coco_new_int m (cast i64 ar))))
+            (set formal (coco_make m "permission_error" 3 args))
+            (set ctx (coco_make2 m ":" (coco_new_atom m "zigurat")
+                                 (coco_make2 m "/" (coco_new_atom m who) (coco_new_int m (cast i64 wn)))))
+            (return (? (coco_m_thrown e (coco_make2 m "error" formal
+                                                    (coco_make2 m "context" ctx (coco_new_atom m why))))
+                       2 -1)))))
 
   ;;; A GOAL DRAWING ITS OWN TRANSACTION BOUNDARY IS A FLUSH POINT. The turn's
   ;;; writes are batched -- one sync per predicate, at the end -- and these two
@@ -529,7 +556,8 @@
                         (#t (block))))
                     (free tbuf)
                     (if failed
-                        (block (free acc) (return (zm_wire e db))))
+                        (block (free acc)
+                               (return (? (== want 2) (zm_lost e db "outbox_put" 3 "outbox_put" 3) (zm_wire e db)))))
                     (if want (set (cof reply) (coco_m_list e acc nacc)))
                     (free acc)
                     (return 1))))))))
@@ -553,6 +581,44 @@
           (set rc (zm_call_work e g 0 (aof unused)))
           (if (!= rc 1) (return rc))
           (return (zm_call_done e))))
+
+  ;;; zigurat_hold(+Name/Arity) (4.8.0): THE PREDICATE IS THIS TRANSACTION'S TO ADD TO,
+  ;;; until it ends. Whoever else holds it is waited for, and the next call of it here
+  ;;; reads what they committed, beside what this program has changed. What two
+  ;;; sessions each look for, do not find and assert is there twice, as nothing of
+  ;;; the other's is there to be seen; under a hold the second looks after the first:
+  ;;;     add_once(X) :- zigurat_hold(seen/1), ( seen(X) -> true ; assertz(seen(X)) ).
+  ;;; It binds those who ask for it, and nobody else. NO GREEN TASK'S, whose every
+  ;;; change is committed where it is made: one that was put aside between its look
+  ;;; and its assert would keep the worker that asks after it waiting for ever
+  (func zm_hold ((coco_engine * e) (size_t g)) (out int)
+        (let ((zg_conn * db . #'(zm_conn e)) (coco_zg * z . #'(coco_zg_of (-> e st)))
+              (coco_machine * m . #'(-> e m)) (size_t t . #'(coco_m_arg e g 0)) (size_t nm . 0) (size_t ar . 0) (i64 n . 0))
+          (while (and (coco-tag-is FUN (nth (coco_deref m t) (-> m heap))) (and (== (coco_arity m t) 2) (== 0 (strcmp (coco_atom_name m (coco_name_of m t)) ":"))))
+            (set t (coco_deref m (coco_arg m t 1))))
+          (if (coco_m_is_var e t) (return (coco_m_instantiation_error e)))
+          (if (not (and (coco-tag-is FUN (nth (coco_deref m t) (-> m heap))) (and (== (coco_arity m t) 2) (== 0 (strcmp (coco_atom_name m (coco_name_of m t)) "/")))))
+              (return (coco_m_type_error e "predicate_indicator" t)))
+          (set nm (coco_deref m (coco_arg m t 0)))
+          (set ar (coco_deref m (coco_arg m t 1)))
+          (if (or (coco_m_is_var e nm) (coco_m_is_var e ar)) (return (coco_m_instantiation_error e)))
+          (if (not (coco_m_is_atom e nm)) (return (coco_m_type_error e "atom" nm)))
+          (if (not (coco_m_int e ar (aof n))) (return (coco_m_type_error e "integer" ar)))
+          (if (or (< n 0) (> n 65536)) (return (coco_m_domain_error e "not_less_than_zero" ar)))
+          (if (or (== db nil) (== z nil)) (return (zm_refuse e)))
+          (if (not (zg_owns db))
+              (return (coco_m_error e "zigurat" "zigurat_hold/1 in a green task, whose every change is a transaction of its own")))
+          (zm_turn db 0)
+          (set (nth 0 (-> z err)) (cast char 0))
+          (if (not (coco_zg_hold_pred z (coco_name_of m nm) (cast u32 n)))
+              (let ((char name [512]) (char why [256]))
+                (snprintf name 512 "%s" (coco_atom_name m (coco_name_of m nm)))
+                (if (!= (strstr (-> z err) "roll back and try again") nil)
+                    (return (zm_lost e db name (cast u32 n) "zigurat_hold" 1)))
+                (snprintf why 256 "%s" (-> z err))
+                (return (coco_m_error e "zigurat" why))))
+          (zm_call_noted e)
+          (return 1)))
 
   ;;; '$zigurat_call'/3: zigurat_call/3 in the transaction the program runs
   ;;; in, whatever zigurat_auto_commit/1 says -- outbox_put/2,3's, whose effect

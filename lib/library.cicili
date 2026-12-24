@@ -2432,17 +2432,18 @@
   ;;; module another thread loaded is no module of this store's until
   ;;; use_module(library(M)) reads it here (the first cut took it for
   ;;; loaded, and the main thread's first open/3 after a thread's
-  ;;; use_module(library(stream)) raised for good). 3 none for now: ANOTHER
-  ;;; THREAD RUNS AN ENGINE -- a green world's workers, library(thread)'s
-  ;;; threads, a swarm's -- and the registry the load writes is the
-  ;;; process's and unguarded.
+  ;;; use_module(library(stream)) raised for good). 3 none for now: A GREEN
+  ;;; WORLD RUNS, whose tasks share one store: a load mutes it, and what another
+  ;;; task asserted meanwhile would be no program's. Through 4.7.1 a thread of
+  ;;; library(thread) and a swarm's worker were refused as well, each with a
+  ;;; store of its own, as the registry could not be written beside a reader
   (static)
   (func lb_autoload ((coco_engine * e) (u64 nid) (u32 n)) (out int)
         (let ((coco_machine * m . #'(-> e m))
               (const char * mod . #'(coco_autoload_module (coco_atom_name m nid) n))
               (char err [4096]) (int r . 0))
           (if (== mod nil) (return 0))
-          (if (or (coco_tbl_any) (coco_threads_any)) (return 3))
+          (if (coco_tbl_any) (return 3))
           (set r (coco_library_load (-> e st) m e (coco_make1 m "library" (coco_new_atom m mod))
                                     err (sizeof err)))
           ;; a ball that ended the load is no ball of this call's: left on the

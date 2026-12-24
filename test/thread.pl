@@ -840,7 +840,14 @@ at_once(D) :-
     fixture(F2, [ ':- use_module(library(thread)).',
                   'w(K) :- forall(between(1, 400, I), ( atomic_list_concat([op_, K, \'_\', I], N), op(700, xfx, N), atomic_list_concat([\'a \', N, \' b\'], T), term_to_atom(X, T), X =.. [N, a, b], term_to_atom(p + q * r, \'p + q * r\') )).',
                   'main :- findall(T, ( member(K, [1,2,3]), thread_create(w(K), T, []) ), Ts), findall(S, ( member(T, Ts), thread_join(T, S) ), Ss), print(Ss), nl.' ]),
-    eight(F2, R2), check('and each reads by its own operators and the system\'s, in eight', R2, []).
+    eight(F2, R2), check('and each reads by its own operators and the system\'s, in eight', R2, []),
+    %% swipl's autoloader, in whichever thread the call is made: through 4.7.1
+    %% existence_error(procedure, open/3) while any other thread ran
+    atom_concat(D, '/first.pl', F3), atom_concat(D, '/first.txt', T3), shl(['echo \'hello(there).\' > ', T3]),
+    sh_join(['w :- open(\'', T3, '\', read, S), read(S, X), close(S), X == hello(there), predsort([O, A, B]>>compare(O, A, B), [c, a, b], [a, b, c]).'], W3),
+    fixture(F3, [ ':- use_module(library(thread)).', W3,
+                  'main :- findall(T, ( member(_, [1,2,3]), thread_create(w, T, []) ), Ts), findall(S, ( member(T, Ts), thread_join(T, S) ), Ss), print(Ss), nl.' ]),
+    eight(F3, R3), check('and a first call of open/3 and of predsort/3 loads its library, in each', R3, []).
 
 %% what eight runs of FILE said that is not three threads ended well
 eight(File, Wrong) :-

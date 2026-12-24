@@ -35,7 +35,10 @@
 %%   - and one order for every reader, where two sessions gave two clauses one
 %%     place: another process, a copy, a dump of a restored dump, and --http;
 %%   - a file consulted again writes the clauses that changed, and no other;
-%%     and one file that several sessions consult is there once;
+%%     and one file that several sessions consult is there once, at the same
+%%     moment too;
+%%   - a predicate held to the end of a turn, so that what two sessions look for and
+%%     do not find is added once; and a letter of one key, put by two;
 %%   - a server's visitors, all at once.
 %%
 %% Over an embedded store, whose sessions are threads, and over a server's
@@ -65,7 +68,7 @@ everything(D, W, How) :-
     ( exists_file('library/thread.so') -> at_once(D, W, How) ; format("   (skipped: at once ~w -- no library/thread.so)~n", [How]) ),
     the_ball(D, W, How), called(D, W, How), said_again(D, W, How), given_back(D, W, How),
     each_waits(D, W, How), a_task(D, W, How), whose(D, W, How), every_task(D, W, How), a_turn(D, W, How), for_itself(D, W, How),
-    in_order(D, W, How), at_the_end(D, W, How), rules(D, W, How), one_order(D, W, How), consulted_again(D, W, How), one_file(D, W, How),
+    in_order(D, W, How), at_the_end(D, W, How), rules(D, W, How), one_order(D, W, How), consulted_again(D, W, How), one_file(D, W, How), held(D, W, How), letters(D, W, How),
     (   exists_file('library/thread.so'), exists_file('library/tcp.so'), sh_exit('command -v curl >/dev/null 2>&1', 0)
     ->  visitors(D, W, How), told(D, W, How), green_pool(D, W, How)
     ;   format("   (skipped: the visitors ~w -- no library/thread.so or tcp.so, or no curl)~n", [How])
@@ -781,6 +784,74 @@ ids(W, P, KB, Ids) :-
     term_to_atom(L, Said), msort(L, Ids).
 
 differ(Old, New, N-M) :- length(New, N), subtract(New, Old, Ms), length(Ms, M).
+
+%% WHAT TWO SESSIONS BOTH ADD (4.8.0). A commit is refused over a clause that both
+%% took; where both only add, neither sees what the other has not committed, and
+%% through 4.7.1 it was there twice: a file that two consulted at one moment, and a
+%% fact that two looked for and did not find. A file is held by its name as its
+%% clauses are written, and a predicate where the program asks (zigurat_hold/1): the
+%% second waits, and looks after the first
+held(D, W, How) :-
+    (   exists_file('library/thread.so')
+    ->  sh_join(['what two sessions both add, ', How], Title), section(Title),
+        sh_join([D, '/held.pl'], P), sh_join([D, '/heldfile.pl'], F),
+        sh_join(['f(\'', F, '\').'], TheFile), words(Ws),
+        append(Ws,
+               [ TheFile, ':- dynamic h_seen/1, h_other/1, h_tried/1.',
+                 'text(L) :- f(F), open(F, write, S), forall(member(X, L), format(S, "~q.~n", [X])), close(S).',
+                 'there(N, L) :- G =.. [N, X], findall(X, catch(G, _, fail), L0), msort(L0, L).',
+                 'result(N) :- run_isolated(( there(N, L), say(L) ), _).',
+                 'reads :- f(F), consult(F), sleep(0.3), zigurat_commit.',
+                 'file :- text([hf(1), hf(2), hf(3)]), at_once([reads, reads, reads]), result(hf).',
+                 'edited :- text([hg(1), hg(2)]), f(F), consult(F), zigurat_commit, text([hg(1), hg(3), hh(1)]), at_once([reads, reads]), run_isolated(( there(hg, L), there(hh, M), say([L, M]) ), _).',
+                 'see(X) :- zigurat_hold(h_seen/1), ( h_seen(X) -> true ; sleep(0.002), assertz(h_seen(X)) ), zigurat_commit.',
+                 'sees(N) :- forall(between(1, N, X), again(see(X))).',
+                 'once :- at_once([sees(15), sees(15), sees(15), sees(15)]), run_isolated(( there(h_seen, L), length(L, N), sort(L, S), length(S, M), say([N, M]) ), _).',
+                 'mine :- assertz(h_kept(0)), zigurat_commit, there(h_kept, _), assertz(h_kept(mine)), run_isolated(( assertz(h_kept(theirs)), zigurat_commit ), _), there(h_kept, A), zigurat_hold(h_kept/1), there(h_kept, B), zigurat_commit, run_isolated(( there(h_kept, C), say([A, B, C]) ), _).',
+                 'both(A, B, X) :- zigurat_hold(A/1), sleep(0.3), zigurat_hold(B/1), G =.. [A, X], assertz(G), zigurat_commit.',
+                 'circle :- at_once([again(both(h_seen, h_other, a)), again(both(h_other, h_seen, b))]), run_isolated(( there(h_seen, L), findall(X, ( member(X, L), atom(X) ), L1), there(h_other, M), say([L1, M]) ), _).',
+                 'fault(G) :- catch(( G, E = none ), error(E, _), true), say([E]).',
+                 'green :- async_run(( go(tries, T), await(T, tries), zigurat_hold(h_seen/1) ), _), there(h_tried, L), say(L).',
+                 'tries :- catch(( zigurat_hold(h_seen/1), R = held ), error(cocolog_error(_), _), R = refused), assertz(h_tried(R)).' ], Ls),
+        fixture(P, Ls),
+        forall(member(G-Says-Want,
+                      [ file-'a file that three consult at the same moment is there once'-'[1,2,3]',
+                        edited-'     and what an edit of it adds'-'[[1,3],[1]]',
+                        once-'fifteen facts that four look for, each under a hold, are fifteen'-'[15,15]',
+                        mine-'a hold reads what others have committed, beside the program''s own'-'[[0,mine],[0,mine,theirs],[0,mine,theirs]]',
+                        circle-'two that hold one and wait for the other''s: one is told, and made again'-'[[a],[b]]',
+                        'fault(zigurat_hold(_))'-'zigurat_hold/1 of nothing'-'[instantiation_error]',
+                        'fault(zigurat_hold(seen))'-'     of a name with no arity'-'[type_error(predicate_indicator,seen)]',
+                        'fault(zigurat_hold(h_seen/a))'-'     of one that is no number'-'[type_error(integer,a)]',
+                        'fault(zigurat_hold(3/1))'-'     of a number'-'[type_error(atom,3)]',
+                        'fault(zigurat_hold(user:h_seen/1))'-'     under a module'-'[none]',
+                        green-'a green task holds nothing, and is told; its world''s main task does'-'[refused]' ]),
+               ( says(W, P, G, Said), check(Says, Said, Want) ))
+    ;   true
+    ).
+
+%% ONE LETTER A KEY (4.8.0): two turns that put one key at one moment each wrote it,
+%% and it was sent twice
+letters(D, W, How) :-
+    (   exists_file('library/thread.so')
+    ->  sh_join(['a letter of one key, ', How], Title), section(Title),
+        sh_join([D, '/letters.pl'], P), words(Ws),
+        append(Ws,
+               [ 'keys(T, L) :- zigurat_kb(KB), zigurat_call(\'cocolog::outbox_list\', [KB], Rs), findall(K-B, member([_, K, T, B, _], Rs), L0), msort(L0, L).',
+                 'puts(K, B, End) :- outbox_put(K, letters, B), sleep(0.3), call(End).',
+                 'late(K, B, End) :- sleep(0.1), outbox_put(K, letters, B), call(End).',
+                 'two :- zigurat_kb(KB), zigurat_call(\'cocolog::outbox_forget\', [KB, 0], _), zigurat_commit, at_once([puts(la, a, zigurat_commit), late(la, b, zigurat_commit)]), run_isolated(( keys(letters, L), say(L) ), _).',
+                 'back :- at_once([puts(lb, a, zigurat_rollback), late(lb, b, zigurat_commit)]), run_isolated(( keys(letters, L), say(L) ), _).',
+                 'four(T) :- forall(between(1, 10, I), again(( outbox_put(I, many, T), zigurat_commit ))).',
+                 'many :- at_once([four(a), four(b), four(c), four(d)]), run_isolated(( keys(many, L0), findall(K, member(K-_, L0), L), length(L, N), sort(L, S), length(S, M), say([N, M]) ), _).' ], Ls),
+        fixture(P, Ls),
+        forall(member(G-Says-Want,
+                      [ two-'the second waits for the first, and its key has its row'-'[la-a]',
+                        back-'the first rolled back, and the second''s is put'-'[la-a,lb-b]',
+                        many-'ten letters that four put at once are ten'-'[10,10]' ]),
+               ( says(W, P, G, Said), check(Says, Said, Want) ))
+    ;   true
+    ).
 
 %% ---- a server's visitors --------------------------------------------------------------
 

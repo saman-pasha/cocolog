@@ -2050,17 +2050,13 @@
   ;;; HOW MANY THREADS OF THE PROCESS RUN AN ENGINE BESIDE ITS FIRST (3.66.0):
   ;;; library(thread)'s, each counted by the module before it starts and by
   ;;; the thread as it ends (`coco_m_threads_running'), and a swarm's
-  ;;; workers; a green world's are `coco_tbl_live''s. A load at a first
-  ;;; call (`lb_autoload') registers a module, and the registry is the
-  ;;; process's and unguarded, so it is made only while both are 0.
+  ;;; workers; a green world's are `coco_tbl_live''s. Through 4.7.1 a first call
+  ;;; loaded no module while there was one; nothing asks it since, and the
+  ;;; modules go on counting (it is the SDK's).
   (static) (var int coco_threads_live . 0)
 
   (func coco_threads_count ((int by)) (out int)
         (return (code "__atomic_add_fetch(&coco_threads_live, by, __ATOMIC_SEQ_CST)")))
-
-  (static) (inline)
-  (func coco_threads_any () (out int)
-        (return (code "__atomic_load_n(&coco_threads_live, __ATOMIC_SEQ_CST)")))
 
   ;; the names' lock this thread holds, or nil
   (static) (inline)

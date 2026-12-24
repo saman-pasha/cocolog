@@ -126,7 +126,10 @@ transaction set aside (`apart_take`) -- 1.2.1, which cocolog 4.2.0's sessions
 need; random bytes by getentropy(3), no file held open for them -- 1.2.2; an index or a
 sequence that an open finds twice made one, the streams taken before a sequence, and
 `memory_twice`, how many rows share a number -- 1.2.3, which cocolog 4.2.1's embedded
-store needs). After touching it: rebuild it, then `make schema` here. A change to
+store needs; `<ios>` in storejournal.hpp, without which no Mac builds it -- 1.2.4). **A
+header names what it uses**: libstdc++ brings along what libc++ does not, and this box
+can ask (`apt-get install libc++-18-dev`, then `clang++ -stdlib=libc++ -fsyntax-only`
+over a file that includes the header alone). After touching it: rebuild it, then `make schema` here. A change to
 `MVCCS-cicili/mvccs-lib.cicili` also rebuilds cocolog's embedded engine,
 transpiled from the same file through the `embed/mvccs-lib.cicili` symlink.
 `make schema` writes cocolog's Parsi objects into `$ZIGURATIP_HOME/ld` and
@@ -1522,6 +1525,18 @@ expansion can be read.
     a retract and a consult that says it again, or of two sessions that hold a
     token neither is told. A load on a connection that does not batch is held
     till the file is read (`on_load`).
+  - **What a file adds is written under the file's name** (4.8.0, `coco_zg_hold`:
+    `f:KB:HASH`; a predicate's, zigurat_hold/1, `p:KB:NAME/N`): held to the
+    transaction's end, the hold taken BEFORE `coco_zg_say_now` looks, or the
+    second session looks at rows the first has not committed. The table `holds`
+    has no number on the standby's wire and is in no dump: a lock is nobody's
+    state. `held` (what the owner's transaction holds) is cleared where a
+    transaction ends, `coco_zg_committed` and `coco_zg_take_back`, and a task
+    that wants what its host holds is refused at once: the host waits for it. A
+    write that a wait's circle ended goes through `coco_zg_lost`, a program's own
+    call through `zm_lost`, or no turn is made again for it. **An embedded
+    procedure that waits for a name or a UNIQUE key is not in
+    `ce_write_intent`** (`hold`, `outbox_put`).
   - **What gives a clause another cell tells the rows** (`coco_rows_moved`,
     `on_change` 5; a compaction, 4 before it, hashes what is gone), or a clause
     keeps a row it has lost sight of and the next commit is refused over it.
@@ -1909,12 +1924,10 @@ a session must keep:
   step given back (`steps` one less, so it keeps its number and counts one
   inference) and its Call port, printed already, not printed twice (`tskip`,
   `coco_trace_call`).
-- **No load while another thread runs an engine** (the hook's 3): the module
-  registry is the process's and unguarded. library(thread)'s threads are
-  counted before they start (`coco_m_threads_running`, the SDK's), a swarm's
-  workers by `cmd_swarm`, a green world's by `coco_tbl_live`; **a new way to
-  start a thread that runs an engine counts it**. Such a call is the unknown
-  procedure it was, and sets no 2048, so a later call asks again.
+- **No load while a green world runs** (the hook's 3, `coco_tbl_any`): its tasks
+  share one store, which a load mutes. Such a call is the unknown procedure it
+  was, and sets no 2048, so a later call asks again. Through 4.7.1 no load while
+  any other thread ran an engine; the registry has its lock since.
 - **The load vouches for no collection**: the step holds its goal's cells
   in C, and the machine's `dgc` is 0 in a step (each frame it is handed to
   clears it), so the load's directives collect nothing -- the first cut

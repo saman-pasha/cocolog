@@ -826,21 +826,82 @@ END
 -- ---------------------------------------------------------------------------
 
 -- One effect, put once: the key's row where it has one, else a new row
--- whose note is P_NOTE (`-' for one that waits). Checked at READ COMMITTED,
--- as hungry_set is: two transactions that put one key at once, neither
--- committed, both write it -- the receiver's dedupe by key absorbs it.
+-- whose note is P_NOTE (`-' for one that waits). A KEY THAT ANOTHER TRANSACTION HAS
+-- PUT AND NOT COMMITTED IS WAITED FOR (4.8.0): the UNIQUE index refuses the insert
+-- (1063) once that one commits, and its row is this one's answer; rolled back, and
+-- the insert goes through. TRIES, as at SNAPSHOT the look never finds the row.
 PROCEDURE cocolog::outbox_put(p_kb AS String, p_key AS String, p_topic AS String,
                               p_body AS Text, p_note AS String)
 RETURNS Long
 REQUIRES cocolog::outbox, cocolog::outbox_seq
 BEGIN
     DECLARE found AS Long = 0;
-    SELECT found = id FROM cocolog::outbox WHERE kb == p_kb AND okey == p_key;
-    IF found == 0 BEGIN
-        SET found = cocolog::outbox_seq::NEXT();
-        INSERT INTO cocolog::outbox VALUES (found, p_kb, p_key, p_topic, p_body, p_note);
+    DECLARE tries AS Long = 0;
+    WHILE found == 0 BEGIN
+        SELECT found = id FROM cocolog::outbox WHERE kb == p_kb AND okey == p_key;
+        IF found == 0 BEGIN
+            DECLARE id AS Long = cocolog::outbox_seq::NEXT();
+            SET tries = tries + 1;
+            TRY BEGIN
+                INSERT INTO cocolog::outbox VALUES (id, p_kb, p_key, p_topic, p_body, p_note);
+                SET found = id;
+            END CATCH ex AS Exception BEGIN
+                IF ex.code() <> 1063 OR tries > 2 BEGIN THROW ex; END
+            END
+        END
     END
     RETURN found;
+END
+
+-- ---------------------------------------------------------------------------
+-- What a transaction holds (4.8.0)
+-- ---------------------------------------------------------------------------
+
+-- P_NAME, held to the transaction's end: whoever holds it is waited for, and what
+-- it committed is there for this one to read. A look at REPEATABLE READ keeps the
+-- row, and leaves no version behind as an update would, which every later one
+-- would walk past; the level is put back. NOT WHERE THE TRANSACTION IS
+-- SERIALIZABLE, whose own look keeps the row: another level would give its turn
+-- back. `-' holds nothing: a client asks with it whether the procedure is there.
+PROCEDURE cocolog::hold(p_name AS String)
+RETURNS Long
+REQUIRES cocolog::holds, cocolog::holds_seq
+BEGIN CPP
+#include "typelong.hpp"
+#include "engine.hpp"
+static Zigurat::Long cocolog_level(int l) {
+    int was = (int)engine_isolation();
+    if (was != (int)SERIALIZABLE) engine_isolate(globals_memory(), (IsolationLevel)l);
+    return Zigurat::Long((long)was);
+}
+static Zigurat::Long cocolog_level_back(const Zigurat::Long &l) {
+    if ((int)engine_isolation() != (int)l.value()) engine_isolate(globals_memory(), (IsolationLevel)l.value());
+    return l;
+}
+END
+BEGIN
+    DECLARE had   AS Long = 0;
+    DECLARE tries AS Long = 0;
+    IF p_name == '-' BEGIN RETURN 0; END
+    DECLARE was   AS Long = `cocolog_level(2);
+    WHILE had == 0 BEGIN
+        SELECT had = id FROM cocolog::holds WHERE name == p_name;
+        IF had == 0 BEGIN
+            DECLARE id AS Long = cocolog::holds_seq::NEXT();
+            SET tries = tries + 1;
+            TRY BEGIN
+                INSERT INTO cocolog::holds VALUES (id, p_name);
+                SET had = id;
+            END CATCH ex AS Exception BEGIN
+                IF ex.code() <> 1063 OR tries > 2 BEGIN
+                    SET was = `cocolog_level_back(was);
+                    THROW ex;
+                END
+            END
+        END
+    END
+    SET was = `cocolog_level_back(was);
+    RETURN had;
 END
 
 -- Every row of a knowledge base, delivered or not. Sorted by the client.
@@ -855,7 +916,9 @@ END
 -- delivery and its giving up are each this. One conditional write, as a
 -- machine's claim is (cocolog::machine_claim), so two dispatchers asking at once
 -- cannot both walk away holding one row. The row's id, or 0 when the note said
--- otherwise.
+-- otherwise. OF TWO LETTERS OF ONE KEY, which releases before 4.8.0 let in, the
+-- first is the letter: the UNIQUE index refuses a change of either while both are
+-- there, so the others go as one of them is asked for.
 PROCEDURE cocolog::outbox_mark(p_id AS Long, p_old AS String, p_new AS String)
 RETURNS Long
 REQUIRES cocolog::outbox
@@ -866,6 +929,19 @@ static Zigurat::Long cocolog_wrote() { return Zigurat::Long((long)engine_rows_wr
 END
 BEGIN
     DECLARE found AS Long = 0;
+    DECLARE a_kb  AS String = '-';
+    DECLARE a_key AS String = '-';
+    DECLARE other AS Long = 0;
+    SELECT a_kb = kb, a_key = okey FROM cocolog::outbox WHERE id == p_id;
+    SELECT other = id FROM cocolog::outbox WHERE kb == a_kb AND okey == a_key AND id < p_id;
+    IF other <> 0 BEGIN
+        DELETE FROM cocolog::outbox WHERE id == p_id;
+        RETURN 0;
+    END
+    SELECT other = id FROM cocolog::outbox WHERE kb == a_kb AND okey == a_key AND id > p_id;
+    IF other <> 0 BEGIN
+        DELETE FROM cocolog::outbox WHERE kb == a_kb AND okey == a_key AND id > p_id;
+    END
     DECLARE before AS Long = `cocolog_wrote();
     UPDATE cocolog::outbox SET note = p_new WHERE id == p_id AND note == p_old;
     DECLARE now AS Long = `cocolog_wrote();

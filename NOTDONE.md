@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 4.7.0, 2026-12-24.
+As of cocolog 4.8.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -148,17 +148,11 @@ that entry has the detail.
   (4.1.1). `cocolog vacuum` counts them and `cocolog list` names the machines,
   and nothing chooses between them: which one is right is not in the store.
   `cocolog drop NAME` drops one, and leaves the query's pieces to the other.
-- **The outbox's key is not UNIQUE** (3.82.0): two transactions that put one key
-  at one moment both write it, in this release too. The vacuum does not count
-  them, and `cocolog outbox` lists both.
-- **What two sessions both ADD is there twice** (4.3.0). A commit is refused where
-  another session took a clause this one takes. Nothing is refused for a clause
-  that is not there: two sessions that each look for `seen(x)`, find none and
-  assert it leave two, and so do two processes that consult one file for the
-  first time at the same moment (each finds the other's clauses only once they
-  are committed). There is no key to say that a fact is to be
-  there once. Where that matters, take a fact that is there -- `retract(turn(N))`,
-  then `assertz(turn(N1))` beside the rest -- and the second is refused.
+- **A key that the knowledge base itself keeps** (4.8.0). Two sessions that each look
+  for `seen(x)`, find none and assert it leave two, unless each asks for
+  `zigurat_hold(seen/1)` first, which makes the second wait and look again. It binds
+  those who ask and nobody else: no declaration says of a predicate that its facts
+  are there once. Over a server whose procedures are older, nothing is held.
 - **A session reads a predicate once** and does not see what others commit to it
   afterwards, until a turn of its own that changed it is rolled back: a thread's
   run and a pool's request read it anew each time. What it writes is right all
@@ -294,9 +288,6 @@ that entry has the detail.
   - **Exactly once.** A dispatcher marks a row done after its effect, and
     one that dies in between leaves the effect to be made again: delivery
     is at least once, and the receiver dedupes by the row's key.
-  - **A key checked at READ COMMITTED.** Two transactions that put one key
-    at once, neither committed, both write it; the receiver's dedupe by key
-    absorbs the second.
   - **A claim another host's dispatcher holds waits out its lease** (60 s,
     `lease(Secs)`): that dispatcher's process cannot be asked after from
     here.
@@ -331,6 +322,13 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- A file that two sessions consult at the same moment is there once, and what two
+  sessions add under `zigurat_hold/1`; the outbox's key is UNIQUE; a thread's first
+  call of `open/3` loads library(stream) (4.8.0).
+
+- Threads that load the same files, or that declare operators, at the same moment
+  (4.7.1).
 
 - exists_source/1,2, and a load by the program's own file_search_path/2; an
   include of a library cocolog compiles in; whether a predicate is there, asked by

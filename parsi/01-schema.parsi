@@ -263,19 +263,38 @@ END
 -- `note' is `-' while the row waits, a dispatcher's `by:WORKER@TIME
 -- inc=INCARNATION' while it delivers it, `done@TIME' once delivered. No
 -- column is ever empty (an empty String is NULL here): a key, a topic and
--- a body are the library's to make whole.
+-- a body are the library's to make whole. A key is there once (4.8.0): two
+-- turns that put one at one moment each wrote it, and it was sent twice.
 TABLE cocolog::outbox
 BEGIN
     COLUMN id     AS Long   PRIMARY KEY;
     COLUMN kb     AS String NOT NULL;
     COLUMN okey   AS String NOT NULL;
-    INDEX KEY (kb, okey);
+    UNIQUE KEY (kb, okey);
     COLUMN topic  AS String NOT NULL;
     COLUMN body   AS Text   NOT NULL;
     COLUMN note   AS String NOT NULL;
 END
 
 SEQUENCE cocolog::outbox_seq
+BEGIN
+    FROM 1;
+    TO Long::MAX;
+    STEP 1;
+END
+
+-- WHAT A TRANSACTION HOLDS TO ITS END (4.8.0, cocolog::hold), so that another that
+-- wants the same waits for it, and finds what it wrote: a name a row, made the
+-- first time it is wanted and there from then on. A name says of what: a file that
+-- is consulted (`f:KB:HASH'), or a predicate with a key (`p:KB:NAME/N'). A lock is
+-- nobody's state: no dump, no copy and no standby carries one.
+TABLE cocolog::holds
+BEGIN
+    COLUMN id     AS Long   PRIMARY KEY;
+    COLUMN name   AS String UNIQUE KEY NOT NULL;
+END
+
+SEQUENCE cocolog::holds_seq
 BEGIN
     FROM 1;
     TO Long::MAX;

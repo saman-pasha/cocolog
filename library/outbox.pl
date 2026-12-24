@@ -28,9 +28,9 @@
 %% the first's row, nothing added. outbox_put/2's is a hash of the topic
 %% and the body as written canonically, so the same effect asked twice is
 %% one; give outbox_put/3 a key of your own to ask for the same thing
-%% twice. Checked at READ COMMITTED: two transactions that put one key at
-%% once, neither committed, both write it, and the receiver's dedupe by
-%% key absorbs the second.
+%% twice. A key that another transaction has put and not committed is waited
+%% for (4.8.0): committed, its row is the second's too; rolled back, the
+%% second's is put.
 %%
 %% THE SURFACE (the knowledge base the program runs under, `zigurat_kb/1';
 %% a server's store or an embedded one, never --local):

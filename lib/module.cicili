@@ -1688,8 +1688,7 @@
 
   ;;; A THREAD THAT RUNS AN ENGINE, COUNTED (3.66.0): +1 by the module that
   ;;; starts it, before it starts, and -1 by the thread as it ends, or by
-  ;;; the module where it would not start. While the count is not 0 a first
-  ;;; call loads no module (`coco_threads_any', `lb_autoload').
+  ;;; the module where it would not start.
   (func coco_m_threads_running ((int by))
         (coco_threads_count by))
 

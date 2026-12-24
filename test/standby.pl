@@ -914,7 +914,10 @@ false_certificate(D, Port, By) :-
     ->  format("     (skipped: no openssl)~n", [])
     ;   sh_join(['openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ', D, '/fk.pem -out ', D,
                  '/fc.pem -days 2 -subj /CN=localhost >/dev/null 2>&1'], Make), sh_exit(Make, _),
-        sh_join(['timeout 15 openssl s_server -accept ', Port, ' -cert ', D, '/fc.pem -key ', D, '/fk.pem -tls1_3 > ', D, '/fs.out 2>&1'], Srv),
+        %% its input a pipe that never ends: at the end of it s_server hangs up, now and
+        %% then before the handshake is through
+        shl(['mkfifo ', D, '/fs.in']),
+        sh_join(['timeout 15 openssl s_server -accept ', Port, ' -cert ', D, '/fc.pem -key ', D, '/fk.pem -tls1_3 0<> ', D, '/fs.in > ', D, '/fs.out 2>&1'], Srv),
         spawn(Srv, Pid), ( proc_until(listening(Port), 5000, 50) -> true ; true ),
         sh_join(['env COCOLOG_STANDBY_WAIT=4'], Env), sh_join(['--embed ', D, '/k_q', By], Q),
         sh_join(['replicate 127.0.0.1:', Port], Verb), run_env(Q, Env, Verb, O1, X1), proc_stop(Pid),

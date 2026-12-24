@@ -209,7 +209,7 @@ rows a port trips on most.
 | errors | `must_be/2 is_of_type/2 type_error/2 domain_error/2 instantiation_error/1` |
 | SWI's own libraries, vendored unmodified | `assoc` (`list_to_assoc put_assoc get_assoc ...`), `pairs`, `ordsets`, `ugraphs`, `aggregate` (`aggregate/3,4 aggregate_all/3,4 foreach/2`), `yall`, all read at start-up; and `sort` (`predsort/3 locale_sort/2`), read at the first call of one of its names (lesson 57) |
 | green threads | `library(async)`, §6 |
-| the store's connection | `zigurat_begin/0 zigurat_commit/0 zigurat_rollback/0 zigurat_isolation/1 zigurat_call/2,3` (§5), `vacuum_kb/0,1`; `zigurat_kb/1 zigurat_incarnation/1 zigurat_alive/2`; `outbox_put/2,3`, an effect asked for in the transaction (`library(outbox)` delivers it) |
+| the store's connection | `zigurat_begin/0 zigurat_commit/0 zigurat_rollback/0 zigurat_isolation/1 zigurat_hold/1 zigurat_call/2,3` (§5), `vacuum_kb/0,1`; `zigurat_kb/1 zigurat_incarnation/1 zigurat_alive/2`; `outbox_put/2,3`, an effect asked for in the transaction (`library(outbox)` delivers it) |
 
 ### Tier 2 — Prolog libraries, loaded when asked
 
@@ -288,6 +288,9 @@ process and who else can see it.
 - Each finished goal is one committed transaction. `library(zigurat)`'s
   predicates steer it from inside: `zigurat_begin/0`, `zigurat_commit/0`,
   `zigurat_rollback/0`, `zigurat_isolation/1`. Under `--local` they raise.
+- Two sessions that each look for a fact, find none and assert it leave two.
+  `zigurat_hold(seen/1)` before the look makes the second wait for the first
+  and read what it added (4.8.0).
 - `zigurat_rollback/0` takes back what goals asserted and retracted since the
   last commit, in the store and in the program's memory. A commit the store
   refused raises, and the store commits nothing more until you roll back: do
