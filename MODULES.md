@@ -1311,7 +1311,7 @@ every other loadable module.
 `lib/builtins.cicili`. SWI has **655** built-in predicates. Most cannot exist
 here and it is worth saying which rather than leaving a reader to find out:
 everything stream-shaped (there is no `open/3`, so nothing to answer with),
-everything module-shaped, tabling, SWI's own `prolog_*` introspection, and
+everything module-shaped, SWI's own `prolog_*` introspection, and
 most of SWI's `thread_*` family — cocolog HAS threads, in `library(thread)`,
 but a thread here gets its own machine, store and engine and a channel copies
 the term, so a predicate written for one shared database is not one it can
@@ -1515,7 +1515,7 @@ would merge two groups whose witnesses merely happen to unify.
 ### What is still missing
 
 Nothing from the list this module set out to close. What remains are the
-families cocolog has no architecture for — streams, modules, threads, tabling,
+families cocolog has no architecture for — streams, modules, threads,
 the foreign interface — and the two places `STATUS.md` records where this
 reader and SWI's are lenient about different things.
 

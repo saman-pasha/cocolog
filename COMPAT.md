@@ -86,6 +86,13 @@ an existence error, an instantiation error, a refusal by name.
 | read_term/2's `comments(L)` of an L that does not unify with the comments read (`comments([])` of a text that has one) | fails at the comment, the term after it still to be read (the C fills L as it reads) | fails with the term read (4.10.0) | give it a variable |
 | a dict's inside (5.0.0): `D =.. L`, `functor/3`, `arg/3`, `get_dict/3`'s answers for a key not given | the keys as swipl's atoms' handles order them; the name `C'dict'`, which is no atom | the keys in the standard order, the same in every process and every knowledge base; the name an atom, `'C\'dict\''`, so `'A'(x,1,a)` sorts before a dict of one key, where swipl's puts the dict first | `dict_pairs/3` |
 | a dot read and not called (`term_to_atom(T, 'a.b')`, `read/1`) | a compound named by a symbol that is no atom, written canonically `'.'(a,b)` | `'$dot'(a,b)`; `writeq/1` writes `a.b` in both | — |
+| the answers of a tabled predicate (`:- table p/2`, 5.1.0): their order | its tries' order, an order of the terms' hashes | the order they were found in | sort where the order matters |
+| `tnot(G)` where G's answer depends on itself (`p :- tnot(p).`, `win/1` over a cycle of moves), and `undefined/0` | the well founded semantics: an answer that is `undefined`, which the toplevel says | `representation_error(well_founded_semantics)`; `undefined/0` is an unknown procedure (5.1.0) | a program whose negation is stratified has the same answers in both |
+| `table/1`'s options `incremental`, `dynamic`, `monotonic`, `lazy`, `max_answers(N)`, `subgoal_abstract(N)`, `answer_abstract(N)` | taken | `domain_error(table_option, O)`; `subsumptive`, `private`, `shared` and `opaque` are taken, and the answers are the same whichever is said: a thread's tables are its own, `shared` or not (5.1.0) | `abolish_all_tables` after what the tables were made from has changed |
+| a call of a table that is being filled, inside findall/3's, forall/2's, aggregate_all/3's or `with_output_to/2`'s goal (`p(X) :- findall(Y, p(Y), L), ...`) | `Tabling dependency error (Cannot catch continuation through findall/3)`; not in forall/2, which is a `\+` there and holds of the answers found so far | the same error, in forall/2 too (5.1.0) | collect from a table once it is whole |
+| `current_table(V, T)` | T a trie | T a number, the table's (5.1.0) | — |
+| a predicate whose table was ended by an exception that another table's evaluation caught (5.1.0) | goes on with what the table had; which answers that leaves depends on the order the tables were filled in | runs the clauses of the table that lost work again, so its answers are there; how often the clauses run differs from swipl's | — |
+| a continuation (`reset/3`'s third argument) looked at | `call_continuation([$cont$(M, Clause, PC, ...)])` | `call_continuation(['$cont$'(Frames)])`: the frames as goals (5.1.0) | call it, write nothing of it |
 | a function on a dict whose tag is unbound, `_{a:1}.f(x)` | `Unknown procedure: '$dicts':(:)/4` | `instantiation_error` | give the dict a tag |
 | `Self.f(X) := V :- ...` in two files | a predicate of each file's module, called by the dict's tag | one namespace: the clauses of both are one predicate, whatever the tag | name the function for its tag |
 | `M:p(D.a)` with M unbound | an instantiation error of the load | the clause is read, and M asked as it runs | — |
@@ -168,10 +175,9 @@ since 3.67.0, `nb_delete/1`, `term_variables/3`, `term_singletons/2`,
 `cancel_halt/1` since 3.71.0, `findnsols/4,5` since 3.72.0,
 `call_with_inference_limit/3` since 3.73.0, and `call_with_depth_limit/3`
 since 3.74.0.)
-`freeze/2` and coroutining, `table/1` and tabling (since 3.2.0
-`:- table p/2.` reads, `table` being swipl's 1150 fx operator, and the load
-reports `table/1` as an unknown procedure and goes on),
-`recorda/2` and the recorded database.
+`freeze/2` and coroutining, `recorda/2` and the recorded database, the tries
+(`trie_new/1` and its kin) and `undefined/0`.
+(Tabling and `reset/3`, `shift/1` are there since 5.1.0.)
 (`print_message/2` is there since 2.16.0, and `expand_term/2`, `expand_goal/2`,
 `prolog_load_context/2` and `non_terminal/1` since 3.14.0; `setup_call_cleanup/3` and its
 kin, `absolute_file_name/3`, `sub_atom_icasechk/3` and `name/2` since
@@ -272,9 +278,8 @@ swipl programs asks, since 4.5.0.
    (`put_attr/3`, `get_attr/3`, `freeze/2`, `frozen/2`, `dif/2`, `when/2`,
    `copy_term/3`, `term_attvars/2`, `call_residue_vars/2`), which touch the
    hot path of unification and are what `library(clpfd)` stands on;
-   tabling (`table/1`, `tnot/1`, the `abolish_*_tables` family, the tries
-   `trie_new/1` and its kin); delimited continuations (`reset/3`,
-   `shift/1`); and engines (`engine_create/3`, `engine_next/2`,
+   the well founded semantics and the incremental tables of swipl's
+   tabling, and the tries (`trie_new/1` and its kin); and engines (`engine_create/3`, `engine_next/2`,
    `engine_yield/1`, `engine_destroy/1`).
 
 Left out unless a program someone cares about needs them: the

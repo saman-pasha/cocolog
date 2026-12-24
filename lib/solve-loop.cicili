@@ -3922,7 +3922,7 @@
   ;;; next goal.
   (weak) (cold)
   (func coco_own_settle ((coco_engine * e)) (out int)
-        (let ((coco_store * st . #'(-> e st)) (int ok . 1))
+        (let ((coco_store * st . #'(-> e st)) (int ok . 1) (size_t was . #'(-> (-> e st) ntabled)))
           (with-green-write e
             (if (bitand (-> st sysdue) 2)
                 (block
@@ -3933,8 +3933,24 @@
                   (if (!= (-> st owned) nil)
                       (block
                         (set ok ((-> st owned) st (-> st ctx)))
+                        ;; ...and a run's own store asks what the process knows
+                        ;; of what is tabled (5.1.0)
+                        (if (and (-> st isolated) (coco_dynamic_known "$tabled" 2)) (set (-> st tabdue) 1))
                         (if (not ok) (set (-> st sysdue) (bitor (-> st sysdue) 2)))))))
+            ;; what is tabled, before the goal that may be (5.1.0)
+            (set (-> st sysdue) (bitand (-> st sysdue) 3))
+            (if (and ok (-> st tabdue))
+                (if (not (coco_tabled_sync st (-> e m)))
+                    (block (set ok 0) (set (-> st sysdue) (bitor (-> st sysdue) 4)))))
             (if (bitand (-> st sysdue) 1) (coco_sys_library st (-> e m))))
+          ;; WHERE THE KNOWLEDGE BASE SAID SOMETHING IS TABLED, library(tabling),
+          ;; which a call of it runs, is read here: a green world's task that
+          ;; makes the first such call finds it read, where none may be loaded
+          (if (and ok (and (> (-> st ntabled) was) (not (-> st isolated))))
+              (let ((u64 nid . #'(coco_intern (-> e m) "start_tabling")) (size_t pi . 0))
+                (set pi (coco_pred_make st nid 3))
+                (if (and (< pi (-> st npreds)) (coco_pred_ensure st pi))
+                    (cast void (coco_autoload_pred e pi nid 3)))))
           (return ok)))
 
   (func coco_engine_run ((coco_engine * e)) (out int)

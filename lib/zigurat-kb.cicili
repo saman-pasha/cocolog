@@ -1098,7 +1098,10 @@
                     (set ($ (nth i (-> st wr)) ok) 0)
                     (if (!= (bitand next 127) 0) (set left 1))))))
           (set (-> z write_through) was)
-          (set (-> z turned) left))))
+          (set (-> z turned) left)
+          ;; what is tabled is asked of the facts again (5.1.0)
+          (if (!= (-> st ntabled) 0)
+              (block (set (-> st tabdue) 1) (set (-> st sysdue) (bitor (-> st sysdue) 4)))))))
 
   ;;; THE DECLARATIONS A ROLLBACK TOOK FROM THE KNOWLEDGE BASE, WRITTEN AGAIN
   ;;; (4.2.1), before the clauses of the same flush: withdrawing one takes a
@@ -3555,7 +3558,9 @@
                        (if (not (zg_read_string (-> z db) nm (sizeof nm) nil)) (block (set ok 0) break))
                        (if (not (zg_read_int (-> z db) (aof ar) nil)) (block (set ok 0) break))
                        (if (not (zg_read_int (-> z db) (aof dyn) nil)) (block (set ok 0) break))
-                       (if (== 0 (strncmp nm "$own:" 5)) (coco_zg_own_keep (+ nm 5) (cast u32 ar)))))
+                       (if (== 0 (strncmp nm "$own:" 5)) (coco_zg_own_keep (+ nm 5) (cast u32 ar)))
+                       ;; that something is tabled (5.1.0, `coco_tabled_sync')
+                       (if (and (== ar 2) (== 0 (strcmp nm "$tabled"))) (coco_zg_own_keep nm 2))))
                     ((== r ZG_RETURN_VALUE) (zg_skip_field (-> z db)))
                     (#t (block))))
                 (if (not ok) (return (coco_zg_fetch_fail st z "props_of" 1 0)))

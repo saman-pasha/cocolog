@@ -247,6 +247,14 @@
           (set (nth (+ h 3) (-> m heap)) (coco-cell REF rest))
           (return h)))
 
+  ;;; is C the frame of `'$reset_end'(Ball, Cont)', what reset/3 left on the
+  ;;; continuation of its goal (5.1.0, lib/solve-table.cicili)?
+  (static)
+  (func coco_k_marks_reset ((coco_machine * m) (size_t c)) (out int)
+        (let ((size_t g . #'(coco_deref m (+ c 1))))
+          (return (and (coco-tag-is FUN (nth g (-> m heap)))
+                       (== (coco_name_of m g) (coco-id m "$reset_end"))))))
+
   ;;; THE CONTINUATION C0 AS TERMS, into OUT: every position in it turned
   ;;; into its goal -- the term the environment holds, or a call built from
   ;;; its slots, or a cut -- in a `'$k'' frame over what follows it, and
@@ -255,8 +263,11 @@
   ;;; cells: a deep recursion's continuation is a chain as long as it is
   ;;; deep. A cell is built once what follows it is (MEMO), so a chain is
   ;;; walked once however many frames share it. 0 when memory ran short.
+  ;;; With STOP the frame of a reset/3's marker (5.1.0) is itself whatever
+  ;;; follows it: what a shift/1 takes stands above it, and a chain walked to
+  ;;; its end at every shift made a recursion's cost its depth's square
   (static)
-  (func coco_k_resolve ((coco_engine * e) (coco_kmemo * memo) (size_t c0) (size_t * out)) (out int)
+  (func coco_k_resolve ((coco_engine * e) (coco_kmemo * memo) (size_t c0) (int stop) (size_t * out)) (out int)
         (let ((coco_machine * m . #'(-> e m))
               (size_t * stk . nil) (size_t slen . 0) (size_t scap . 0)
               (u64 khdr . #'(coco-cell FUN (coco-fid m "$k" 3)))
@@ -275,7 +286,9 @@
               (cond
                 ((== cv khdr)
                  (set kind 1)
-                 (set nx (coco_deref m (+ c 3))))
+                 (set nx (coco_deref m (+ c 3)))
+                 (if stop
+                     (if (coco_k_marks_reset m c) (set kind 0))))
                 ((coco-tag-is POS cv)
                  (let ((size_t pay . #'(cast size_t (coco-payload cv)))
                        (coco_code * ecd . nil) (u32 un . 0))
@@ -349,11 +362,11 @@
                  (set (nth i (-> sv cgoals)) ($ (nth i (-> e choices)) goals))
                  (set (nth i (-> sv ccalls)) ($ (nth i (-> e choices)) call))
                  (set (nth i (-> sv cmarks)) ($ (nth i (-> e choices)) heap_mark)))))
-          (if (coco_k_resolve e (aof memo) (-> e goals) (aof r))
+          (if (coco_k_resolve e (aof memo) (-> e goals) 0 (aof r))
               (set (-> e goals) r)
               (set ok 0))
           (for ((size_t i . 0)) (and ok (< i n)) ((++ i))
-            (if (coco_k_resolve e (aof memo) ($ (nth i (-> e choices)) goals) (aof r))
+            (if (coco_k_resolve e (aof memo) ($ (nth i (-> e choices)) goals) 0 (aof r))
                 (set ($ (nth i (-> e choices)) goals) r)
                 (set ok 0))
             ;; A CHOICE WHOSE ALTERNATIVE IS A POSITION (Stage 6: a
@@ -1236,7 +1249,8 @@
           (if (> n 0)
               (let ((coco_functor * f . #'(aof (nth (cast size_t (coco-payload c)) (-> m functors)))))
                 (if (== (-> f bix) 0) (set (-> f bix) (coco_bix_fill m st nid n)))
-                (if (>= (-> f bix) 2) (return 1)))
+                ;; a tabled predicate's row is none of a builtin's (5.1.0)
+                (if (and (>= (-> f bix) 2) (not (coco_pred_tabled st nid n))) (return 1)))
               (if (and (>= (coco_builtin_index m nid 0) 0)
                        (not (and (!= (-> st ntaken) 0) (coco_pred_taken st nid 0))))
                   (return 1)))
@@ -3430,6 +3444,10 @@
                   ;; a single-sided predicate no rule of which matched (3.19.0)
                   (if (== 0 (strcmp a1 "matching_rule"))
                       (block (snprintf out len "No rule matches %s" a2) (return)))
+                  ;; a table that is being filled, called where no continuation
+                  ;; can wait for it: the ball is tabling's own (5.1.0)
+                  (if (and (== 0 (strcmp a1 "reset")) (== 0 (strncmp a2 "'$tbl'(" 7)))
+                      (block (snprintf out len "Tabling dependency error") (return)))
                   (snprintf out len "%s `%s' does not exist" a1 a2)
                   (return)))
 
@@ -3516,6 +3534,12 @@
             (if (and (== fa 1) (== 0 (strcmp fn "evaluation_error")))
                 (block (coco_err_say m (coco_arg m f 0) a1 (sizeof a1))
                        (snprintf out len "Arithmetic: evaluation error: `%s'" a1)
+                       (return)))
+
+            ;; (5.1.0; through 5.0.0 `Unknown error term')
+            (if (and (== fa 1) (== 0 (strcmp fn "uninstantiation_error")))
+                (block (coco_err_say m (coco_arg m f 0) a1 (sizeof a1))
+                       (snprintf out len "Uninstantiated argument expected, found %s" a1)
                        (return)))
 
             (if (and (== fa 1) (== 0 (strcmp fn "representation_error")))
@@ -4206,6 +4230,12 @@
           (if (or (!= (bitand (-> p pattrs) 2048) 0) (not (-> p loaded))
                   (-> p dynamic) (-> p declared) (> (coco_pred_live p) 0))
               (return 0))
+          ;; A CALL THAT FOUND NOTHING IS NO FIRST CALL (5.1.0, `pattrs' 128): a
+          ;; meta_predicate/1 of the library's says how the one taken again
+          ;; calls it. Through 5.0.0 the goal that loaded a library ran its
+          ;; meta-predicate with its arguments unqualified, and so did every
+          ;; call after it
+          (set (-> p pattrs) (- (-> p pattrs) (bitand (-> p pattrs) 128)))
           (set r (coco_autoload_hook e nid n))
           (if (== r 3) (return 4))
           ;; read again: the load made predicates, and PI's own stays where

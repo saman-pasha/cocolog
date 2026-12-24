@@ -293,6 +293,9 @@
                 (if (not ours)
                     (block (zg_bar db "another worker has taken the machine this goal is run for")
                            (return (coco_m_error e "zigurat" (zg_error db)))))))
+          ;; and what the turn had tabled is tabled no more (5.1.0)
+          (if (-> (-> e st) tabdue)
+              (if (not (coco_tabled_sync (-> e st) (-> e m))) (return (coco_fetch_error e))))
           (return 1)))
 
   (func zm_isolation ((coco_engine * e) (size_t g)) (out int)

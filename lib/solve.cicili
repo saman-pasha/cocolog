@@ -143,6 +143,20 @@
     ("=.."          2 coco_bi_univ)
     ("copy_term"    2 coco_bi_copy_term)
 
+    ;; ---- delimited continuations and tabling (5.1.0) -------------------
+    ;; each needs the continuation it is called with, and hands its goal to
+    ;; the walk for it (lib/solve-table.cicili). `'$tabled'/8' is never
+    ;; called: its row is every tabled predicate's (`coco_bix_fill')
+    ("reset"        3 coco_bi_reset)
+    ("$reset_end"   2 coco_bi_reset_end)
+    ("shift"        1 coco_bi_shift)
+    ("shift_for_copy" 1 coco_bi_shift_copy)
+    ("call_continuation" 1 coco_bi_call_cont)
+    ("$tabled"      8 coco_bi_tabled)
+    ("$tbl"         1 coco_bi_tbl_run)
+    ("$tbl"         2 coco_bi_tbl_walk)
+    ("$tbl"         3 coco_bi_tbl_walk3)
+
     ("atom_length"  2 coco_bi_atom_length)
     ("atom_codes"   2 coco_bi_atom_codes)
     ;; ---- SWI's string type ---------------------------------------------
@@ -622,6 +636,7 @@
     ("=.." 2) ("functor" 3) ("arg" 3) ("setarg" 3) ("nb_setarg" 3)
     ("$btree_find_node" 5)
     ("copy_term" 2) ("compare" 3) ("term_variables" 2) ("subsumes_term" 2)
+    ("reset" 3) ("shift" 1) ("shift_for_copy" 1) ("call_continuation" 1)
     ("unify_with_occurs_check" 2) ("numbervars" 4)
     ("term_variables" 3) ("term_singletons" 2) ("unifiable" 3) ("?=" 2) ("same_term" 2)
     ("abolish" 1) ("abolish" 2) ("assert" 1) ("asserta" 1) ("assertz" 1) ("retract" 1)
@@ -2067,6 +2082,113 @@
   (decl) (func coco_walk ((coco_engine * e) (size_t k) (int tport)) (out int))
   (decl) (func coco_walk_retry ((coco_engine * e) (size_t ci)) (out int))
 
+  ;;; ---- tabling (5.1.0, lib/solve-table.cicili) -----------------------------
+  ;;;
+  ;;; An answer of a table: its binding of the variant's variables as words, W,
+  ;;; and what its moded arguments are, MW; one a better value has replaced is
+  ;;; DEAD in its place, as who waits counts the answers they have had
+  (struct coco_tans
+    (member u64 * w)
+    (member u64 * mw)
+    (member u64   h)
+    (member u32   len)
+    (member u32   mlen)
+    (member int   dead))
+  ;;; one who waits for a table's answers: what to go on with, and which answer
+  ;;; is its next
+  (struct coco_tsus
+    (member u64 *  w)
+    (member size_t len)
+    (member size_t at))
+  ;;; a table: its variant as words; 1 being evaluated, 2 complete, 3 abolished
+  ;;; while a call was reading it; its component, and the next table of that and
+  ;;; of its queue, places plus one
+  (struct coco_tbl
+    (member u64 *       key)
+    (member size_t      klen)
+    (member u64         h)
+    (member u64         serial)
+    (member int         state)
+    (member int         moded)
+    (member int         inq)
+    (member int         used)
+    (member int         busy)
+    (member size_t      depth)
+    (member i64         comp)
+    (member size_t      mnext)
+    (member size_t      qnext)
+    (member size_t      nextfree)
+    (member coco_tans * ans)
+    (member size_t      nans)
+    (member size_t      acap)
+    (member size_t      nlive)
+    (member u32 *       ax)
+    (member size_t      axcap)
+    (member size_t      axlen)
+    (member coco_tsus * sus)
+    (member size_t      nsus)
+    (member size_t      scap)
+    (member size_t      scur))
+  ;;; a component: the one it was begun in, the one it is merged into, the table
+  ;;; that leads it, its tables and those with work
+  (struct coco_tcomp
+    (member i64    up)
+    (member i64    into)
+    (member size_t lead)
+    (member size_t mhead)
+    (member size_t mtail)
+    (member size_t qhead)
+    (member size_t qtail))
+  (struct coco_tables
+    (member coco_tbl *   t)
+    (member size_t       n)
+    (member size_t       cap)
+    (member size_t       freehead)
+    (member u32 *        ix)
+    (member size_t       ixcap)
+    (member size_t       ixlen)
+    (member coco_tcomp * c)
+    (member size_t       nc)
+    (member size_t       ccap)
+    (member u64 *        buf)
+    (member size_t       blen)
+    (member size_t       bcap)
+    (member size_t       bytes)
+    (member size_t       limit)
+    (member size_t       nactive)
+    (member u64          serial)
+    (member i64 *        run)
+    (member size_t       runcap))
+
+  (decl) (func coco_bi_reset ((coco_engine * e) (size_t g)) (out int))
+  (decl) (func coco_bi_reset_end ((coco_engine * e) (size_t g)) (out int))
+  (decl) (func coco_bi_shift ((coco_engine * e) (size_t g)) (out int))
+  (decl) (func coco_bi_shift_copy ((coco_engine * e) (size_t g)) (out int))
+  (decl) (func coco_bi_call_cont ((coco_engine * e) (size_t g)) (out int))
+  (decl) (func coco_bi_tabled ((coco_engine * e) (size_t g)) (out int))
+  (decl) (func coco_bi_tbl_run ((coco_engine * e) (size_t g)) (out int))
+  (decl) (func coco_bi_tbl_walk ((coco_engine * e) (size_t g)) (out int))
+  (decl) (func coco_bi_tbl_walk3 ((coco_engine * e) (size_t g)) (out int))
+  (decl) (func coco_tab_step ((coco_engine * e) (size_t k)) (out int))
+  (decl) (func coco_tab_retry ((coco_engine * e) (size_t ci)) (out int))
+  (decl) (func coco_tab_of ((coco_machine * m)) (out coco_tables *))
+  (decl) (func coco_tables_free ((coco_machine * m)))
+  (decl) (func coco_tab_get ((coco_tables * tb) (i64 id)) (out coco_tbl *))
+  (decl) (func coco_tab_variant ((coco_machine * m) (size_t goal) (i64 now) (int moded) (i64 * id) (int * st)
+                                 (size_t * skel)) (out int))
+  (decl) (func coco_tab_answer ((coco_machine * m) (i64 id) (size_t skel) (size_t val) (int rep) (int * all)
+                                (size_t * old)) (out int))
+  (decl) (func coco_tab_suspend ((coco_machine * m) (i64 id) (size_t sus)) (out int))
+  (decl) (func coco_tab_enter ((coco_machine * m) (i64 id) (i64 cur) (i64 * v)) (out int))
+  (decl) (func coco_tab_ran ((coco_machine * m) (i64 id)))
+  (decl) (func coco_tab_count ((coco_machine * m) (i64 id)) (out i64))
+  (decl) (func coco_tab_complete ((coco_machine * m) (i64 id)) (out int))
+  (decl) (func coco_tab_at ((coco_machine * m) (size_t i) (size_t * goal) (i64 * id) (int * st)) (out int))
+  (decl) (func coco_tab_abolish ((coco_engine * e) (i64 id)))
+  (decl) (func coco_tab_busy ((coco_machine * m)) (out int))
+  ;; the tables a frozen machine brought back, their indexes made (lib/state.cicili)
+  (decl) (func coco_tables_settle ((coco_tables * tb)) (out int))
+
   ;;; THE STACK LIMIT (3.32.0, swipl's `stack_limit' flag, the machine's
   ;;; `slimit'): what the machine's stacks hold in bytes -- the heap's cells,
   ;;; the trail's entries and the choice frames of every engine on its chain
@@ -3321,6 +3443,22 @@
   (func coco_fetch_error ((coco_engine * e)) (out int)
         (let ((coco_machine * m . #'(-> e m))
               (coco_store * st . #'(-> e st)))
+          ;; ...or one that found the predicate tabled (5.1.0,
+          ;; `coco_pred_ready'): nothing failed, and the call, KCALL, is taken
+          ;; again, by the row a tabled one has now. It is the goal of the frame
+          ;; the continuation begins with, or one that was handed over
+          (if (!= (-> st tabcall) 0)
+              (block
+                (set ($ (coco-pred-at (-> st predp) (- (-> st tabcall) 1)) loaded) 1)
+                (set (-> st tabcall) 0)
+                (if (not (-> st tabdue))
+                    (let ((size_t kf . #'(coco_deref m (-> e goals))))
+                      (if (not (and (coco-tag-is FUN (nth kf (-> m heap)))
+                                    (== (coco_deref m (coco_arg m kf 0)) (coco_deref m (-> e kcall)))))
+                          (block (set (-> e ngoal) (-> e kcall)) (set (-> e nset) 1)))
+                      (set (-> e tskip) (-> e steps))
+                      (set (-> e steps) (- (-> e steps) 1))
+                      (return 2)))))
           (if (-> st fetch_oom) (return (coco_mem_error e)))
           (let ((size_t ind . 0) (size_t why . 0) (size_t ball . 0))
             (if (< (-> st fetch_pi) (-> st npreds))

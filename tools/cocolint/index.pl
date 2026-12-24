@@ -646,6 +646,10 @@ ix_capability('a record with named fields, and rows of them',
               [record, dict, 'key and value', 'named fields', 'named arguments', row, rows, join,
                'options with defaults', 'a field of', slice],
               [dicts], ['tier-2 library'], local).
+ix_capability('a recursion that ends, and answers kept',
+              [table, tabling, memo, memoize, 'left recursion', 'cached answers', 'dynamic programming',
+               'shortest path', 'transitive closure', 'fixed point', continuation, 'effect handler', reset, shift],
+              [tabling], ['tier-2 library'], local).
 ix_capability('a file as a stream', [stream, 'read a file', 'write a file', bytes, binary,
                                      'line by line', stdin, stdout, 'read term', 'write term', seek],
               [stream], ['self-checking program'], local).

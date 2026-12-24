@@ -82,6 +82,11 @@ flow_mode(b_set_dict, 3, ['+', '+', '?'], det).
 flow_mode(nb_set_dict, 3, ['+', '+', '?'], det).
 flow_mode(nb_link_dict, 3, ['+', '+', '?'], det).
 flow_mode('.', 3, ['+', '+', '-'], nondet).
+%% continuations (5.1.0): what a goal leaves when it shifts, and it called again
+flow_mode(reset, 3, ['+', '?', '-'], nondet).
+flow_mode(shift, 1, ['+'], semidet).
+flow_mode(shift_for_copy, 1, ['+'], semidet).
+flow_mode(call_continuation, 1, ['+'], nondet).
 flow_mode('=..', 2, ['+', '-'], det).
 flow_mode('=..', 2, ['-', '+'], det).
 flow_mode(copy_term, 2, ['+', '-'], det).

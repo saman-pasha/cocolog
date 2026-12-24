@@ -1,0 +1,1023 @@
+;;;; cocolog -- delimited continuations, and the tables of tabled predicates
+;;;
+;;; A PIECE OF THE ENGINE (5.1.0), emitted after solve-db by cocolog.cicili and
+;;; by every test binary that emits the head. swipl 9.0.4's reset/3, shift/1 and
+;;; call_continuation/1 (pl-cont.c), and the C half of its tabling
+;;; (pl-tabling.c), whose Prolog half is library/tabling.pl.
+;;;
+;;; A CONTINUATION IS A TERM HERE, a chain of `'$k'(Goal, Word, Next)' frames,
+;;; or positions in an environment a freeze can turn into such frames
+;;; (`coco_k_resolve'). So shift/1 reads the chain up to the marker
+;;; `'$reset_end'(Ball, Cont)' that reset/3 pushed, makes a term of what it
+;;; passed, and goes on after the marker. What a frame holds that belongs to the
+;;; choice stack of that moment is taken out: the height its cut goes back to,
+;;; which is the height the continuation is called at when it is called; a
+;;; catch/3 the frames were inside is put round them again.
+
+(DEFPACKAGE :cocolog
+  (:USE :COMMON-LISP)
+  (:IMPORT-FROM :COMMON-LISP-USER "import" "generic" "cicili"))
+
+(IN-PACKAGE :cocolog)
+
+(generic impl-solve-table
+  ()
+
+  ;;; ---- the rows, which hand their goal over (`coco_walk') ---------------
+  ;;;
+  ;;; What is done needs the continuation the goal was called with, which a
+  ;;; row is not given: it says which it is (`wop' on the machine) and
+  ;;; answers -2, as arg/3's does with its index unbound.
+  (func coco_bi_reset ((coco_engine * e) (size_t g)) (out int) (set (-> (-> e m) wop) 1) (return -2))
+  (func coco_bi_shift ((coco_engine * e) (size_t g)) (out int) (set (-> (-> e m) wop) 2) (return -2))
+  (func coco_bi_shift_copy ((coco_engine * e) (size_t g)) (out int) (set (-> (-> e m) wop) 2) (return -2))
+  (func coco_bi_call_cont ((coco_engine * e) (size_t g)) (out int) (set (-> (-> e m) wop) 3) (return -2))
+  (func coco_bi_tabled ((coco_engine * e) (size_t g)) (out int) (set (-> (-> e m) wop) 4) (return -2))
+  (func coco_bi_tbl_run ((coco_engine * e) (size_t g)) (out int) (set (-> (-> e m) wop) 5) (return -2))
+  (func coco_bi_tbl_walk ((coco_engine * e) (size_t g)) (out int) (set (-> (-> e m) wop) 6) (return -2))
+  (func coco_bi_tbl_walk3 ((coco_engine * e) (size_t g)) (out int) (set (-> (-> e m) wop) 6) (return -2))
+
+  ;;; `'$reset_end'(Ball, Cont)': the goal of a reset/3 is over with no
+  ;;; shift/1 left to answer: Cont is 0
+  (func coco_bi_reset_end ((coco_engine * e) (size_t g)) (out int)
+        (return (coco_unify (-> e m) (coco_arg (-> e m) g 1) (coco_new_int (-> e m) 0))))
+
+  ;;; ---- delimited continuations -------------------------------------------
+
+  (static) (decl) (func coco_cont_unify ((coco_engine * e) (size_t a) (size_t b)) (out size_t))
+  (static) (decl) (func coco_shift_lost ((coco_engine * e) (size_t ball)) (out int))
+  (static) (decl) (func coco_tab_word ((coco_engine * e) (size_t g)) (out size_t))
+
+  ;;; reset(Goal, Ball, Cont): the marker under Goal, which is called as
+  ;;; call/1 calls it
+  (static)
+  (func coco_reset_go ((coco_engine * e) (size_t g) (size_t k)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t goal . #'(coco_deref m (coco_arg m g 0)))
+              (size_t kx . 0) (size_t mb . 0))
+          (if (not (coco_goal_ok m goal)) (return (coco_goal_bad e goal "system" "reset" 3)))
+          (set kx (coco_k_push e (coco_make2 m "$reset_end" (coco_arg m g 1) (coco_arg m g 2)) (coco-sys-bar 0 g) k))
+          (set mb (coco_meta_bar e goal 0 kx (cast u64 (coco-payload (nth g (-> m heap)))) (cast size_t -1)))
+          (set (-> e goals) (coco_k_push e goal mb kx))
+          (return 2)))
+
+  ;;; what a frame's goal is to a continuation taken out of its run: 0 an
+  ;;; ordinary one, 1 one that means nothing there -- a mark of the tracer's,
+  ;;; the depth limit's or a determinism guard's, a soft cut, whose frame is
+  ;;; not there, a cleanup's exit --, 2 a cut to a height, 3 a catch/3's exit
+  (static)
+  (func coco_cont_kind ((coco_machine * m) (size_t g)) (out int)
+        (if (not (or (coco-tag-is FUN (nth g (-> m heap))) (coco-tag-is ATOM (nth g (-> m heap))))) (return 0))
+        (let ((u64 nm . #'(coco_name_of m g)))
+          (cond
+            ((== nm (coco-id m "$cut")) (return 2))
+            ((== nm (coco-id m "$catch_exit")) (return 3))
+            ((or (or (== nm (coco-id m "$softcut")) (== nm (coco-id m "$trace_exit")))
+                 (or (or (== nm (coco-id m "$dl")) (== nm (coco-id m "$det_exit")))
+                     (or (== nm (coco-id m "$det_end")) (== nm (coco-id m "$det_hide")))))
+             (return 1))
+            ((== 0 (strncmp (coco_atom_name m nm) "$scc_" 5)) (return 1))
+            (#t (return 0)))))
+
+  ;;; the frames GS and WS, N of them, as one chain over the empty
+  ;;; continuation, and that as a goal, call_continuation(['$cont$'(Chain)])
+  (static)
+  (func coco_cont_term ((coco_engine * e) (size_t * gs) (u64 * ws) (size_t n)) (out size_t)
+        (let ((coco_machine * m . #'(-> e m)) (size_t k . #'(coco_new_nil (-> e m))))
+          (while (> n 0)
+            (set n (- n 1))
+            (set k (coco_k_frame m (coco-cell REF (nth n gs)) (coco-int-cell (cast i64 (coco-bar-tag (nth n ws)))) k)))
+          (return (coco_make1 m "call_continuation"
+                              (coco_cons m (coco_make1 m "$cont$" k) (coco_new_nil m))))))
+
+  ;;; shift(Ball): the continuation up to the nearest reset/3 whose ball
+  ;;; unifies, handed to it, and on after it
+  (static)
+  (func coco_shift_go ((coco_engine * e) (size_t g) (size_t k)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t ball . #'(coco_arg (-> e m) g 0))
+              (coco_kmemo memo . '{ nil nil 0 0 }) (size_t c . 0) (int ok . 1) (int hit . 0)
+              (size_t * gs . nil) (size_t gn . 0) (size_t gc . 0)
+              (size_t * ws . nil) (size_t wn . 0) (size_t wc . 0)
+              (u64 khdr . #'(coco-cell FUN (coco-fid m "$k" 3))) (size_t over . 0) (size_t cont . 0))
+          (set ok (coco_k_resolve e (aof memo) k 1 (aof c)))
+          (free ($ memo keys)) (free ($ memo vals))
+          (while (and ok (== (nth c (-> m heap)) khdr))
+            (let ((size_t fg . #'(coco_deref m (+ c 1))) (int kd . #'(coco_cont_kind m fg)))
+              (cond
+                ((coco_k_marks_reset m c)
+                 (let ((size_t tm . #'(-> m trail_len)) (coco_kmemo again . '{ nil nil 0 0 }))
+                   (if (coco_unify m ball (coco_arg m fg 0))
+                       (block (set hit 1) (set cont (coco_arg m fg 1)) (set over (coco_deref m (+ c 3))) break))
+                   (coco_undo_to m tm)
+                   (set ok (and (coco_cells_push (aof gs) (aof gn) (aof gc) fg)
+                                (coco_cells_push (aof ws) (aof wn) (aof wc)
+                                                 (cast size_t (coco-signed-payload (nth (coco_deref m (+ c 2)) (-> m heap)))))))
+                   ;; an outer one's, then: what stands above that, as terms
+                   (if ok (set ok (coco_k_resolve e (aof again) (+ c 3) 1 (aof c))))
+                   (free ($ again keys)) (free ($ again vals))
+                   continue))
+                ((== kd 1) (block))
+                ;; a catch/3 still active: its goal and recovery stand on its
+                ;; choice point, and what is collected so far is its goal
+                ((== kd 3)
+                 (let ((size_t ci . #'(cast size_t (coco-signed-payload (nth (coco_deref m (coco_arg m fg 0)) (-> m heap))))))
+                   (if (and (< ci (-> e nchoices)) (== ($ (nth ci (-> e choices)) kind) COCO_CH_CATCH))
+                       (let ((size_t cr . #'(coco_deref m ($ (nth ci (-> e choices)) call))) (size_t xs [3]))
+                         (set (nth 0 xs) (coco_cont_term e gs (cast (u64 *) ws) gn))
+                         (set (nth 1 xs) (coco_arg m cr 0))
+                         (set (nth 2 xs) (coco_arg m cr 1))
+                         (set gn 0) (set wn 0)
+                         (set ok (and (coco_cells_push (aof gs) (aof gn) (aof gc) (coco_make m "catch" 3 xs))
+                                      (coco_cells_push (aof ws) (aof wn) (aof wc) 0)))))))
+                (#t
+                 (set ok (and (coco_cells_push (aof gs) (aof gn) (aof gc) fg)
+                              (coco_cells_push (aof ws) (aof wn) (aof wc)
+                                               (cast size_t (coco-signed-payload (nth (coco_deref m (+ c 2)) (-> m heap)))))))))
+              (set c (coco_deref m (+ c 3)))))
+          (if (and ok hit) (set cont (coco_cont_unify e cont (coco_cont_term e gs (cast (u64 *) ws) gn))))
+          (free gs) (free ws)
+          (if (or (not ok) (-> m oom)) (return (coco_mem_error e)))
+          (if (not hit) (return (coco_shift_lost e ball)))
+          (if (== cont 0) (return 0))
+          (set (-> e goals) over)
+          (return 2)))
+
+  ;;; the two unified: 1 or 0, as a cell index would be
+  (static)
+  (func coco_cont_unify ((coco_engine * e) (size_t a) (size_t b)) (out size_t)
+        (return (? (coco_unify (-> e m) a b) 1 0)))
+
+  ;;; no reset/3 for BALL in this search: existence_error(reset, Ball), its
+  ;;; context saying whether a builtin's search stands between, as swipl's
+  (static)
+  (func coco_shift_lost ((coco_engine * e) (size_t ball)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (char why [256]) (size_t pi . 0)
+              (coco_engine * o . #'(cast (coco_engine *) (-> e outer))))
+          (snprintf why (sizeof why) "No matching reset/3 call")
+          (if (and (!= o nil) (coco_is_callable m (coco_deref m (-> o kcall))))
+              (snprintf why (sizeof why) "Cannot catch continuation through %s/%u"
+                        (coco_atom_name m (coco_name_of m (coco_deref m (-> o kcall))))
+                        (coco_arity m (coco_deref m (-> o kcall)))))
+          (set pi (coco_make2 m "/" (coco_new_atom m "shift") (coco_new_int m 1)))
+          (return (coco_raise_ctx e (coco_make2 m "existence_error" (coco_new_atom m "reset") ball)
+                                  (coco_make2 m "context" pi (coco_new_atom m why))))))
+
+  ;;; call_continuation([C, ...]): each C's frames again, in their order, a
+  ;;; cut of theirs back to the choices there are now
+  (static)
+  (func coco_cont_go ((coco_engine * e) (size_t g) (size_t k)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t l . #'(coco_deref m (coco_arg m g 0)))
+              (size_t * fs . nil) (size_t fn . 0) (size_t fc . 0) (int ok . 1) (size_t bad . 0) (int isbad . 0)
+              (size_t base . #'(-> e nchoices)) (u64 khdr . #'(coco-cell FUN (coco-fid m "$k" 3))))
+          (while (and ok (coco_is_cons m l))
+            (let ((size_t x . #'(coco_deref m (coco_arg m l 0))) (size_t c . 0))
+              (if (not (and (coco-tag-is FUN (nth x (-> m heap))) (== (coco_arity m x) 1)
+                            (== 0 (strcmp (coco_atom_name m (coco_name_of m x)) "$cont$"))))
+                  (block (set bad x) (set isbad 1) break))
+              (set c (coco_deref m (coco_arg m x 0)))
+              (while (and ok (== (nth c (-> m heap)) khdr))
+                (set ok (coco_cells_push (aof fs) (aof fn) (aof fc) c))
+                (set c (coco_deref m (+ c 3)))))
+            (set l (coco_deref m (coco_arg m l 1))))
+          (if isbad (block (free fs) (return (coco_type_error e "continuation" bad))))
+          ;; what is no list of them fails, as swipl's
+          (if (not (coco_is_nil m l)) (block (free fs) (return 0)))
+          (while (and ok (> fn 0))
+            (set fn (- fn 1))
+            (let ((size_t c . #'(nth fn fs)) (size_t fg . #'(coco_deref m (+ c 1)))
+                  (u64 w . #'(cast u64 (coco-signed-payload (nth (coco_deref m (+ c 2)) (-> m heap))))))
+              (if (== (coco_cont_kind m fg) 2) (set fg (coco_make1 m "$cut" (coco_new_int m (cast i64 base)))))
+              (set k (coco_k_push e fg (cast size_t (bitor (coco-bar-tag w) base)) k))
+              (if (== k 0) (set ok 0))))
+          (free fs)
+          (if (or (not ok) (-> m oom)) (return (coco_mem_error e)))
+          (set (-> e goals) k)
+          (return 2)))
+
+  ;;; ---- a term as words --------------------------------------------------
+  ;;;
+  ;;; THE TABLES HOLD NO CELL OF THE HEAP: a goal's variant, an answer, a
+  ;;; suspended continuation are each a run of words of their own memory, so no
+  ;;; collection and no backtracking knows of them, and two terms are variants
+  ;;; where their words are the same. The first word is how many variables there
+  ;;; are; then the term in preorder: a compound's functor, an atom, a small
+  ;;; integer as the cell it is; a variable the number of its first occurrence;
+  ;;; a big integer, a float and a rational their tag and the value after it; a
+  ;;; string its length and its bytes.
+  (static)
+  (func coco_tw_put ((coco_tables * tb) (u64 w)) (out int)
+        (if (>= (-> tb blen) (-> tb bcap))
+            (let ((size_t nc . #'(? (== (-> tb bcap) 0) 256 (* (-> tb bcap) 2)))
+                  (u64 * grown . #'(cast (u64 *) (realloc (-> tb buf) (* nc (sizeof u64))))))
+              (if (== grown nil) (return 0))
+              (set (-> tb buf) grown)
+              (set (-> tb bcap) nc)))
+        (set (nth (-> tb blen) (-> tb buf)) w)
+        (set (-> tb blen) (+ (-> tb blen) 1))
+        (return 1))
+
+  ;;; T into the tables' buffer; its variables, in the order of their first
+  ;;; occurrence, into *VS where that is asked. 1, 0 short of memory, -1 for a
+  ;;; cyclic term, which has no such words
+  (static)
+  (func coco_tw_enc ((coco_machine * m) (coco_tables * tb) (size_t t) (size_t ** vs) (size_t * vn) (size_t * vc))
+        (out int)
+        (let ((coco_varmap vm . '{ nil nil 0 0 0 }) (size_t * wl . nil) (size_t wn . 0) (size_t wc . 0)
+              (int r . 1) (u64 nv . 0) (size_t budget . #'(+ (* (-> m heap_len) 2) 1024)))
+          (set (-> tb blen) 0)
+          (coco_varmap_take m (aof vm))
+          (set wl (coco_wpairs_take m (aof wc)))
+          (if (not (and (coco_tw_put tb 0) (coco_cells_push (aof wl) (aof wn) (aof wc) t))) (set r 0))
+          (while (and (== r 1) (> wn 0))
+            (set wn (- wn 1))
+            (let ((size_t a . #'(coco_deref m (nth wn wl))) (u64 c . 0))
+              (set c (nth a (-> m heap)))
+              (cond
+                ((coco-tag-is REF c)
+                 (let ((size_t at . 0) (int k . #'(coco_varmap_intern (aof vm) a (cast size_t nv) (aof at))))
+                   (if (< k 0) (set r 0))
+                   (if (== k 0)
+                       (block (set at (cast size_t nv)) (set nv (+ nv 1))
+                              (if (!= vs nil) (if (not (coco_cells_push vs vn vc a)) (set r 0)))))
+                   (if (and (== r 1) (not (coco_tw_put tb (coco-cell REF at)))) (set r 0))))
+                ((coco-tag-is FUN c)
+                 (let ((u32 n . #'(coco_arity m a)))
+                   (if (not (coco_tw_put tb c)) (set r 0))
+                   (for ((u32 i . n)) (and (== r 1) (> i 0)) ((-- i))
+                     (if (not (coco_cells_push (aof wl) (aof wn) (aof wc) (coco_arg m a (- i 1)))) (set r 0)))
+                   (if (== budget 0)
+                       (block (if (not (coco_acyclic m t)) (set r -1))
+                              (set budget (cast size_t -1)))
+                     (set budget (- budget 1)))))
+                ((coco-tag-is BIG c)
+                 (if (not (and (coco_tw_put tb (coco-cell BIG 0)) (coco_tw_put tb (cast u64 (coco_int_val m c))))) (set r 0)))
+                ((coco-rat-p c)
+                 (let ((coco_rat * q . #'(aof (nth (coco-rat-index c) (-> m rats)))))
+                   (if (not (and (coco_tw_put tb (coco-cell RAT 0))
+                                 (and (coco_tw_put tb (cast u64 (-> q n))) (coco_tw_put tb (cast u64 (-> q d))))))
+                       (set r 0))))
+                ((coco-tag-is FLT c)
+                 (let ((u64 bits . 0))
+                   (memcpy (aof bits) (aof (nth (cast size_t (coco-payload c)) (-> m floats))) (sizeof u64))
+                   (if (not (and (coco_tw_put tb (coco-cell FLT 0)) (coco_tw_put tb bits))) (set r 0))))
+                ((coco-tag-is STR c)
+                 (let ((const char * p . nil) (size_t n . 0))
+                   (coco_string_text m a (aof p) (aof n))
+                   (if (not (coco_tw_put tb (coco-cell STR n))) (set r 0))
+                   (for ((size_t i . 0)) (and (== r 1) (< i n)) ((set i (+ i 8)))
+                     (let ((u64 bits . 0))
+                       (memcpy (aof bits) (+ p i) (? (< (- n i) 8) (- n i) 8))
+                       (if (not (coco_tw_put tb bits)) (set r 0))))))
+                (#t (if (not (coco_tw_put tb c)) (set r 0))))))
+          (coco_wpairs_give m wl wc)
+          (coco_varmap_give m (aof vm))
+          (if (-> m oom) (set r 0))
+          (if (== r 1) (set (nth 0 (-> tb buf)) nv))
+          (return r)))
+
+  ;;; the words W, LEN of them, as a term on the heap again, its variables
+  ;;; fresh ones; -1 short of memory
+  (static)
+  (func coco_tw_dec ((coco_machine * m) (const u64 * w) (size_t len)) (out size_t)
+        (let ((size_t few [32]) (size_t * vs . few) (size_t nv . #'(cast size_t (nth 0 w)))
+              (size_t * wl . nil) (size_t wn . 0) (size_t wc . 0) (size_t root . 0) (size_t at . 1) (int ok . 1))
+          (if (> nv 32) (set vs (cast (size_t *) (malloc (* nv (sizeof size_t))))))
+          (if (== vs nil) (return (cast size_t -1)))
+          (for ((size_t i . 0)) (< i nv) ((++ i)) (set (nth i vs) (cast size_t -1)))
+          (set wl (coco_wpairs_take m (aof wc)))
+          (set root (coco_new_var m))
+          (set ok (coco_cells_push (aof wl) (aof wn) (aof wc) root))
+          (while (and ok (and (> wn 0) (and (< at len) (not (-> m oom)))))
+            (let ((size_t slot . 0) (u64 c . #'(nth at w)) (size_t v . 0))
+              (set wn (- wn 1))
+              (set slot (nth wn wl))
+              (set at (+ at 1))
+              (cond
+                ((coco-tag-is REF c)
+                 (let ((size_t n . #'(cast size_t (coco-payload c))))
+                   (if (== (nth n vs) (cast size_t -1))
+                       (block (set (nth slot (-> m heap)) (coco-cell REF slot)) (set (nth n vs) slot))
+                     (set (nth slot (-> m heap)) (coco-cell REF (nth n vs))))
+                   continue))
+                ((coco-tag-is FUN c)
+                 (let ((u32 n . #'($ (nth (cast size_t (coco-payload c)) (-> m functors)) arity)))
+                   (set v (coco_push_struct_raw m c n))
+                   (if (-> m oom) break)
+                   (for ((u32 i . n)) (and ok (> i 0)) ((-- i))
+                     (set (nth (+ v (cast size_t i)) (-> m heap)) (coco-cell REF (+ v (cast size_t i))))
+                     (set ok (coco_cells_push (aof wl) (aof wn) (aof wc) (+ v (cast size_t i)))))))
+                ((coco-tag-is BIG c) (set v (coco_new_int m (cast i64 (nth at w)))) (set at (+ at 1)))
+                ((coco-rat-p c) (set v (coco_new_rat m (cast i64 (nth at w)) (cast i64 (nth (+ at 1) w)))) (set at (+ at 2)))
+                ((coco-tag-is FLT c)
+                 (let ((double d . 0))
+                   (memcpy (aof d) (aof (nth at w)) (sizeof double))
+                   (set v (coco_new_float m d))
+                   (set at (+ at 1))))
+                ((coco-tag-is STR c)
+                 (let ((size_t n . #'(cast size_t (coco-payload c))))
+                   (set v (coco_new_string m (cast (const char *) (aof (nth at w))) n))
+                   (set at (+ at (/ (+ n 7) 8)))))
+                (#t (set v (coco_push m c))))
+              (if (-> m oom) break)
+              (set (nth slot (-> m heap)) (coco-cell REF v))))
+          (coco_wpairs_give m wl wc)
+          (if (!= vs few) (free vs))
+          (if (or (not ok) (-> m oom)) (return (cast size_t -1)))
+          (return (coco_deref m root))))
+
+  (static)
+  (func coco_tw_hash ((const u64 * w) (size_t n)) (out u64)
+        (let ((u64 h . #'(cast u64 n)))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (set h (* (xor h (nth i w)) (cast u64 0x9E3779B97F4A7C15)))
+            (set h (xor h (>> h 29))))
+          (return h)))
+
+  ;;; ---- the tables ---------------------------------------------------------
+
+  (func coco_tab_of ((coco_machine * m)) (out coco_tables *)
+        (if (== (-> m tbl) nil)
+            (let ((coco_tables * tb . #'(cast (coco_tables *) (calloc 1 (sizeof coco_tables)))))
+              (if (== tb nil) (block (coco_oom m) (return nil)))
+              (set (-> tb limit) (cast size_t 1073741824))
+              (set (-> tb serial) 1)
+              (coco_tables_free_install coco_tables_free)
+              (set (-> m tbl) (cast (void *) tb))))
+        (return (cast (coco_tables *) (-> m tbl))))
+
+  (static)
+  (func coco_tab_words ((coco_tables * tb)) (out u64 *)
+        (let ((u64 * w . #'(cast (u64 *) (malloc (* (-> tb blen) (sizeof u64))))))
+          (if (== w nil) (return nil))
+          (memcpy w (-> tb buf) (* (-> tb blen) (sizeof u64)))
+          (set (-> tb bytes) (+ (-> tb bytes) (* (-> tb blen) (sizeof u64))))
+          (return w)))
+
+  (static)
+  (func coco_tab_drop_sus ((coco_tables * tb) (coco_tbl * t))
+        (for ((size_t i . 0)) (< i (-> t nsus)) ((++ i))
+          (set (-> tb bytes) (- (-> tb bytes) (* ($ (nth i (-> t sus)) len) (sizeof u64))))
+          (free ($ (nth i (-> t sus)) w)))
+        (free (cast (void *) (-> t sus)))
+        (set (-> t sus) nil) (set (-> t nsus) 0) (set (-> t scap) 0) (set (-> t scur) 0))
+
+  (static)
+  (func coco_tab_drop_ans ((coco_tables * tb) (coco_tbl * t))
+        (for ((size_t i . 0)) (< i (-> t nans)) ((++ i))
+          (set (-> tb bytes) (- (-> tb bytes) (* (+ ($ (nth i (-> t ans)) len) ($ (nth i (-> t ans)) mlen)) (sizeof u64))))
+          (free ($ (nth i (-> t ans)) w))
+          (free ($ (nth i (-> t ans)) mw)))
+        (free (cast (void *) (-> t ans)))
+        (free (-> t ax))
+        (set (-> t ans) nil) (set (-> t nans) 0) (set (-> t acap) 0) (set (-> t nlive) 0)
+        (set (-> t ax) nil) (set (-> t axcap) 0) (set (-> t axlen) 0))
+
+  ;;; table I's slot empty, for the next variant met
+  (static)
+  (func coco_tab_clear ((coco_tables * tb) (size_t i))
+        (let ((coco_tbl * t . #'(aof (nth i (-> tb t)))))
+          (coco_tab_drop_sus tb t)
+          (coco_tab_drop_ans tb t)
+          (set (-> tb bytes) (- (-> tb bytes) (* (-> t klen) (sizeof u64))))
+          (free (-> t key))
+          (if (== (-> t state) 1) (set (-> tb nactive) (- (-> tb nactive) 1)))
+          (memset t 0 (sizeof coco_tbl))
+          (set (-> t nextfree) (-> tb freehead))
+          (set (-> tb freehead) (+ i 1))))
+
+  (func coco_tables_free ((coco_machine * m))
+        (let ((coco_tables * tb . #'(cast (coco_tables *) (-> m tbl))))
+          (if (== tb nil) (return))
+          (for ((size_t i . 0)) (< i (-> tb n)) ((++ i))
+            (if (!= ($ (nth i (-> tb t)) state) 0) (coco_tab_clear tb i)))
+          (free (cast (void *) (-> tb t)))
+          (free (-> tb ix))
+          (free (cast (void *) (-> tb c)))
+          (free (-> tb buf))
+          (free (-> tb run))
+          (free tb)
+          (set (-> m tbl) nil)))
+
+  ;;; the index of variants, made again for CAP places
+  (static)
+  (func coco_tab_reindex ((coco_tables * tb) (size_t cap)) (out int)
+        (let ((u32 * nx . #'(cast (u32 *) (calloc cap (sizeof u32)))) (size_t len . 0))
+          (if (== nx nil) (return 0))
+          (for ((size_t i . 0)) (< i (-> tb n)) ((++ i))
+            (let ((coco_tbl * t . #'(aof (nth i (-> tb t)))))
+              (if (or (== (-> t state) 1) (== (-> t state) 2))
+                  (let ((size_t j . #'(cast size_t (bitand (-> t h) (cast u64 (- cap 1))))))
+                    (while (!= (nth j nx) 0) (set j (bitand (+ j 1) (- cap 1))))
+                    (set (nth j nx) (cast u32 (+ i 1)))
+                    (set len (+ len 1))))))
+          (free (-> tb ix))
+          (set (-> tb ix) nx) (set (-> tb ixcap) cap) (set (-> tb ixlen) len)
+          (return 1)))
+
+  ;;; the table whose variant is the words in the buffer, hash H: its place
+  ;;; plus one, or 0
+  (static)
+  (func coco_tab_find ((coco_tables * tb) (u64 h)) (out size_t)
+        (if (== (-> tb ixcap) 0) (return 0))
+        (let ((size_t j . #'(cast size_t (bitand h (cast u64 (- (-> tb ixcap) 1))))))
+          (while (!= (nth j (-> tb ix)) 0)
+            (let ((coco_tbl * t . #'(aof (nth (cast size_t (- (nth j (-> tb ix)) 1)) (-> tb t)))))
+              (if (and (== (-> t h) h) (and (== (-> t klen) (-> tb blen))
+                                            (== 0 (memcmp (-> t key) (-> tb buf) (* (-> tb blen) (sizeof u64))))))
+                  (return (cast size_t (nth j (-> tb ix))))))
+            (set j (bitand (+ j 1) (- (-> tb ixcap) 1))))
+          (return 0)))
+
+  ;;; A COMPONENT is the tables that wait for one another, from the leader's
+  ;;; -- the call that began it -- down: they are complete together. One that
+  ;;; meets a call of a table of an older one is merged into it. R of component
+  ;;; I, the one it is in now
+  (static)
+  (func coco_tcomp_root ((coco_tables * tb) (i64 i)) (out i64)
+        (while (>= ($ (nth (cast size_t i) (-> tb c)) into) 0) (set i ($ (nth (cast size_t i) (-> tb c)) into)))
+        (return i))
+
+  (static)
+  (func coco_tcomp_make ((coco_tables * tb) (i64 up) (size_t lead)) (out i64)
+        (if (>= (-> tb nc) (-> tb ccap))
+            (let ((size_t cap . #'(? (== (-> tb ccap) 0) 16 (* (-> tb ccap) 2)))
+                  (coco_tcomp * grown . #'(cast (coco_tcomp *) (realloc (cast (void *) (-> tb c)) (* cap (sizeof coco_tcomp))))))
+              (if (== grown nil) (return -1))
+              (set (-> tb c) grown) (set (-> tb ccap) cap)))
+        (let ((coco_tcomp * c . #'(aof (nth (-> tb nc) (-> tb c)))))
+          (set (-> c up) up) (set (-> c into) -1) (set (-> c lead) lead)
+          (set (-> c mhead) 0) (set (-> c mtail) 0) (set (-> c qhead) 0) (set (-> c qtail) 0)
+          (set (-> tb nc) (+ (-> tb nc) 1))
+          (return (cast i64 (- (-> tb nc) 1)))))
+
+  ;;; table T, its place plus one, with work to do: into its component's queue
+  (static)
+  (func coco_tab_queue ((coco_tables * tb) (size_t t1))
+        (let ((coco_tbl * t . #'(aof (nth (- t1 1) (-> tb t)))) (coco_tcomp * c . nil))
+          (if (or (-> t inq) (or (== (-> t nsus) 0) (== (-> t nans) 0))) (return))
+          (set c (aof (nth (cast size_t (coco_tcomp_root tb (-> t comp))) (-> tb c))))
+          (set (-> t inq) 1)
+          (set (-> t qnext) 0)
+          (if (== (-> c qtail) 0) (set (-> c qhead) t1)
+            (set ($ (nth (- (-> c qtail) 1) (-> tb t)) qnext) t1))
+          (set (-> c qtail) t1)))
+
+  ;;; is component A one of those being evaluated, CUR the innermost? An
+  ;;; evaluation an exception ended, or a search cut off, is on no such road
+  (static)
+  (func coco_tcomp_live ((coco_tables * tb) (i64 a) (i64 cur)) (out int)
+        (if (or (< cur 0) (>= cur (cast i64 (-> tb nc)))) (return 0))
+        (set cur (coco_tcomp_root tb cur))
+        (while (>= cur 0)
+          (if (== cur a) (return 1))
+          (set cur ($ (nth (cast size_t cur) (-> tb c)) up))
+          (if (>= cur 0) (set cur (coco_tcomp_root tb cur))))
+        (return 0))
+
+  ;;; WHERE AN EVALUATION STANDS is one number, the value of the global
+  ;;; `$tbl_comp' (library/tabling.pl sets it with b_setval/2, so backtracking
+  ;;; and an exception put it back): its component and, in the low 26 bits, how
+  ;;; many tables are being worked on, each inside the one before (`run').
+  ;;; A TABLE GIVEN UP is one an exception ended the work on: its `busy' has the
+  ;;; bit 1 still, and it is not in its place among them; or work on it was begun
+  ;;; again since, on a continuation, and the bit 2 says what was lost before
+  (static)
+  (func coco_tcomp_of ((i64 cur)) (out i64) (return (? (< cur 0) -1 (>> cur 26))))
+  (static)
+  (func coco_tab_given_up ((coco_tables * tb) (coco_tbl * t) (i64 id) (i64 cur)) (out int)
+        (let ((size_t depth . #'(? (< cur 0) 0 (cast size_t (bitand cur 67108863)))))
+          (if (== (-> t busy) 0) (return 0))
+          (if (== (bitand (-> t busy) 1) 0) (return 1))
+          (return (or (> (-> t depth) depth) (or (>= (-> t depth) (-> tb runcap)) (!= (nth (-> t depth) (-> tb run)) id))))))
+
+  ;;; THE TABLE ID WORKED ON from here, inside CUR: *V what `$tbl_comp' is while
+  ;;; it is. 1, 0 short of memory, -1 no such table
+  (func coco_tab_enter ((coco_machine * m) (i64 id) (i64 cur) (i64 * v)) (out int)
+        (let ((coco_tables * tb . #'(cast (coco_tables *) (-> m tbl))) (coco_tbl * t . #'(coco_tab_get tb id))
+              (size_t depth . #'(+ (? (< cur 0) 0 (cast size_t (bitand cur 67108863))) 1)))
+          (if (== t nil) (return -1))
+          (if (>= depth 67108863) (return 0))
+          (if (>= depth (-> tb runcap))
+              (let ((size_t cap . #'(? (== (-> tb runcap) 0) 64 (* (-> tb runcap) 2)))
+                    (i64 * grown . #'(cast (i64 *) (realloc (-> tb run) (* cap (sizeof i64))))))
+                (if (== grown nil) (return 0))
+                (set (-> tb run) grown) (set (-> tb runcap) cap)))
+          (set (nth depth (-> tb run)) id)
+          (set (-> t busy) (? (bitand (-> t busy) 1) 3 (bitor (-> t busy) 1)))
+          (set (-> t depth) depth)
+          (set (cof v) (bitor (<< (coco_tcomp_root tb (-> t comp)) 26) (cast i64 depth)))
+          (return 1)))
+
+  ;;; ... and no more, its clauses or its continuation at their end
+  (func coco_tab_ran ((coco_machine * m) (i64 id))
+        (let ((coco_tbl * t . #'(coco_tab_get (cast (coco_tables *) (-> m tbl)) id)))
+          (if (!= t nil) (set (-> t busy) (bitand (-> t busy) 2)))))
+
+  ;;; CUR and what stands between it and A, merged into A
+  (static)
+  (func coco_tcomp_merge ((coco_tables * tb) (i64 a) (i64 cur))
+        (set cur (coco_tcomp_root tb cur))
+        (while (and (>= cur 0) (!= cur a))
+          (let ((coco_tcomp * x . #'(aof (nth (cast size_t cur) (-> tb c)))) (coco_tcomp * y . #'(aof (nth (cast size_t a) (-> tb c)))))
+            (if (!= (-> x mhead) 0)
+                (block (if (== (-> y mtail) 0) (set (-> y mhead) (-> x mhead))
+                         (set ($ (nth (- (-> y mtail) 1) (-> tb t)) mnext) (-> x mhead)))
+                       (set (-> y mtail) (-> x mtail))))
+            (if (!= (-> x qhead) 0)
+                (block (if (== (-> y qtail) 0) (set (-> y qhead) (-> x qhead))
+                         (set ($ (nth (- (-> y qtail) 1) (-> tb t)) qnext) (-> x qhead)))
+                       (set (-> y qtail) (-> x qtail))))
+            (set (-> x into) a)
+            (set cur (-> x up))
+            (if (>= cur 0) (set cur (coco_tcomp_root tb cur))))))
+
+  ;;; tables an evaluation that never ended left, taken out. Asked where no
+  ;;; evaluation is under way, so every table that is not complete is one
+  (static)
+  (func coco_tab_sweep ((coco_tables * tb))
+        (for ((size_t i . 0)) (< i (-> tb n)) ((++ i))
+          (if (== ($ (nth i (-> tb t)) state) 1) (coco_tab_clear tb i)))
+        (set (-> tb nc) 0)
+        (if (> (-> tb ixcap) 0) (coco_tab_reindex tb (-> tb ixcap))))
+
+  (static)
+  (func coco_tab_id ((coco_tables * tb) (size_t i)) (out i64)
+        (return (cast i64 (bitor (<< ($ (nth i (-> tb t)) serial) 24) (cast u64 i)))))
+  ;;; the table ID names, or null: one abolished since has another serial
+  (func coco_tab_get ((coco_tables * tb) (i64 id)) (out coco_tbl *)
+        (let ((size_t i . #'(cast size_t (bitand (cast u64 id) 16777215))))
+          (if (or (== tb nil) (or (< id 0) (>= i (-> tb n)))) (return nil))
+          (if (or (== ($ (nth i (-> tb t)) state) 0) (!= ($ (nth i (-> tb t)) serial) (>> (cast u64 id) 24))) (return nil))
+          (return (aof (nth i (-> tb t))))))
+
+  ;;; THE TABLE OF GOAL'S VARIANT, AT where the evaluation stands (-1 for
+  ;;; none): its id at *ID, what a caller is to do at *ST -- 0 it is complete,
+  ;;; its answers are there; 1 it is being evaluated, by a call this one is
+  ;;; inside of: the caller waits for its answers; 2 it was made now, for this
+  ;;; caller to evaluate; 3 an exception ended the work on it: its clauses are
+  ;;; run again, and the caller waits for it -- and at *SKEL '$v'(V1, ...) of
+  ;;; Goal's variables, what an answer binds. 1; 0 short of memory, -1 for a
+  ;;; cyclic goal, -2 where the table space is full
+  (func coco_tab_variant ((coco_machine * m) (size_t goal) (i64 now) (int moded) (i64 * id) (int * st) (size_t * skel))
+        (out int)
+        (let ((coco_tables * tb . #'(coco_tab_of m)) (size_t * vs . nil) (size_t vn . 0) (size_t vc . 0)
+              (i64 cur . #'(coco_tcomp_of now))
+              (int r . 0) (u64 h . 0) (size_t at . 0) (coco_tbl * t . nil))
+          (if (== tb nil) (return 0))
+          ;; no evaluation is under way: what one left goes, and the components
+          (if (< cur 0) (if (> (-> tb nactive) 0) (coco_tab_sweep tb) (set (-> tb nc) 0)))
+          (set r (coco_tw_enc m tb goal (aof vs) (aof vn) (aof vc)))
+          (if (!= r 1) (block (free vs) (return r)))
+          (set (cof skel) (? (== vn 0) (coco_new_atom m "$v") (coco_make m "$v" (cast u32 vn) vs)))
+          (free vs)
+          (set h (coco_tw_hash (-> tb buf) (-> tb blen)))
+          (set at (coco_tab_find tb h))
+          (if (!= at 0)
+              (block
+                (set t (aof (nth (- at 1) (-> tb t))))
+                (if (== (-> t state) 2)
+                    (block (set (cof id) (coco_tab_id tb (- at 1))) (set (cof st) 0) (return (not (-> m oom)))))
+                (let ((i64 a . #'(coco_tcomp_root tb (-> t comp))))
+                  (if (coco_tcomp_live tb a cur)
+                      (block (coco_tcomp_merge tb a cur)
+                             (set (cof id) (coco_tab_id tb (- at 1)))
+                             (set (cof st) (? (coco_tab_given_up tb t (cof id) now) 3 1))
+                             (if (== (cof st) 3) (set (-> t busy) 0))
+                             (return (not (-> m oom))))))
+                ;; its evaluation was given up: begun again, in this place
+                (coco_tab_drop_sus tb t)
+                (coco_tab_drop_ans tb t)
+                (set (-> t busy) 0) (set (-> t inq) 0) (set (-> t qnext) 0)
+                (set (-> t serial) (-> tb serial))
+                (set (-> tb serial) (+ (-> tb serial) 1)))
+            (block
+              (if (> (-> tb bytes) (-> tb limit)) (return -2))
+              (if (!= (-> tb freehead) 0)
+                  (block (set at (-> tb freehead))
+                         (set (-> tb freehead) ($ (nth (- at 1) (-> tb t)) nextfree)))
+                (block
+                  (if (>= (-> tb n) 16777215) (return -2))
+                  (if (>= (-> tb n) (-> tb cap))
+                      (let ((size_t cap . #'(? (== (-> tb cap) 0) 32 (* (-> tb cap) 2)))
+                            (coco_tbl * grown . #'(cast (coco_tbl *) (realloc (cast (void *) (-> tb t)) (* cap (sizeof coco_tbl))))))
+                        (if (== grown nil) (return 0))
+                        (set (-> tb t) grown) (set (-> tb cap) cap)))
+                  (memset (aof (nth (-> tb n) (-> tb t))) 0 (sizeof coco_tbl))
+                  (set (-> tb n) (+ (-> tb n) 1))
+                  (set at (-> tb n))))
+              (set t (aof (nth (- at 1) (-> tb t))))
+              (memset t 0 (sizeof coco_tbl))
+              (set (-> t key) (coco_tab_words tb))
+              (if (== (-> t key) nil)
+                  (block (set (-> t nextfree) (-> tb freehead)) (set (-> tb freehead) at) (return 0)))
+              (set (-> t klen) (-> tb blen))
+              (set (-> t h) h)
+              (set (-> t state) 1)
+              (set (-> t serial) (-> tb serial))
+              (set (-> tb serial) (+ (-> tb serial) 1))
+              (set (-> tb nactive) (+ (-> tb nactive) 1))
+              (if (> (* (+ (-> tb ixlen) 1) 2) (-> tb ixcap))
+                  (if (not (coco_tab_reindex tb (? (== (-> tb ixcap) 0) 64 (* (-> tb ixcap) 2)))) (return 0) (block))
+                (let ((size_t j . #'(cast size_t (bitand h (cast u64 (- (-> tb ixcap) 1))))))
+                  (while (!= (nth j (-> tb ix)) 0) (set j (bitand (+ j 1) (- (-> tb ixcap) 1))))
+                  (set (nth j (-> tb ix)) (cast u32 at))
+                  (set (-> tb ixlen) (+ (-> tb ixlen) 1))))))
+          (set (-> t moded) moded)
+          (let ((i64 c . #'(coco_tcomp_make tb (? (< cur 0) -1 (coco_tcomp_root tb cur)) at)))
+            (if (< c 0) (return 0))
+            (set (-> t comp) c)
+            (set (-> t mnext) 0)
+            (set ($ (nth (cast size_t c) (-> tb c)) mhead) at)
+            (set ($ (nth (cast size_t c) (-> tb c)) mtail) at))
+          (set (cof id) (coco_tab_id tb (- at 1)))
+          (set (cof st) 2)
+          (return (not (-> m oom)))))
+
+  ;;; an answer of T whose binding is the words in the buffer, hash H: its
+  ;;; place plus one, or 0
+  (static)
+  (func coco_tab_ans_find ((coco_tables * tb) (coco_tbl * t) (u64 h)) (out size_t)
+        (if (== (-> t axcap) 0) (return 0))
+        (let ((size_t j . #'(cast size_t (bitand h (cast u64 (- (-> t axcap) 1))))))
+          (while (!= (nth j (-> t ax)) 0)
+            (let ((coco_tans * a . #'(aof (nth (cast size_t (- (nth j (-> t ax)) 1)) (-> t ans)))))
+              (if (and (not (-> a dead)) (and (== (-> a h) h) (and (== (-> a len) (-> tb blen))
+                                              (== 0 (memcmp (-> a w) (-> tb buf) (* (-> tb blen) (sizeof u64)))))))
+                  (return (cast size_t (nth j (-> t ax))))))
+            (set j (bitand (+ j 1) (- (-> t axcap) 1))))
+          (return 0)))
+
+  (static)
+  (func coco_tab_ans_index ((coco_tbl * t) (size_t cap)) (out int)
+        (let ((u32 * nx . #'(cast (u32 *) (calloc cap (sizeof u32)))) (size_t len . 0))
+          (if (== nx nil) (return 0))
+          (for ((size_t i . 0)) (< i (-> t nans)) ((++ i))
+            (if (not ($ (nth i (-> t ans)) dead))
+                (let ((size_t j . #'(cast size_t (bitand ($ (nth i (-> t ans)) h) (cast u64 (- cap 1))))))
+                  (while (!= (nth j nx) 0) (set j (bitand (+ j 1) (- cap 1))))
+                  (set (nth j nx) (cast u32 (+ i 1)))
+                  (set len (+ len 1)))))
+          (free (-> t ax))
+          (set (-> t ax) nx) (set (-> t axcap) cap) (set (-> t axlen) len)
+          (return 1)))
+
+  ;;; ANSWER SKEL FOR THE TABLE ID, with VAL what its moded arguments are where
+  ;;; it has any. 1 added -- *ALL set where there can be no other, the goal
+  ;;; having no variable --, 0 there already, *OLD the value it was kept with
+  ;;; (a table of modes), -1 short of memory, -2 a cyclic one, -3 no table
+  ;;; space, -4 no such table. REP: the answer is there, and VAL takes the
+  ;;; place of its value: a new answer to who waits, the old one dead
+  (func coco_tab_answer ((coco_machine * m) (i64 id) (size_t skel) (size_t val) (int rep) (int * all) (size_t * old))
+        (out int)
+        (let ((coco_tables * tb . #'(cast (coco_tables *) (-> m tbl))) (coco_tbl * t . #'(coco_tab_get tb id))
+              (int r . 0) (u64 h . 0) (size_t at . 0) (coco_tans * a . nil))
+          (set (cof all) 0)
+          (if (== t nil) (return -4))
+          (set r (coco_tw_enc m tb skel nil nil nil))
+          (if (!= r 1) (return (? (== r 0) -1 -2)))
+          (set h (coco_tw_hash (-> tb buf) (-> tb blen)))
+          (set at (coco_tab_ans_find tb t h))
+          (if (and (!= at 0) (not rep))
+              (block
+                (if (and (-> t moded) (!= old nil))
+                    (block (set (cof old) (coco_tw_dec m ($ (nth (- at 1) (-> t ans)) mw) ($ (nth (- at 1) (-> t ans)) mlen)))
+                           (if (== (cof old) (cast size_t -1)) (return -1))))
+                (return 0)))
+          (if (> (-> tb bytes) (-> tb limit)) (return -3))
+          (if (>= (-> t nans) (-> t acap))
+              (let ((size_t cap . #'(? (== (-> t acap) 0) 4 (* (-> t acap) 2)))
+                    (coco_tans * grown . #'(cast (coco_tans *) (realloc (cast (void *) (-> t ans)) (* cap (sizeof coco_tans))))))
+                (if (== grown nil) (return -1))
+                (set (-> t ans) grown) (set (-> t acap) cap)))
+          (set a (aof (nth (-> t nans) (-> t ans))))
+          (memset a 0 (sizeof coco_tans))
+          (set (-> a w) (coco_tab_words tb))
+          (if (== (-> a w) nil) (return -1))
+          (set (-> a len) (cast u32 (-> tb blen)))
+          (set (-> a h) h)
+          (if (-> t moded)
+              (block
+                (set r (coco_tw_enc m tb val nil nil nil))
+                (if (== r 1) (set (-> a mw) (coco_tab_words tb)))
+                (if (or (!= r 1) (== (-> a mw) nil))
+                    (block (free (-> a w)) (set (-> a w) nil) (return (? (== r -1) -2 -1))))
+                (set (-> a mlen) (cast u32 (-> tb blen)))))
+          (if (!= at 0)
+              (block (set ($ (nth (- at 1) (-> t ans)) dead) 1)
+                     (set (-> t nlive) (- (-> t nlive) 1))))
+          (set (-> t nans) (+ (-> t nans) 1))
+          (set (-> t nlive) (+ (-> t nlive) 1))
+          ;; the index names every answer but the dead: a value replaced puts the
+          ;; new one in the old one's place
+          (if (!= at 0)
+              (let ((size_t j . #'(cast size_t (bitand h (cast u64 (- (-> t axcap) 1))))))
+                (while (!= (nth j (-> t ax)) (cast u32 at)) (set j (bitand (+ j 1) (- (-> t axcap) 1))))
+                (set (nth j (-> t ax)) (cast u32 (-> t nans))))
+            (if (> (* (+ (-> t axlen) 1) 2) (-> t axcap))
+                (if (not (coco_tab_ans_index t (? (== (-> t axcap) 0) 16 (* (-> t axcap) 2)))) (return -1) (block))
+              (let ((size_t j . #'(cast size_t (bitand h (cast u64 (- (-> t axcap) 1))))))
+                (while (!= (nth j (-> t ax)) 0) (set j (bitand (+ j 1) (- (-> t axcap) 1))))
+                (set (nth j (-> t ax)) (cast u32 (-> t nans)))
+                (set (-> t axlen) (+ (-> t axlen) 1)))))
+          (if (and (== (nth 0 (-> t key)) 0) (not (-> t moded))) (set (cof all) 1))
+          (coco_tab_queue tb (+ (cast size_t (bitand (cast u64 id) 16777215)) 1))
+          (return 1)))
+
+  ;;; WHAT TO GO ON WITH AT EACH ANSWER OF THE TABLE ID, there now and to come:
+  ;;; the term SUS, whose first argument is unified with the answer. 1, -1 short
+  ;;; of memory, -2 cyclic, -4 no such table
+  (func coco_tab_suspend ((coco_machine * m) (i64 id) (size_t sus)) (out int)
+        (let ((coco_tables * tb . #'(cast (coco_tables *) (-> m tbl))) (coco_tbl * t . #'(coco_tab_get tb id)) (int r . 0)
+              (coco_tsus * x . nil))
+          (if (== t nil) (return -4))
+          (set r (coco_tw_enc m tb sus nil nil nil))
+          (if (!= r 1) (return (? (== r 0) -1 -2)))
+          (if (>= (-> t nsus) (-> t scap))
+              (let ((size_t cap . #'(? (== (-> t scap) 0) 4 (* (-> t scap) 2)))
+                    (coco_tsus * grown . #'(cast (coco_tsus *) (realloc (cast (void *) (-> t sus)) (* cap (sizeof coco_tsus))))))
+                (if (== grown nil) (return -1))
+                (set (-> t sus) grown) (set (-> t scap) cap)))
+          (set x (aof (nth (-> t nsus) (-> t sus))))
+          (set (-> x w) (coco_tab_words tb))
+          (if (== (-> x w) nil) (return -1))
+          (set (-> x len) (-> tb blen))
+          (set (-> x at) 0)
+          (set (-> t nsus) (+ (-> t nsus) 1))
+          (coco_tab_queue tb (+ (cast size_t (bitand (cast u64 id) 16777215)) 1))
+          (return 1)))
+
+  ;;; IS ID'S COMPONENT ITS OWN STILL, and there is nothing left to do in it:
+  ;;; every table of it is complete now, and 1. 0 where the component is an
+  ;;; older call's by now, whose evaluation goes on with it; -1 no such table
+  (func coco_tab_complete ((coco_machine * m) (i64 id)) (out int)
+        (let ((coco_tables * tb . #'(cast (coco_tables *) (-> m tbl))) (coco_tbl * t . #'(coco_tab_get tb id))
+              (size_t me . #'(+ (cast size_t (bitand (cast u64 id) 16777215)) 1)) (coco_tcomp * c . nil))
+          (if (== t nil) (return -1))
+          (if (== (-> t state) 2) (return 1))
+          (set c (aof (nth (cast size_t (coco_tcomp_root tb (-> t comp))) (-> tb c))))
+          (if (!= (-> c lead) me) (return 0))
+          (let ((size_t at . #'(-> c mhead)) (int lost . 0))
+            (while (!= at 0)
+              (let ((size_t i . #'(- at 1)) (coco_tbl * x . #'(aof (nth (- at 1) (-> tb t)))))
+                (set at (-> x mnext))
+                ;; one an exception ended the work on may lack an answer: its
+                ;; next call evaluates it again
+                (if (-> x busy) (block (coco_tab_clear tb i) (set lost 1) continue))
+                (set (-> x state) 2)
+                (set (-> x inq) 0)
+                (set (-> tb nactive) (- (-> tb nactive) 1))
+                (coco_tab_drop_sus tb x)))
+            (if lost (if (not (coco_tab_reindex tb (-> tb ixcap))) (return -2))))
+          (return 1)))
+
+  ;;; how many answers the table ID has now, -1 for none such
+  (func coco_tab_count ((coco_machine * m) (i64 id)) (out i64)
+        (let ((coco_tbl * t . #'(coco_tab_get (cast (coco_tables *) (-> m tbl)) id)))
+          (return (? (== t nil) -1 (cast i64 (-> t nlive))))))
+
+  ;;; THE NEXT ANSWER FOR ONE WHO WAITS, in the component ID leads: 1 with its
+  ;;; suspended term, the answer unified with what it waited for, at *OUT; 0
+  ;;; where there is none, or ID leads no more; -1 short of memory
+  (static)
+  (func coco_tab_work ((coco_machine * m) (i64 id) (size_t * out)) (out int)
+        (let ((coco_tables * tb . #'(cast (coco_tables *) (-> m tbl))) (coco_tbl * t . #'(coco_tab_get tb id))
+              (size_t me . #'(+ (cast size_t (bitand (cast u64 id) 16777215)) 1)) (coco_tcomp * c . nil))
+          (if (== t nil) (return 0))
+          (set c (aof (nth (cast size_t (coco_tcomp_root tb (-> t comp))) (-> tb c))))
+          (if (!= (-> c lead) me) (return 0))
+          (while (!= (-> c qhead) 0)
+            (let ((coco_tbl * x . #'(aof (nth (- (-> c qhead) 1) (-> tb t)))) (size_t tried . 0))
+              (while (< tried (-> x nsus))
+                (if (>= (-> x scur) (-> x nsus)) (set (-> x scur) 0))
+                (let ((coco_tsus * s . #'(aof (nth (-> x scur) (-> x sus)))))
+                  (while (and (< (-> s at) (-> x nans)) ($ (nth (-> s at) (-> x ans)) dead)) (set (-> s at) (+ (-> s at) 1)))
+                  (if (< (-> s at) (-> x nans))
+                      (let ((coco_tans * a . #'(aof (nth (-> s at) (-> x ans)))) (size_t term . 0) (size_t av . 0))
+                        (set (-> s at) (+ (-> s at) 1))
+                        (set term (coco_tw_dec m (-> s w) (-> s len)))
+                        (set av (coco_tw_dec m (-> a w) (cast size_t (-> a len))))
+                        (if (and (-> x moded) (!= av (cast size_t -1)))
+                            (let ((size_t mv . #'(coco_tw_dec m (-> a mw) (cast size_t (-> a mlen)))))
+                              (if (!= mv (cast size_t -1)) (set av (coco_make2 m "/" av mv)))))
+                        (if (or (-> m oom) (or (== term (cast size_t -1)) (== av (cast size_t -1)))) (return -1))
+                        (if (not (-> x moded)) (set av (coco_make2 m "/" av (coco_new_var m))))
+                        ;; what it waited for may have been bound since: such an
+                        ;; answer is none for it
+                        (if (coco_unify m (coco_arg m term 0) av)
+                            (block (set (cof out) term) (return 1)))
+                        (set tried 0)
+                        continue)))
+                (set (-> x scur) (+ (-> x scur) 1))
+                (set tried (+ tried 1)))
+              (set (-> c qhead) (-> x qnext))
+              (if (== (-> c qhead) 0) (set (-> c qtail) 0))
+              (set (-> x inq) 0)
+              (set (-> x qnext) 0)))
+          (return 0)))
+
+  ;;; ---- the walks -----------------------------------------------------------
+  ;;;
+  ;;; `'$tbl'(Id, Skel, Val)', THE ANSWERS OF A TABLE THAT IS COMPLETE, one a
+  ;;; retry, in the order they were found, none left behind with the last; and
+  ;;; `'$tbl'(Id, Work)', what there is to go on with in the component Id leads,
+  ;;; until there is nothing. A WALK frame each (`coco_walk'), its place the
+  ;;; answer's under bit 50.
+
+  ;;; the walk at CI from the answer AT on. The machine is at the frame's marks
+  (static)
+  (func coco_tab_from ((coco_engine * e) (size_t g) (size_t at) (size_t ci)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t idc . #'(coco_deref (-> e m) (coco_arg (-> e m) g 0)))
+              (size_t tmark . #'($ (cof (-> e m)) trail_len)) (size_t hmark . #'($ (cof (-> e m)) heap_len)) (i64 id . -1))
+          (if (coco-is-int (nth idc (-> m heap))) (set id (coco_int_val m (nth idc (-> m heap)))))
+          (if (== (coco_arity m g) 2)
+              (let ((size_t term . 0) (int r . #'(coco_tab_work m id (aof term))))
+                (if (and (== r 1) (coco_unify m (coco_arg m g 1) term)) (return 1))
+                (set (-> e nchoices) ci)
+                (if (or (< r 0) (-> m oom)) (return (coco_mem_error e)))
+                (return 0)))
+          (while 1
+            (let ((coco_tbl * t . #'(coco_tab_get (cast (coco_tables *) (-> m tbl)) id)) (size_t a . 0) (int ok . 0) (size_t nx . 0))
+              (if (!= t nil)
+                  (while (and (< at (-> t nans)) ($ (nth at (-> t ans)) dead)) (++ at)))
+              (if (or (== t nil) (>= at (-> t nans))) (block (set (-> e nchoices) ci) (return 0)))
+              (set nx (+ at 1))
+              (while (and (< nx (-> t nans)) ($ (nth nx (-> t ans)) dead)) (++ nx))
+              (if (>= nx (-> t nans)) (set (-> e nchoices) ci)
+                (set ($ (nth ci (-> e choices)) clause_ix) (cast size_t (bitor (<< (cast u64 1) 50) (cast u64 nx)))))
+              (set a (coco_tw_dec m ($ (nth at (-> t ans)) w) (cast size_t ($ (nth at (-> t ans)) len))))
+              (if (== a (cast size_t -1)) (return (coco_mem_error e)))
+              (set ok (coco_unify m (coco_arg m g 1) a))
+              (if (and ok (-> t moded))
+                  (block (set a (coco_tw_dec m ($ (nth at (-> t ans)) mw) (cast size_t ($ (nth at (-> t ans)) mlen))))
+                         (if (== a (cast size_t -1)) (return (coco_mem_error e)))
+                         (set ok (coco_unify m (coco_arg m g 2) a))))
+              (if (-> m oom) (return (coco_mem_error e)))
+              (if ok (return 1))
+              (coco_undo_to m tmark)
+              (set (-> m heap_len) hmark)
+              (if (<= (-> e nchoices) ci) (return 0))
+              (set at nx)))
+          (return 0)))
+
+  (static)
+  (func coco_tab_walk ((coco_engine * e) (size_t g) (size_t k)) (out int)
+        (let ((size_t ci . 0))
+          (if (not (coco_push_choice e COCO_CH_WALK g k 0)) (return (coco_fail_err e "out of memory")))
+          (set ci (- (-> e nchoices) 1))
+          (set ($ (nth ci (-> e choices)) clause_ix) (cast size_t (<< (cast u64 1) 50)))
+          (return (coco_tab_from e g 0 ci))))
+
+  ;;; ... and at a retry (`coco_walk_retry')
+  (weak) (cold)
+  (func coco_tab_retry ((coco_engine * e) (size_t ci)) (out int)
+        (let ((size_t g . #'($ (nth ci (-> e choices)) call)) (size_t k . #'($ (nth ci (-> e choices)) goals))
+              (u64 w . #'(cast u64 ($ (nth ci (-> e choices)) clause_ix))) (int r . 0))
+          (set (-> (-> e m) tshal) 0)
+          (set r (coco_tab_from e g (cast size_t (bitand w (cast u64 1125899906842623))) ci))
+          (if (== r 1) (set (-> e goals) k))
+          (return r)))
+
+  ;;; is there nothing to run for the predicate PI, no clause and no declaration?
+  ;;; -1 where its clauses could not be read
+  (static)
+  (func coco_tab_undefined ((coco_engine * e) (size_t pi)) (out int)
+        (let ((coco_store * st . #'(-> e st)))
+          (if (>= pi (-> st npreds)) (return 0))
+          (if (> (coco_pred_count st pi) 0) (return 0))
+          (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
+            (if (not (-> p loaded)) (return -1))
+            (return (not (or (-> p dynamic) (-> p declared)))))))
+
+  ;;; ---- a tabled predicate's call ----------------------------------------------
+  ;;;
+  ;;; ITS FUNCTOR'S ROW IS `'$tabled'/8''s (`coco_bix_fill'), so the step hands
+  ;;; the call here as any builtin's, and here it is made the call swipl's
+  ;;; wrapper makes: start_tabling(Closure, G, '$tbl'(G)), library(tabling)'s,
+  ;;; Closure `moded' for a predicate with modes. `'$tbl'(G)' then runs G's own
+  ;;; clauses.
+  (static)
+  (func coco_tabled_go ((coco_engine * e) (size_t g) (size_t k)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st)) (size_t xs [3])
+              (size_t pi . #'(coco_pred_of (-> e st) (-> e m) g)) (int un . 0))
+          ;; one that nothing defines is an unknown procedure here, as swipl's
+          (set un (coco_tab_undefined e pi))
+          (if (< un 0) (return (coco_fetch_error e)))
+          (if un (return (coco_existence_error e "procedure" (coco_name_of m g) (coco_arity m g))))
+          (set (nth 0 xs) (coco_new_atom m (? (and (< pi (-> st npreds)) (!= 0 (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 262144)))
+                                              "moded" "variant")))
+          (set (nth 1 xs) g)
+          (set (nth 2 xs) (coco_make1 m "$tbl" g))
+          (set (-> e goals) (coco_k_push e (coco_make m "start_tabling" 3 xs) (coco_tab_word e g) k))
+          (if (-> m oom) (return (coco_mem_error e)))
+          (return 2)))
+
+  ;;; the word of a goal called from the frame G is: the choices there are, and
+  ;;; G's functor for its owner
+  (static)
+  (func coco_tab_word ((coco_engine * e) (size_t g)) (out size_t)
+        (let ((coco_machine * m . #'(-> e m)) (u64 c . #'(nth (coco_deref (-> e m) g) (-> (-> e m) heap))))
+          (return (? (coco-tag-is FUN c) (bitor (cast size_t (-> e nchoices)) (coco-bar-of (cast u64 (coco-payload c))))
+                     (cast size_t (-> e nchoices))))))
+
+  ;;; the clauses of G's own predicate, for `'$tbl'(G)': a clause frame, as the
+  ;;; step pushes one for a call with more than one candidate
+  (static)
+  (func coco_tab_run ((coco_engine * e) (size_t g) (size_t k)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st)) (size_t gl . #'(coco_deref (-> e m) (coco_arg (-> e m) g 0)))
+              (size_t pi . 0) (coco_pred * p . nil) (size_t ci . 0))
+          (if (not (coco_is_callable m gl)) (return (coco_type_error e "callable" gl)))
+          (set pi (coco_pred_of st m gl))
+          (if (>= pi (-> st npreds)) (return 0))
+          (let ((int un . #'(coco_tab_undefined e pi)))
+            (if (< un 0) (return (coco_fetch_error e)))
+            (if un (return (coco_existence_error e "procedure" (coco_name_of m gl) (coco_arity m gl))))
+            (if (== (coco_pred_count st pi) 0) (return 0)))
+          (set p (aof (coco-pred-at (-> st predp) pi)))
+          (if (not (coco_push_choice e COCO_CH_CLAUSE gl k 0)) (return (coco_fail_err e "out of memory")))
+          (set ci (- (-> e nchoices) 1))
+          (set ($ (nth ci (-> e choices)) pred) pi)
+          (set ($ (nth ci (-> e choices)) clause_ix) 0)
+          (set ($ (nth ci (-> e choices)) ixpos) (coco_trace_kpos e p gl))
+          (set ($ (nth ci (-> e choices)) cend) (cast u32 (-> p nclauses)))
+          (if (not (-> p framed)) (set (-> p framed) 1))
+          (if (-> e trace) (set ($ (nth ci (-> e tchoices)) printr) 2))
+          (if (not (coco_select_clause e ci)) (return 0))
+          (return 2)))
+
+  ;;; ---- what a row handed over (`wop', asked by `coco_walk') ----------------------
+  (weak) (cold)
+  (func coco_tab_step ((coco_engine * e) (size_t k)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (int op . #'(-> (-> e m) wop)) (size_t g . #'(-> e kcall)))
+          (set (-> m wop) 0)
+          (set g (coco_deref m g))
+          (cond
+            ((== op 1) (return (coco_reset_go e g k)))
+            ((== op 2) (return (coco_shift_go e g k)))
+            ((== op 3) (return (coco_cont_go e g k)))
+            ((== op 4) (return (coco_tabled_go e g k)))
+            ((== op 5) (return (coco_tab_run e g k)))
+            (#t (return (coco_tab_walk e g k))))
+          (return 0)))
+
+  ;;; ---- which tables there are, and their end ------------------------------------------
+
+  ;;; the variant of the table in place I, on the heap, its id and its state; 0
+  ;;; for a place with none
+  (func coco_tab_at ((coco_machine * m) (size_t i) (size_t * goal) (i64 * id) (int * st)) (out int)
+        (let ((coco_tables * tb . #'(cast (coco_tables *) (-> m tbl))))
+          (if (or (== tb nil) (>= i (-> tb n))) (return 0))
+          (if (and (!= ($ (nth i (-> tb t)) state) 1) (!= ($ (nth i (-> tb t)) state) 2)) (return 0))
+          (set (cof goal) (coco_tw_dec m ($ (nth i (-> tb t)) key) ($ (nth i (-> tb t)) klen)))
+          (set (cof id) (coco_tab_id tb i))
+          (set (cof st) ($ (nth i (-> tb t)) state))
+          (return 1)))
+
+  ;;; EVERY COMPLETE TABLE GONE, or where ID is not -1 that one: what is being
+  ;;; evaluated stays, and one a call is reading is no variant's any more and
+  ;;; goes at the next abolishing that finds nobody reading it
+  (func coco_tab_abolish ((coco_engine * e) (i64 id))
+        (let ((coco_machine * m . #'(-> e m)) (coco_tables * tb . #'(cast (coco_tables *) (-> (-> e m) tbl))) (int any . 0)
+              (coco_engine * x . e))
+          (if (== tb nil) (return))
+          (for ((size_t i . 0)) (< i (-> tb n)) ((++ i)) (set ($ (nth i (-> tb t)) used) 0))
+          (while (!= x nil)
+            (for ((size_t i . 0)) (< i (-> x nchoices)) ((++ i))
+              (let ((coco_choice * c . #'(aof (nth i (-> x choices)))))
+                (if (and (== (-> c kind) COCO_CH_WALK) (!= 0 (bitand (>> (cast u64 (-> c clause_ix)) 50) 1)))
+                    (let ((size_t idc . #'(coco_deref m (coco_arg m (coco_deref m (-> c call)) 0))) (coco_tbl * t . nil))
+                      (if (coco-is-int (nth idc (-> m heap)))
+                          (set t (coco_tab_get tb (coco_int_val m (nth idc (-> m heap))))))
+                      (if (!= t nil) (set (-> t used) 1))))))
+            (set x (cast (coco_engine *) (-> x outer))))
+          (for ((size_t i . 0)) (< i (-> tb n)) ((++ i))
+            (let ((coco_tbl * t . #'(aof (nth i (-> tb t)))))
+              (if (or (and (== (-> t state) 2) (or (== id -1) (== (coco_tab_id tb i) id)))
+                      (and (== (-> t state) 3) (not (-> t used))))
+                  (block (set any 1)
+                         (if (-> t used) (set (-> t state) 3) (coco_tab_clear tb i))))))
+          (if any (coco_tab_reindex tb (-> tb ixcap)))))
+
+  (func coco_tables_settle ((coco_tables * tb)) (out int)
+        (let ((size_t cap . 64) (size_t bytes . 0))
+          (for ((size_t i . 0)) (< i (-> tb n)) ((++ i))
+            (let ((coco_tbl * t . #'(aof (nth i (-> tb t)))) (size_t acap . 16))
+              (if (== (-> t state) 0) continue)
+              (set (-> t h) (coco_tw_hash (-> t key) (-> t klen)))
+              (set bytes (+ bytes (* (-> t klen) (sizeof u64))))
+              (for ((size_t k . 0)) (< k (-> t nans)) ((++ k))
+                (let ((coco_tans * a . #'(aof (nth k (-> t ans)))))
+                  (set (-> a h) (coco_tw_hash (-> a w) (cast size_t (-> a len))))
+                  (set bytes (+ bytes (* (+ (-> a len) (-> a mlen)) (sizeof u64))))))
+              (for ((size_t k . 0)) (< k (-> t nsus)) ((++ k)) (set bytes (+ bytes (* ($ (nth k (-> t sus)) len) (sizeof u64)))))
+              (while (< acap (* (+ (-> t nlive) 1) 2)) (set acap (* acap 2)))
+              (if (> (-> t nans) 0) (if (not (coco_tab_ans_index t acap)) (return 0)))))
+          (while (< cap (* (+ (-> tb n) 1) 2)) (set cap (* cap 2)))
+          (set (-> tb bytes) bytes)
+          (return (coco_tab_reindex tb cap))))
+
+  ;;; is one being evaluated, or read by a call that may go on? Then a split gives
+  ;;; none of the search away (lib/state.cicili)
+  (func coco_tab_busy ((coco_machine * m)) (out int)
+        (let ((coco_tables * tb . #'(cast (coco_tables *) (-> m tbl))))
+          (return (and (!= tb nil) (> (-> tb nactive) 0)))))
+
+  ) ; impl-solve-table

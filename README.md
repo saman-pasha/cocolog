@@ -101,10 +101,10 @@ states in the code why it does not.
 * **Measure, then claim.** No sentence in the benchmark claims a number that has
   not been printed by a run, and every lane's answers are checked against every
   other lane's before a time may print. The comparison pages keep cocolog's
-  losses in: syntax errors, tabling, strings, ecosystem. See
+  losses in: syntax errors, strings, ecosystem. See
   [bench/README.md](bench/README.md).
 * **Documentation that runs.** Every tutorial is a program whose claims are
-  `must/3` checks; the suite runs all 139 lessons. A lesson that stops being
+  `must/3` checks; the suite runs all 140 lessons. A lesson that stops being
   true fails and names both answers. The whole tree lints clean, held there by
   `cocolint` and `test/lint.pl`.
 * **One mechanism, not two.** Errors are catchable and carry the raised ball; a
@@ -177,7 +177,7 @@ wrappers every build uses); `bench/langs.sh` and `bench/concurrency.sh` (the
 benchmarks against CPython, Go, Rust, asyncio and the reference Prolog),
 and `bench/tokens.pl` (what a model spends writing the same programs in
 cocolog and in Python);
-`tutorials/` (139 lessons that run); `test/` (the suite).
+`tutorials/` (140 lessons that run); `test/` (the suite).
 
 ## Solutions to real problems
 

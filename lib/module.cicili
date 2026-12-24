@@ -813,6 +813,14 @@
   (func coco_module_call ((coco_engine * e) (const char * name) (u32 arity)
                         (size_t g) (int * found)) (out int)
         (set (cof found) 0)
+        ;; AN ATOM THAT NAMES A TABLED PREDICATE has no functor to say so
+        ;; (5.1.0, `coco_set_tabled'): asked here, where every atom goal that is
+        ;; no row of the engine's comes
+        (if (and (== arity 0) (!= (-> (-> e st) ntabled) 0))
+            (if (coco_pred_tabled (-> e st) (coco_name_of (-> e m) (coco_deref (-> e m) g)) 0)
+                (block (set (cof found) 1)
+                       (set (-> (-> e m) wop) 4)
+                       (return (coco_tab_step e (-> e kgoal))))))
         (if (coco_m_taken e name arity) (return 0))
         (for ((size_t i . 0)) (< i coco_nmodules) ((++ i))
           (let ((coco_module * mod . #'(aof (nth i coco_modules))))

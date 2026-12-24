@@ -30,7 +30,7 @@
 %% table to what this writes.
 
 at_modules([signal, stream, thread]).
-at_libraries([sort, random, option, dicts, gensym, debug, strings]).
+at_libraries([sort, random, option, dicts, gensym, debug, strings, tabling]).
 
 at_main :-
     at_modules(Mods),

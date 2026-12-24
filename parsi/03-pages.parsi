@@ -58,6 +58,7 @@ INCLUDE '"httpresponse.hpp"';
 -- library's name, one line a name whatever name was asked for. They come
 -- with every answer because a client must know them before it runs a clause
 -- of a library's, and its first request is this one: no request of their own.
+-- And `$tabled 2' where some predicate of it is tabled (cocolog 5.1.0).
 --
 -- EVERY ARITY OF THAT NAME COMES BACK and the client keeps the one it asked
 -- for. A query string is text, and Zigurat's Int has no constructor from a
@@ -79,7 +80,7 @@ PUBLIC:
         ECHO 'COCOLOG 1', nl;
         SELECT 'O ', name, ' ', arity, nl
         FROM cocolog::props
-        WHERE kb == p_kb AND name LIKE '$own:%';
+        WHERE kb == p_kb AND (name LIKE '$own:%' OR name == '$tabled');
         SELECT 'I ', id, nl, 'C ', arity, ' ', ordinal, ' ', body, nl
         FROM cocolog::clauses
         WHERE kb == p_kb AND name == p_name;

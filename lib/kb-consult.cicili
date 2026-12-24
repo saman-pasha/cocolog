@@ -1787,7 +1787,7 @@
                      (coco_ownfile_hook (coco_atom_name m (- origin 1)))))))
 
   (func coco_sys_library ((coco_store * st) (coco_machine * m))
-        (set (-> st sysdue) (bitand (-> st sysdue) 2))
+        (set (-> st sysdue) (bitand (-> st sysdue) 6))
         (if (== (+ (-> st ntaken) (-> st nown)) 0) (return))
         (for ((size_t pi . 0)) (< pi (-> st npreds)) ((++ pi))
           (if (and ($ (coco-pred-at (-> st predp) pi) library) (not ($ (coco-pred-at (-> st predp) pi) own))
@@ -2072,6 +2072,10 @@
   ;;; shared, and the next process joined the two. Not a hook of user's, nor
   ;;; one a library here opened to the program
   (func coco_own_learn ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n))
+        ;; that something is tabled there is no name's (5.1.0): the facts are
+        ;; read before a goal runs (`coco_tabled_sync')
+        (if (and (== n 2) (== 0 (strcmp (coco_atom_name m nid) "$tabled")))
+            (block (set (-> st tabdue) 1) (return)))
         (let ((int claim . #'(coco_claim_kind m nid n)) (size_t pi . 0)
               (const char * home . nil) (int imp . 0))
           (if (== claim 2) (return))
@@ -3850,6 +3854,97 @@
                      (set (nth 0 (-> seen ntw)) (cast char 0))))
           (return ok)))
 
+  ;;; A CLAUSE A DIRECTIVE OF THE READ UNDER WAY GIVES (5.1.0), T: the file's
+  ;;; own, as if it stood where the directive does -- table/1's `'$tabled'/2',
+  ;;; as swipl's directive is expanded into them -- so a read of the file again
+  ;;; replaces it, and drops it where the directive is gone. 1; 0 refused, and
+  ;;; -1 where no directive of a file's is running, for the caller to assert it
+  (func coco_consult_extra ((coco_store * st) (coco_machine * m) (size_t t)) (out int)
+        (let ((coco_rdframe * f . #'(cast (coco_rdframe *) (-> m rdf))))
+          (if (or (== f nil) (or (== (-> m sloc_file) nil) (== (-> f oid) 0))) (return -1))
+          (return (coco_consult_store st m t (-> f oid) (-> m sloc_file) (cast int (-> m sloc_line)) (-> f seen)))))
+
+  ;;; ---- what is tabled (5.1.0) ----------------------------------------------
+  ;;;
+  ;;; THE FACTS `'$tabled'(Head, How)' SAY IT, swipl's name for them, dynamic and
+  ;;; a program's: a file's directive gives them (`coco_consult_extra'), or an
+  ;;; assert of table/1's, so the knowledge base keeps them and a process that
+  ;;; consulted nothing reads them -- as its first goal starts, where the
+  ;;; declaration `$tabled'/2 is among the ones the knowledge base has
+  ;;; (`tabdue'; the HTTP backend's comes with its first answer). THE PREDICATES
+  ;;; ARE MARKED FROM THE FACTS, here, wherever those may have changed under
+  ;;; them: a file read again, a transaction rolled back. 0 where the knowledge
+  ;;; base could not be read
+  (static) (decl) (func coco_tabled_moded ((coco_store * st) (coco_machine * m) (size_t h)) (out int))
+  (func coco_tabled_sync ((coco_store * st) (coco_machine * m)) (out int)
+        ;; the facts' predicate is made where the knowledge base says it is there
+        (let ((size_t fp . #'(? (-> st tabdue) (coco_pred_make st (coco_intern m "$tabled") 2)
+                                (coco_pred_find st (coco_intern m "$tabled") 2)))
+              (size_t n . 0) (size_t hmark . 0) (int ok . 1)
+              (char * on . nil) (size_t was . #'(-> st ntabled)))
+          (set (-> st tabdue) 0)
+          (if (>= fp (-> st npreds)) (if (== was 0) (return 1) (block)))
+          (if (< fp (-> st npreds)) (if (not (coco_pred_ensure st fp)) (block (set (-> st tabdue) 1) (return 0))))
+          (set hmark (-> m heap_len))
+          ;; a predicate a fact names may be made here
+          (if (< fp (-> st npreds))
+              (for ((size_t i . 0)) (< i ($ (coco-pred-at (-> st predp) fp) nclauses)) ((++ i))
+                (if (not (coco_pred_dead (aof (coco-pred-at (-> st predp) fp)) i))
+                    (let ((size_t t . #'(coco_store_get m st (nth i ($ (coco-pred-at (-> st predp) fp) clauses)))) (size_t h . 0))
+                      (if (and (coco_is_callable m t) (== (coco_arity m t) 2))
+                          (block
+                            (set h (coco_deref m (coco_arg m t 0)))
+                            (if (coco_is_callable m h)
+                                (cast void (coco_pred_make st (coco_name_of m h) (coco_arity m h))))))))))
+          (set n (-> st npreds))
+          (set on (cast (char *) (calloc (+ n 1) 1)))
+          (if (== on nil) (block (coco_oom m) (return 0)))
+          (if (< fp n)
+              (for ((size_t i . 0)) (< i ($ (coco-pred-at (-> st predp) fp) nclauses)) ((++ i))
+                (if (not (coco_pred_dead (aof (coco-pred-at (-> st predp) fp)) i))
+                    (let ((size_t t . #'(coco_store_get m st (nth i ($ (coco-pred-at (-> st predp) fp) clauses)))) (size_t h . 0)
+                          (size_t pi . 0))
+                      (if (and (coco_is_callable m t) (== (coco_arity m t) 2))
+                          (block
+                            (set h (coco_deref m (coco_arg m t 0)))
+                            (if (coco_is_callable m h)
+                                (block
+                                  (set pi (coco_pred_find st (coco_name_of m h) (coco_arity m h)))
+                                  (if (< pi n)
+                                      (let ((size_t how . #'(coco_deref m (coco_arg m t 1))))
+                                        (set (nth pi on)
+                                             (cast char (+ (? (coco_tabled_moded st m h) 2 1)
+                                                           (? (and (coco-tag-is ATOM (nth how (-> m heap)))
+                                                                   (== 0 (strcmp (coco_atom_name m (coco_name_of m how)) "subsumptive")))
+                                                              4 0))))))))))))))
+          (set (-> m heap_len) hmark)
+          (for ((size_t i . 0)) (and ok (< i n)) ((++ i))
+            (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) i))))
+              (if (or (!= (nth i on) (cast char 0)) (!= 0 (bitand (-> p pattrs) 131072)))
+                  (set ok (coco_set_tabled st m (-> p name) (-> p arity) (cast int (nth i on)))))))
+          (free on)
+          (return ok)))
+
+  ;;; is H's table one of modes? `'$table_mode'(H, Variant, Moded)', whose third
+  ;;; argument is the atom '' for one with none
+  (static)
+  (func coco_tabled_moded ((coco_store * st) (coco_machine * m) (size_t h)) (out int)
+        (let ((size_t fp . #'(coco_pred_make st (coco_intern m "$table_mode") 3)))
+          (if (or (>= fp (-> st npreds)) (not (coco_pred_ensure st fp))) (return 0))
+          (for ((size_t i . 0)) (< i ($ (coco-pred-at (-> st predp) fp) nclauses)) ((++ i))
+            (if (not (coco_pred_dead (aof (coco-pred-at (-> st predp) fp)) i))
+                (let ((size_t t . #'(coco_store_get m st (nth i ($ (coco-pred-at (-> st predp) fp) clauses)))) (size_t x . 0))
+                  (if (and (coco_is_callable m t) (== (coco_arity m t) 3))
+                      (block
+                        (set x (coco_deref m (coco_arg m t 0)))
+                        (if (and (coco_is_callable m x) (and (== (coco_name_of m x) (coco_name_of m h))
+                                                             (== (coco_arity m x) (coco_arity m h))))
+                            (block
+                              (set x (coco_deref m (coco_arg m t 2)))
+                              (return (not (and (coco-tag-is ATOM (nth x (-> m heap)))
+                                                (== (cast char 0) (nth 0 (coco_atom_name m (coco_name_of m x))))))))))))))
+          (return 0)))
+
   ;;; ---- which predicates a file defined in the knowledge base (4.0.0) ----
   ;;;
   ;;; A CONSULT TAKES WHAT ITS FILE NO LONGER SAYS OUT OF THE KNOWLEDGE BASE
@@ -3874,7 +3969,9 @@
   ;;; `$defs:' first (36 is `$')
   (func coco_kb_private ((const char * name)) (out int)
         (if (!= (cast int (nth 0 name)) 36) (return 0))
-        (return (or (== 0 (strncmp name "$own:" 5)) (== 0 (strncmp name "$defs:" 6)))))
+        (return (or (or (== 0 (strncmp name "$own:" 5)) (== 0 (strncmp name "$defs:" 6)))
+                    ;; what is tabled, and with which modes (5.1.0)
+                    (or (== 0 (strcmp name "$tabled")) (or (== 0 (strcmp name "$table_mode")) (== 0 (strcmp name "$table_update")))))))
 
   ;;; the predicate that says what the file OID defined, or `npreds'
   (static)
@@ -4097,6 +4194,8 @@
                           (set n -1))))))
           (if (and reread (!= oid 0) (>= n 0))
               (coco_consult_forget_rest st m oid (aof seen)))
+          ;; and what the file no longer tables is tabled no more (5.1.0)
+          (if (and reread (!= (-> st ntabled) 0)) (coco_tabled_sync st m))
           ;; what a connection that writes each change where it is made held
           ;; till here, so that what the file still says keeps its rows
           (if (and kept (not ((-> st on_load) st (-> st ctx) 0)))
@@ -6627,7 +6726,12 @@
           (let ((coco_initgoals * top . #'(cast (coco_initgoals *) (-> m ltop))))
             (for ((size_t i . 0)) (< i ($ inits len)) ((++ i))
               (if (== (nth i ($ inits modes)) 1)
-                  (if (== (-> m ldefs) 0)
+                  ;; ...and the program is one process's: a thread's store, or
+                  ;; run_isolated/2's, reads the file for its clauses, and runs
+                  ;; none (5.1.0). Through 5.0.0 a file with `:-
+                  ;; initialization(main, main)' run by `-s' ran itself again
+                  ;; in each thread it started, and that run its threads
+                  (if (or (== (-> m ldefs) 0) (== (-> st isolated) 1))
                       (set (nth i ($ inits modes)) 3)
                     (if (and (!= top nil) (!= top (aof inits)))
                         (block

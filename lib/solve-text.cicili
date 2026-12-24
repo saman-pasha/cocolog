@@ -2588,6 +2588,8 @@
   ;;; (`tools/flow/zero.sh').
   (weak) (cold)
   (func coco_walk ((coco_engine * e) (size_t k) (int tport)) (out int)
+        ;; a row that needs its continuation for something else (5.1.0)
+        (if (!= (-> (-> e m) wop) 0) (return (coco_tab_step e k)))
         (let ((coco_machine * m . #'(-> e m))
               (size_t g . #'(-> e kcall))
               (u32 ga . #'(coco_arity (-> e m) (coco_deref (-> e m) (-> e kcall))))
@@ -2656,6 +2658,7 @@
               (size_t k . #'($ (nth ci (-> e choices)) goals))
               (u64 w . #'(cast u64 ($ (nth ci (-> e choices)) clause_ix)))
               (int tport . 0) (int td . 0) (int r . 0))
+          (if (bitand (>> w 50) 1) (return (coco_tab_retry e ci)))
           (if (-> e trace)
               (let ((coco_tchoice * tc . #'(aof (nth ci (-> e tchoices)))))
                 (set tport (-> tc printr))

@@ -1391,7 +1391,13 @@
     ;; (`coco_syntax_id_term'). Appended.
     (member u64        dict1)
     (member u64        dot1)
-    (member u64        dupkey))
+    (member u64        dupkey)
+    ;; TABLING (5.1.0, lib/solve-table.cicili): which of the rows that hand their
+    ;; goal over because they need its continuation did so (`coco_walk'), 0 for
+    ;; the walks of before; and the machine's tables, a `coco_tables *', null
+    ;; until a tabled predicate is called. Appended.
+    (member int        wop)
+    (member void *     tbl))
 
   ;;; A growable character buffer. The writer builds text in one, the state
   ;;; serialiser builds an encoded machine in one, and the Zigurat backends
@@ -2226,8 +2232,15 @@
   (func coco_fnbag_free_install ((func h ((coco_machine * m))))
         (set coco_fnbag_free_hook h))
 
+  ;;; and the tables' (5.1.0, `coco_tables_free'), which the first of them
+  ;;; installs (`coco_tbl_of')
+  (static) (var func coco_tables_free_hook ((coco_machine * m)))
+  (func coco_tables_free_install ((func h ((coco_machine * m))))
+        (set coco_tables_free_hook h))
+
   (static)
   (func coco_fnbags_free ((coco_machine * m))
+        (if (and (!= (-> m tbl) nil) (!= coco_tables_free_hook nil)) (coco_tables_free_hook m))
         (if (and (> (-> m fnbn) 0) (!= coco_fnbag_free_hook nil)) (coco_fnbag_free_hook m))
         (free (-> m fnb)))
 

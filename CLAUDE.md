@@ -167,9 +167,9 @@ sh tools/cloud/docker-build.sh  # the same two images on a Claude Code session's
   `CICILI` and `ZIGURATIP` explicitly; every `build.sh` defaults to
   `$HOME/cicili` and `$HOME/ZiguratIP`.
 * **A heavy lib file is pieces of one translation unit** (2.16.1):
-  lib/solve.cicili is eight files (the journal went into solve-journal in
-  3.0.0, when the head had grown back to 3 154 lines), lib/kb.cicili four,
-  lib/builtins.cicili four (the clock's since 3.77.0) and lib/term.cicili
+  lib/solve.cicili is nine files (the journal went into solve-journal in
+  3.0.0, when the head had grown back to 3 154 lines; solve-table since 5.1.0), lib/kb.cicili four,
+  lib/builtins.cicili five (the clock's since 3.77.0, the tables' since 5.1.0) and lib/term.cicili
   two, each piece an `impl-`
   generic of its own,
   emitted right after the one before it by cocolog.cicili and by every test
@@ -996,8 +996,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 76 `.pl` cases in `pl_names/1`
--- **83 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 77 `.pl` cases in `pl_names/1`
+-- **84 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -2301,6 +2301,37 @@ a session must keep:
     program's own are the system's errors (test/files/system_kept.pl).
   - A definition a module/2 file gives is every file's, one namespace;
     cocolint's N5 says so of one the module does not export.
+* **A tabled predicate is a row of the engine's** (5.1.0, lib/solve-table.cicili;
+  library/tabling.pl has swipl's clauses; test/tabling.pl, test/files/tabling.pl,
+  shift_reset.pl). Its functor's `bix` names `'$tabled'/8`'s row, so no other call
+  asks anything, and a row that answers -2 hands its goal to `coco_walk` with
+  `m->wop` saying which. `start_tabling/3` runs the clauses as `'$tbl'(G)`; a call
+  met while its table is filled is a `shift/1`, whose continuation
+  (`coco_k_resolve` up to `'$reset_end'`) the table keeps. What a session must keep:
+  - **The tables are the MACHINE's (`m->tbl`), each term in them words of their
+    own memory** (`coco_tw_enc`: a float's, a string's or a big integer's value
+    itself, never its place in a table), so no collection, backtracking or
+    reclamation knows of them, and two variants are the same words. A frozen machine
+    writes them in section `T`, before `K`: a new field of a table goes there.
+    `coco_tbl_*` in term.cicili are the world's NAME tables; the engine's are
+    `coco_tab_*`.
+  - **That a predicate is tabled is the store's**: clauses of `$tabled`/2 and
+    `$table_mode`/3, `coco_kb_private`, from which `coco_tabled_sync` sets
+    `pattrs` (131072 variant, 262144 moded, 524288 subsumptive) and the row. It
+    runs where the clauses change by any road -- a declaration, a fetch, a
+    rollback, a file read again -- through `tabdue`. A process that consulted
+    nothing asks for them once, as for `$own:` (`make schema`: the kb page's
+    first answer carries both).
+  - **`busy` on a table says it is being worked on (1) and that an exception took
+    some of its work (2), which nothing clears but its end**: such a table answers
+    the clauses again, and is thrown away, not completed.
+  - A frame a new construct leaves on the continuation gets its kind in
+    `coco_cont_kind`, or a continuation carries a height of a choice stack that is
+    gone; a machine with a table being filled gives nothing to a split
+    (`coco_split_find`).
+  - **A store that is not the program's drops `initialization(G, main)`**
+    (`isolated` 1: a thread's, run_isolated/2's); libcocolog's is `isolated` 2 and
+    runs it. Through 5.0.0 a `-s` program's main ran again in every thread.
 * **Every builtin is deterministic** (repeat/0, and arg/3, char_type/2 and
   code_type/2 with an argument unbound, aside, below), so a failure-driven loop written
   from habit over one runs it ONCE -- wrong, not slow (`retract(H), fail`
@@ -6498,7 +6529,7 @@ SPKI's contents; `der_wrap(48, K, S)` puts the header back.
 
 ## Tutorials are documentation that runs
 
-`tutorials/` holds 139 files -- `basics/` 13, `library/` 61, `opencv/` 23,
+`tutorials/` holds 140 files -- `basics/` 13, `library/` 62, `opencv/` 23,
 `tensor/` 42 -- and `test/tutorials.pl` runs them all (300 s a lesson, 600 s
 for opencv). **Every claim is a `must/3`**,
 repeated at the bottom of each file so a lesson can be copied anywhere; a
@@ -6577,6 +6608,7 @@ than its cause:
 | `lib/term.cicili`, `term-walk` | cells, the machine, text, names and the heap; `term-walk` binding, the trail, unification, copying, cycles and the standard order |
 | `lib/syntax.cicili` | the reader and the writer, one operator table plus `op/3`'s |
 | `lib/kb.cicili`, `kb-compile`, `kb-pred`, `kb-consult` | the clause store and its five backend hooks (`fetch`, `on_assert`, `on_retract`, `on_dynamic`, `warm`); `kb-compile` compiled clauses, the guards and the environments; `kb-pred` compaction, predicates, the indexes and the update view; `kb-consult` a re-read's order, assert, consult and retract |
+| `lib/solve-table.cicili`, `lib/builtins-table.cicili`, `library/tabling.pl` | `reset/3` and `shift/1`; the machine's tables; what the library asks of them; the declarations and the evaluation (5.1.0) |
 | `lib/solve.cicili`, `solve-journal`, `solve-control`, `solve-gc`, `solve-loop`, `solve-arith`, `solve-text`, `solve-db` | the engine: the builtin table, its vocabulary, every declaration, the recorder and the clocks; `solve-journal` the journal; `solve-control` the continuation, choice points, clause selection, throwing and error text; `solve-gc` the heap collector; `solve-loop` the loop; `solve-arith` unification, type tests and arithmetic; `solve-text` terms built and taken apart and text; `solve-db` output, the database, listing and the dispatcher |
 | `lib/module.cicili`, `lib/sdk.cicili` | the module seam and the SDK an out-of-tree module is written against |
 | `lib/library.cicili` | `use_module`, the library path, directive goals |

@@ -2099,6 +2099,12 @@
                   (coco_sb_put (aof nb) "\n")
                   (coco_out_puts stdout ($ nb s))
                   (coco_sb_free (aof nb))))
+            ;; that it is tabled, before the others (5.1.0): a remark where its
+            ;; table has modes, as swipl's
+            (if (bitand pat 131072)
+                (if (bitand pat 262144) (coco_out_puts stdout "% tabled using answer subsumption\n")
+                  (coco_listing_decl m "table"
+                                     (coco_make2 m "as" pit (coco_new_atom m (? (bitand pat 524288) "subsumptive" "variant"))))))
             (if (bitand pat 8) (coco_listing_decl m "thread_local" pit))
             (if dyn (coco_listing_decl m "dynamic" pit))
             (if (bitand pat 2) (coco_listing_decl m "volatile" pit))
@@ -2112,7 +2118,8 @@
                   (coco_listing_decl m "meta_predicate" mh)))
             (if (and (bitand pat 4) (not (coco_meta_spec_module (-> p pmeta))))
                 (coco_listing_decl m "module_transparent" pit))
-            (if (or dyn (or (bitand dcl 2) (or (bitand pat 15) (!= (-> p pmeta) nil))))
+            (if (or (== (bitand pat 393216) 131072)
+                    (or dyn (or (bitand dcl 2) (or (bitand pat 15) (!= (-> p pmeta) nil)))))
                 (coco_out_puts stdout "\n"))
             (set (-> m heap_len) hmark)
 
@@ -2668,10 +2675,36 @@
   ;;; later goals (`cc_uplace'), and moved after only by
   ;;; `coco_pred_take_over'.
   (func coco_bix_fill ((coco_machine * m) (coco_store * st) (u64 nid) (u32 n)) (out u32)
+        ;; a tabled predicate's calls are a row's, which makes them
+        ;; start_tabling/3's (5.1.0, `coco_tabled_go')
+        (if (coco_pred_tabled st nid n)
+            (return (cast u32 (+ (coco_builtin_index m (coco_intern m "$tabled") 8) 2))))
         (let ((int row . #'(coco_builtin_index m nid n)))
           (if (< row 0) (return 1))
           (if (coco_pred_taken st nid n) (return 1))
           (return (cast u32 (+ row 2)))))
+
+  ;;; NAME/N TABLED, OR NO MORE (5.1.0; lib/solve-table.cicili): the bits on
+  ;;; its predicate, and what its functor and every compiled body knew of it
+  ;;; forgotten, as a call is a row's now or a plain one's again. An atom has no
+  ;;; functor: the module seam asks of one (`coco_module_call')
+  (func coco_set_tabled ((coco_store * st) (coco_machine * m) (u64 name) (u32 arity) (int on)) (out int)
+        (let ((size_t pi . #'(coco_pred_make st name arity)) (int bits . 0))
+          (if (>= pi (-> st npreds)) (return 0))
+          (if (!= on 0)
+              (set bits (+ 131072 (+ (? (== (bitand on 3) 2) 262144 0) (? (!= (bitand on 4) 0) 524288 0)))))
+          (if (== (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 917504) bits) (return 1))
+          (coco-note-change pi 0 0)
+          (set ($ (coco-pred-at (-> st predp) pi) pattrs)
+               (bitor (- ($ (coco-pred-at (-> st predp) pi) pattrs) (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 917504)) bits))
+          (set (-> st ntabled) (+ (-> st ntabled) 1))
+          (if (> arity 0)
+              (let ((u64 f . #'(coco_functor_id m name arity)))
+                (if (-> m oom) (return 0))
+                (set ($ (nth f (-> m functors)) bix) 0)
+                (set ($ (nth f (-> m functors)) fgen) 0)))
+          (coco_code_forget_all st)
+          (return 1)))
 
   ;;; THE PROGRAM TAKES PI OVER (3.1.0; `coco_assert_own'): the predicate is
   ;;; the program's alone from now on. KIND 1, a builtin's name, one

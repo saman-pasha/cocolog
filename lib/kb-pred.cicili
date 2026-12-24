@@ -797,6 +797,18 @@
         (if ($ (coco-pred-at (-> st predp) pi) loaded)
             (return ($ (coco-pred-at (-> st predp) pi) nclauses)))
         (if (not (coco_pred_ensure st pi)) (return 0))
+        ;; THE KNOWLEDGE BASE'S FIRST ANSWER SAID THAT SOME ARE TABLED (5.1.0,
+        ;; HTTP's): where this one is, its call is not a plain predicate's, and
+        ;; is taken again as what it is (`coco_fetch_error''s first question)
+        (if (-> st tabdue)
+            (block
+              (if (not (coco_tabled_sync st (cast (coco_machine *) (-> st name_m))))
+                  (block (set (-> st tabcall) (+ pi 1))
+                         (set ($ (coco-pred-at (-> st predp) pi) loaded) 0) (return 0)))
+              (if (!= 0 (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 131072))
+                  (block (set (-> st tabcall) (+ pi 1))
+                         (set ($ (coco-pred-at (-> st predp) pi) loaded) 0)
+                         (return 0)))))
         (return ($ (coco-pred-at (-> st predp) pi) nclauses)))
 
   ;;; THE COUNT THE STEP TESTS (2.11.3): a predicate read already answers

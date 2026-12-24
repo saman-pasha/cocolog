@@ -268,7 +268,7 @@
               (let ((void * was . #'(uselocale host_loc)))
                 (coco_store_init (aof (-> c st)))
                 ;; its halt is its own, and runs no hook of the process's
-                (set ($ (-> c st) isolated) 1)
+                (set ($ (-> c st) isolated) 2)
                 (if (> ($ o stack_limit) 0) (set ($ (-> c m) slimit) (cast i64 ($ o stack_limit))))
                 (set (-> c owner) (pthread_self))
                 (if (not ($ opts local))

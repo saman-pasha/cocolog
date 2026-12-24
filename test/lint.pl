@@ -493,9 +493,8 @@ the_findings(Agent) :-
     findall(W, ( member(L, PLines), L \== [], atom_codes(LA, L), atomic_list_concat(Parts, ' ', LA), Parts = [First|_], sh_join(['S1 [', First, ']'], W) ), PatWants),
     %% D1 IS NOT IN THIS LIST ANY MORE. The rule retired with the divergence
     %% it named: a directive is a goal now, and an unsupported one is
-    %% reported at load time rather than aborting the consult. What is left
-    %% of that row is D2 -- `:- table p/1.' does not PARSE -- which is an S1
-    %% pattern and comes in through `card --patterns' above.
+    %% reported at load time rather than aborting the consult. What was left
+    %% of that row, D2 -- `:- table p/1.' -- went with tabling (5.1.0).
     %% NOR IS RULE A1 (2.0.0), with the silent wrap at 2^60 it warned of:
     %% integers are 64 bits and a result past them raises; nor the card's
     %% trap A1's pattern (2.2.1), which could not tell `log(A, B)' from a

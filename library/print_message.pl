@@ -493,6 +493,9 @@ message_to_string(Term, Str) :-
     [ '$~w was not bound by a previous query'-[Var] ].
 '$pm_iso_message'(existence_error(matching_rule, Goal)) -->
     [ 'No rule matches ~p'-[Goal] ].
+'$pm_iso_message'(existence_error(reset, Ball)) -->
+    { compound(Ball), functor(Ball, '$tbl', 2) }, !,
+    [ 'Tabling dependency error' ].
 '$pm_iso_message'(existence_error(Type, Object)) -->
     [ '~w `~p'' does not exist'-[Type, Object] ].
 '$pm_iso_message'(existence_error(Type, Object, In)) -->

@@ -5,8 +5,8 @@ again rather than to look finished.
 
 ## Done and tested
 
-`make test` ends `red: 0` over **83 case lines** — seven `.cicili` binaries
-and seventy-six Prolog scripts, each line with its seconds. The database
+`make test` ends `red: 0` over **84 case lines** — seven `.cicili` binaries
+and seventy-seven Prolog scripts, each line with its seconds. The database
 suites **skip** rather than fail when there is no server, because "no server
 here" and "the backend is wrong" are different findings, so **count the
 SKIPs**: `red: 0` is printed over a run where nothing happened just as
@@ -86,6 +86,7 @@ happily as over a real one.
 | `test/turns.pl` | a suspended machine's turns answer what `run` answers, whatever `--steps` is, with a `findall/3`, a `forall/2`, an `aggregate_all/3`, a `with_output_to/2` or a fenced goal in them, and write once (4.2.1) |
 | `test/writers.pl` | several sessions that write one predicate at the same moment, over an embedded store and a server (4.3.0): a hundred facts are a hundred, forty jobs are done once each, a counter counts every one, forty visitors' orders are there; a commit that another session was before is refused by name and held until the rollback, and its turn is made again; the clauses' order is a model's; a file consulted again writes the clauses that changed |
 | `test/dicts.pl` | dicts where swipl has nothing to compare with (5.0.0): a dict through a channel, a thread, a task, an isolated run and a global; a goal typed at `query` and the toplevel expanded; a load's reports; the four files held to swipl run again under a collection every 2000 cells, a freeze at each and with no environments, to the same text; one dict written by two processes that met its keys in opposite orders, in the same bytes; machines stopped at every 1, 3 and 40 inferences |
+| `test/tabling.pl` | tabling and continuations where swipl has nothing to compare with (5.1.0): random programs against a fixpoint worked out bottom up, under a collection every 2000 cells and a freeze at each; an exception caught inside an evaluation; the tables of tasks, threads and an isolated run; a continuation of a hundred thousand frames; a `-s` program's main run once whatever threads it starts; machines stopped every 3, 40 and 2000 inferences while their tables are filled; what a second process finds tabled, embedded, over the wire and over HTTP |
 | `test/standby.pl` | an embedded store and its standby in step at every commit (3.82.0), the takeover, the refusals; two threads that write at once (4.2.1) |
 
 ### The suite is Prolog files now, one process a case, and no shell at all
@@ -28631,6 +28632,57 @@ promoted, and that stops the old primary. One that does not answer stops the com
 
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
+
+## Tabling, and delimited continuations (5.1.0)
+
+**`:- table p/2.` TABLES**, as swipl's does. A call of a tabled predicate has a table, one for each variant of the call, that
+holds its answers, each once; a call met again while its table is being filled waits for the answers instead of running
+the clauses again. So a left recursion ends, a grammar may be left recursive, and `fib/2` written as it is defined is
+linear. The modes (`sp(_, _, min)`, `max`, `first`, `last`, `sum`, `-`, `lattice(PI)`, `po(PI)`, `index`), `as
+subsumptive`, `private`, `shared` and `opaque`, `untable/1`, `tnot/1`, `current_table/2` and the `abolish_*` family are
+there; `table/1` is a goal too. **`reset/3`, `shift/1`, `shift_for_copy/1` and `call_continuation/1`** are what it stands on,
+swipl's delimited continuations, and a program's to use: effect handlers, iterators, a coroutine in four lines.
+
+**HOW** (lib/solve-table.cicili, lib/builtins-table.cicili, library/tabling.pl). It is swipl's own way: the clauses run
+once each, and where one calls a table that is being filled, what is left of the clause -- a continuation -- is kept with
+that table and run for each answer that comes, until none of the tables that wait for one another has an answer some
+continuation has not seen. A continuation is a term here, since the engine's own continuation is one: shift/1 reads the
+chain up to the marker reset/3 pushed. A cut in it goes back to where the continuation is called, a catch/3 it stood in
+is put round it again. The step loop is untouched: a tabled predicate's functor names the row of `'$tabled'/8`, as a
+builtin's names its own, and no other call asks anything.
+
+**WHOSE A TABLE IS.** The machine's: a library(thread) thread, a green task and run_isolated/2 fill their own. That a
+predicate is tabled is the knowledge base's (`$tabled`/2 and `$table_mode`/3, which no listing shows): a process that
+consulted nothing tables it, a file read again that no longer says so does not, and a rollback takes a goal's table/1
+back. **A frozen machine carries its tables** (section `T`), the half filled ones too: a turn may end anywhere in an
+evaluation. A machine that is filling a table gives no choice point to a split. **`make schema` after the update**:
+parsi/03-pages.parsi's kb page names what is tabled in its first answer, and over HTTP with an older page a second process
+finds it out at the predicate's own fetch only.
+
+**A TABLE THAT AN EXCEPTION ENDED** is thrown away and filled again at the next call, and one that waited for it is given
+up with it. The exception may be caught inside another evaluation, which then goes on; the table that lost work runs its
+clauses again there and then, and is thrown away at the end if it is not known to be whole.
+
+**FOUND ON THE WAY**, each in every release until this one:
+
+- **A `-s` program with `:- initialization(main, main).` ran itself again in every thread it started.** A thread loads the
+  program's files into a store of its own, and its load ran the main as the first load does -- which started threads. The
+  same in run_isolated/2 and in a pool's request. A store that is not the program's drops the goal.
+- The first call of an autoloaded library's meta-predicate was made without the module its arguments are to have.
+- `Arguments are not sufficiently instantiated` was said for uninstantiation_error(X) as well; it is
+  `Uninstantiated argument expected, found X`, as swipl's.
+
+What is not swipl's is in COMPAT.md; what is left out, in NOTDONE.md. cocolint's rule D2 is gone: the card has 20 rows.
+
+CHECKED. test/files/tabling.pl (124 lines) and shift_reset.pl (47), by both systems, byte for byte. test/tabling.pl
+(new), 57 checks: 250 random programs whose tabled predicates call one another, against a fixpoint worked out bottom up,
+again under a collection every 2000 cells, through a freeze at each, and going on from the freeze's form; and, by hand,
+seeds 1 to 2500, and 400 programs with exceptions thrown and caught inside the evaluations. Machines stopped every 3, 40
+and 2000 inferences and taken up again; a second process, embedded, over the wire and over HTTP. Lesson 65 runs in swipl
+too. The times beside swipl 9.0.4, one run each, over a graph of 2 000 nodes: a left recursive path/2 from one node 3 ms
+(swipl 31), a right recursive one, which fills 2 000 tables, 8.8 s (9.4); fib(3000) 14 ms (30). The untraced engine runs 5.0.0's instructions
+(`tools/flow/zero.sh`: naive reverse +0.003 %, queens +0.001 %, lookup -0.001 %); a start
+runs 0.06 % more, 39.76 million.
 
 ## Dicts, and a string before an atom (5.0.0)
 

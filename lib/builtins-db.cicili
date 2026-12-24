@@ -2428,6 +2428,11 @@
           ;; every ISO predicate is swipl's, so the table says which
           (if (and sw (bitand fl 32)) (coco-pp-add "iso"))
           (coco-pp-add "defined")
+          ;; ...and how it is tabled (5.1.0)
+          (if (and (!= p nil) (!= 0 (bitand (-> p pattrs) 131072)))
+              (block (coco-pp-add "tabled")
+                     (set (nth n v) (coco_make1 m "tabled" (coco_new_atom m (? (bitand (-> p pattrs) 524288) "subsumptive" "variant"))))
+                     (++ n)))
           (return (coco_m_unify e (coco_m_arg e g 1) (coco_m_list e v n)))))
 
   ;;; '$pred_impl'(Head, Module), implementation_module(M) of

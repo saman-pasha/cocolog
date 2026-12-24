@@ -62,6 +62,7 @@
   (import "../lib/solve-arith.cicili")
   (import "../lib/solve-text.cicili")
   (import "../lib/solve-db.cicili")
+  (import "../lib/solve-table.cicili")
 
   (decl-term)   (impl-term) (impl-term-walk)
   (decl-syntax) (impl-syntax)
@@ -69,6 +70,7 @@
   (decl-kb)     (impl-kb) (impl-kb-compile) (impl-kb-pred) (impl-kb-consult)
   (decl-solve)  (impl-solve) (impl-solve-journal) (impl-solve-control) (impl-solve-gc)
                 (impl-solve-loop) (impl-solve-arith) (impl-solve-text) (impl-solve-db)
+                (impl-solve-table)
 
   (var int failures . 0)
 

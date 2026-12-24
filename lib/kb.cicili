@@ -1877,7 +1877,9 @@
     ;; 1 FOR AN ISOLATED RUN'S STORE (3.71.0, `coco_m_run_isolated': a
     ;; library(thread) thread's, run_isolated/2's), whose halt ends the run
     ;; and not the process, and so runs no at_halt/1 hook -- a green task
-    ;; of a world inside the run halts over this store too. Appended.
+    ;; of a world inside the run halts over this store too. 2 for the store of
+    ;; a C program's own cocolog (5.1.0), which runs a file's
+    ;; initialization(G, main), as neither of those two does. Appended.
     (member int          isolated)
     ;; THE LIBRARIES' NAMES THE PROGRAM DEFINED FOR ITSELF (4.0.0, `taken'
     ;; 2, beside NTAKEN's builtins): how many; a bit for each name of
@@ -1945,7 +1947,16 @@
     ;; there is none, is kept for this thread's fetch of NAME/ARITY; asked again
     ;; with NAME 0 once the fetch is over. Null where a fetch asks for itself.
     ;; Appended
-    (member func ask ((coco_store * st) (void * ctx) (u64 name) (u32 arity)) (out int)))
+    (member func ask ((coco_store * st) (void * ctx) (u64 name) (u32 arity)) (out int))
+    ;; HOW MANY TIMES A PREDICATE OF IT WAS TABLED (5.1.0, `coco_set_tabled'): 0
+    ;; in nearly every store, which is all the questions about a call ask first.
+    ;; Appended
+    (member size_t    ntabled)
+    ;; ...that the knowledge base says some are, and which has not been read
+    ;; (`coco_tabled_sync'); and the predicate, its place plus one, whose first
+    ;; call found it out in the middle (HTTP, `coco_pred_ready')
+    (member int       tabdue)
+    (member size_t    tabcall))
 
   ;; (`with-load-paused')
   (decl) (func coco_load_pause ((coco_store * st)) (out coco_store *))
@@ -3094,6 +3105,14 @@
   ;;; Whether the store's NAME/ARITY is one a program file took over
   ;;; (`taken', 3.1.0): 0 at once while none is.
   (decl) (func coco_pred_taken ((coco_store * st) (u64 name) (u32 arity)) (out int))
+  ;;; IS NAME/ARITY TABLED (5.1.0, `pattrs' 131072): its calls are
+  ;;; start_tabling/3's, by the row `coco_bix_fill' gives its functor. And it made
+  ;;; one, ON 1, or 2 with modes (262144 too), 4 more for one `as subsumptive'
+  ;;; (524288); or none, 0
+  (decl) (func coco_pred_tabled ((coco_store * st) (u64 name) (u32 arity)) (out int))
+  (decl) (func coco_set_tabled ((coco_store * st) (coco_machine * m) (u64 name) (u32 arity) (int on)) (out int))
+  (decl) (func coco_tabled_sync ((coco_store * st) (coco_machine * m)) (out int))
+  (decl) (func coco_consult_extra ((coco_store * st) (coco_machine * m) (size_t t)) (out int))
 
   ;;; WHAT current_predicate/1 ANSWERS OF NID/N NAMED WHOLE (3.31.0), and so
   ;;; a read's `:- if(current_predicate(Name/Arity))': 1 for a predicate the
@@ -3243,6 +3262,12 @@
 
   (func coco_import_install ((func h ((coco_store * st) (coco_machine * m) (size_t goal))))
         (set coco_import_hook h))
+
+  (func coco_pred_tabled ((coco_store * st) (u64 name) (u32 arity)) (out int)
+        (if (== (-> st ntabled) 0) (return 0))
+        (let ((size_t pi . #'(coco_pred_find st name arity)))
+          (if (>= pi (-> st npreds)) (return 0))
+          (return (? (!= 0 (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 131072)) 1 0))))
 
   (func coco_pred_taken ((coco_store * st) (u64 name) (u32 arity)) (out int)
         (if (== (-> st ntaken) 0) (return 0))

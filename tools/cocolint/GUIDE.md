@@ -152,23 +152,23 @@ and so is one with no reason.
 | **C2** | HARD | one name defined in two of the files named, when they are declared one program; off by default, see below | one definition |
 | **U1** | WARN | an acknowledgement that excuses nothing: its finding has gone from the line it covers, or it gives no reason | delete it, or say why after `--` |
 
-S1's six forms are rows of the dialect card, `traps.jsonl`, each with
+S1's four forms are rows of the dialect card, `traps.jsonl`, each with
 a `pattern`. `tool.sh card --patterns` prints the terms.
 
 | row | the SWI reflex | cocolog | why |
 |---|---|---|---|
-| D2 | `:- table p/2.` | delete it, and write `p/2` to end untabled | there is no tabling: the directive parses, as swipl's, and `table/1` is an unknown procedure, reported as the load goes on |
 | C2 | `error(T, context(_,_))` | `error(T, _)` | a refusal (a library found and refused, a module's own failure) is `error(cocolog_error(Text), _)`, a missing file swipl's `existence_error(source_sink, Spec)` since 3.4.0, both with the context unbound, and the house style puts a bare `Name/Arity` second |
 | L1 | `'[|]'` | `'.'/2` or `[_|_]` | a list cell is `'.'/2` |
 | X3 | `freeze/2` `dif/2` `when/2` | write it out | not written yet: the first call is an unknown procedure (`call_with_inference_limit/3` is swipl's since 3.73.0, `predsort/3` since 3.76.0) |
 | P1 | `current_prolog_flag(occurs_check, B)` | do not branch on a flag | twenty-one flags answer — `executable`, `argv`, `os_argv`, `double_quotes`, `text_units`, since 2.0.0 `bounded`, `max_integer`, `min_integer`, `max_tagged_integer`, `min_tagged_integer`, since 2.2.2 the four float flags and `float_min`, `float_max`, `float_max_integer`, since 2.16.0 `verbose`, since 3.15.0 `optimise_unify`, since 3.32.0 `stack_limit` and since 3.71.0 `exit_status` — and, since 4.10.0, whatever the program made (`create_prolog_flag/3`, `set_prolog_flag/2` of a new name); every other one of swipl's FAILS |
 
-The card has eighteen more rows that inform the prompt rather than the
+The card has sixteen more rows that inform the prompt rather than the
 linter — row T1 on probing a library as a goal, Z1 on the page budget, the
 PROMPT rows on determinism, `**` staying an integer, what a load-time goal
 writes under `-s` (H2), and the like. `tool.sh card --card` prints the card
 whole. (Row H1, a halt inside a `findall` or a `forall`, is retired: since
-3.57.0 that halt ends the process, as swipl's.)
+3.57.0 that halt ends the process, as swipl's. So is D2, `:- table p/2.`:
+cocolog tables as swipl does since 5.1.0.)
 
 ### C2 and the manifest
 

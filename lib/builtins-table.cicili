@@ -1,0 +1,168 @@
+;;;; cocolog -- tabling: what library(tabling) asks of the machine's tables
+;;;
+;;; A PIECE OF THE BUILTINS MODULE (5.1.0), emitted by cocolog.cicili after
+;;; builtins-dict and before builtins-db; the rows are lib/builtins.cicili's,
+;;; and the tables lib/solve-table.cicili's.
+;;;
+;;;     '$tbl_variant'(+Goal, +Moded, -Id, -What, -Skel)   the table of a call
+;;;     '$tbl_enter'(+Id, -Now), '$tbl_ran'(+Id)           work on one, begun and ended
+;;;     '$tbl_answer'(+Id, +Skel, +Moded, +New, -R)        an answer of it
+;;;     '$tbl_suspend'(+Id, +Work)                         who waits for its answers
+;;;     '$tbl_complete'(+Id, -What)                        whether it is complete now
+;;;     '$tbl_count'(+Id, -N), '$tbl_abolish'(+Id), '$tbl_list'(-Tables)
+;;;     '$tbl_facts'(+Head, +Moded, +Clauses)              what table/1 keeps
+;;;     '$tbl_is'(+Head, -Moded)                           whether Head is tabled
+
+(generic impl-builtins-table
+  ()
+
+  ;; a global's value, b_setval/2's (lib/builtins-db.cicili)
+  (static) (decl) (func coco_gvb_value ((coco_machine * m) (u64 name)) (out size_t))
+
+  ;;; an answer that is no table's: short of memory, a cyclic term, no space
+  (static)
+  (func coco_tb_bad ((coco_engine * e) (int r) (size_t t)) (out int)
+        (cond
+          ((== r -1) (return (coco_m_type_error e "acyclic_term" t)))
+          ((== r -2) (return (coco_m_resource_error e "private_table_space")))
+          (#t (return (coco_m_resource_error e "memory"))))
+        (return 0))
+
+  ;;; argument I of G, a table's number
+  (static)
+  (func coco_tb_id ((coco_engine * e) (size_t g) (u32 i)) (out i64)
+        (let ((i64 id . -1))
+          (if (not (coco_m_int e (coco_m_arg e g i) (aof id))) (return -1))
+          (return id)))
+
+  ;;; where the evaluation stands: `$tbl_comp', or -1
+  (static)
+  (func coco_tb_now ((coco_machine * m)) (out i64)
+        (let ((size_t v . #'(? (== (-> m gvb_len) 0) 0 (coco_gvb_value m (coco_intern m "$tbl_comp")))))
+          (if (== v 0) (return -1))
+          (set v (coco_deref m v))
+          (return (? (coco-is-int (nth v (-> m heap))) (coco_int_val m (nth v (-> m heap))) -1))))
+
+  (func coco_b_tbl_variant ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (i64 id . -1) (int st . 0) (size_t skel . 0) (i64 moded . 0)
+              (int r . 0))
+          (cast void (coco_m_int e (coco_m_arg e g 1) (aof moded)))
+          (set r (coco_tab_variant m (coco_m_arg e g 0) (coco_tb_now m) (cast int moded) (aof id) (aof st) (aof skel)))
+          (if (!= r 1) (return (coco_tb_bad e r (coco_m_arg e g 0))))
+          (return (and (coco_m_unify e (coco_m_arg e g 2) (coco_m_new_int e id))
+                       (and (coco_m_unify e (coco_m_arg e g 3) (coco_m_new_int e (cast i64 st)))
+                            (coco_m_unify e (coco_m_arg e g 4) skel))))))
+
+  (func coco_b_tbl_enter ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (i64 v . 0)
+              (int r . #'(coco_tab_enter (coco_m_machine e) (coco_tb_id e g 0) (coco_tb_now (coco_m_machine e)) (aof v))))
+          (cast void m)
+          (if (== r 0) (return (coco_m_resource_error e "memory")))
+          (if (!= r 1) (return 0))
+          (return (coco_m_unify e (coco_m_arg e g 1) (coco_m_new_int e v)))))
+
+  (func coco_b_tbl_ran ((coco_engine * e) (size_t g)) (out int)
+        (coco_tab_ran (coco_m_machine e) (coco_tb_id e g 0))
+        (return 1))
+
+  ;;; R: 0 there already, 1 added, 2 added and there can be no other, old(V) a
+  ;;; table of modes has one of that variant, whose value is V. NEW 1 puts Moded
+  ;;; in V's place
+  (func coco_b_tbl_answer ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (int all . 0) (size_t old . 0) (i64 rep . 0) (int r . 0)
+              (size_t none . #'(cast size_t -1)))
+          (set old none)
+          (cast void (coco_m_int e (coco_m_arg e g 3) (aof rep)))
+          (set r (coco_tab_answer m (coco_tb_id e g 0) (coco_m_arg e g 1) (coco_m_arg e g 2) (cast int rep) (aof all) (aof old)))
+          (if (== r -4) (return 0))
+          (if (== r -2) (return (coco_tb_bad e -1 (coco_m_arg e g 1))))
+          (if (== r -3) (return (coco_tb_bad e -2 0)))
+          (if (or (< r 0) (-> m oom)) (return (coco_m_resource_error e "memory")))
+          (if (and (== r 0) (!= old none))
+              (return (coco_m_unify e (coco_m_arg e g 4) (coco_make1 m "old" old))))
+          (return (coco_m_unify e (coco_m_arg e g 4) (coco_m_new_int e (? all 2 (cast i64 r)))))))
+
+  (func coco_b_tbl_suspend ((coco_engine * e) (size_t g)) (out int)
+        (let ((int r . #'(coco_tab_suspend (coco_m_machine e) (coco_tb_id e g 0) (coco_m_arg e g 1))))
+          (if (== r -4) (return 0))
+          (if (== r -2) (return (coco_tb_bad e -1 (coco_m_arg e g 1))))
+          (if (!= r 1) (return (coco_m_resource_error e "memory")))
+          (return 1)))
+
+  ;;; What: 0 its answers are there, 1 its evaluation goes on with an older call's
+  (func coco_b_tbl_complete ((coco_engine * e) (size_t g)) (out int)
+        (let ((int r . #'(coco_tab_complete (coco_m_machine e) (coco_tb_id e g 0))))
+          (if (== r -1) (return 0))
+          (if (== r -2) (return (coco_m_resource_error e "memory")))
+          (return (coco_m_unify e (coco_m_arg e g 1) (coco_m_new_int e (? (== r 1) 0 1))))))
+
+  (func coco_b_tbl_count ((coco_engine * e) (size_t g)) (out int)
+        (return (coco_m_unify e (coco_m_arg e g 1)
+                              (coco_m_new_int e (coco_tab_count (coco_m_machine e) (coco_tb_id e g 0))))))
+
+  (func coco_b_tbl_abolish ((coco_engine * e) (size_t g)) (out int)
+        (coco_tab_abolish e (coco_tb_id e g 0))
+        (return 1))
+
+  ;;; t(Variant, Id, State) of each, 2 for one that is complete
+  (func coco_b_tbl_list ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (coco_tables * tb . #'(cast (coco_tables *) (-> (coco_m_machine e) tbl)))
+              (size_t l . #'(coco_m_nil e)))
+          (if (!= tb nil)
+              (for ((size_t i . #'(-> tb n))) (and (> i 0) (not (-> m oom))) ((-- i))
+                (let ((size_t gl . 0) (i64 id . 0) (int st . 0) (size_t xs [3]))
+                  (if (coco_tab_at m (- i 1) (aof gl) (aof id) (aof st))
+                      (block
+                        (if (== gl (cast size_t -1)) (return (coco_m_resource_error e "memory")))
+                        (set (nth 0 xs) gl)
+                        (set (nth 1 xs) (coco_m_new_int e id))
+                        (set (nth 2 xs) (coco_m_new_int e (cast i64 st)))
+                        (set l (coco_m_cons e (coco_make m "t" 3 xs) l)))))))
+          (if (-> m oom) (return (coco_m_resource_error e "memory")))
+          (return (coco_m_unify e (coco_m_arg e g 0) l))))
+
+  ;;; HEAD TABLED, Moded 1 or 2, by the facts CLAUSES, a list: the file's own
+  ;;; where a directive of it is running (`coco_consult_extra'), asserted
+  ;;; anywhere else; or, 0, tabled no more, its facts gone. A predicate of a
+  ;;; library's is the library's
+  (func coco_b_tbl_facts ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t h . #'(coco_deref (coco_m_machine e) (coco_m_arg e g 0)))
+              (size_t l . #'(coco_deref (coco_m_machine e) (coco_m_arg e g 2))) (i64 how . 0) (int ok . 1)
+              (const char * names [3]))
+          (set (nth 0 names) "$tabled") (set (nth 1 names) "$table_mode") (set (nth 2 names) "$table_update")
+          (cast void (coco_m_int e (coco_m_arg e g 1) (aof how)))
+          (with-green-write e
+            (block
+              ;; dynamic, so that another process learns of them with the other
+              ;; declarations, and discontiguous, as each directive gives its own
+              (if (!= how 0)
+                  (for ((int i . 0)) (and ok (< i 3)) ((++ i))
+                    (let ((size_t pi . #'(coco_pred_find (-> e st) (coco_intern m (nth i names)) (cast u32 (+ i 2)))))
+                      (if (or (>= pi ($ (cof (-> e st)) npreds))
+                              (not ($ (coco-pred-at ($ (cof (-> e st)) predp) pi) dynamic)))
+                          (block
+                            (set ok (== 1 (coco_decl_pi (-> e st) m (coco_intern m (nth i names)) (cast u32 (+ i 2)) 0)))
+                            (if ok (cast void (coco_decl_pi (-> e st) m (coco_intern m (nth i names)) (cast u32 (+ i 2)) 1))))))))
+              (while (and ok (coco_is_cons m l))
+                (let ((int r . #'(coco_consult_extra (-> e st) m (coco_arg m l 0))))
+                  (if (== r -1) (set r (coco_assert (-> e st) m (coco_arg m l 0) 1)))
+                  (set ok (== r 1))
+                  (set l (coco_deref m (coco_arg m l 1)))))
+              (if ok (set ok (coco_set_tabled (-> e st) m (coco_name_of m h) (coco_arity m h) (cast int how))))))
+          (if (-> m oom) (return (coco_m_resource_error e "memory")))
+          (if (not ok)
+              (return (? (!= (nth 0 ($ (cof (-> e st)) fetch_err)) (cast char 0)) (coco_fetch_error e)
+                         (coco_m_resource_error e "knowledge_base"))))
+          (return 1)))
+
+  ;;; Head's predicate tabled: Moded 1, or 2 with modes. Fails for one that is not
+  (func coco_b_tbl_is ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t h . #'(coco_deref (coco_m_machine e) (coco_m_arg e g 0)))
+              (coco_store * st . #'(-> e st)) (size_t pi . 0) (int at . 0))
+          (if (not (coco_is_callable m h)) (return 0))
+          (if (not (coco_pred_tabled st (coco_name_of m h) (coco_arity m h))) (return 0))
+          (set pi (coco_pred_find st (coco_name_of m h) (coco_arity m h)))
+          (set at ($ (coco-pred-at (-> st predp) pi) pattrs))
+          (return (coco_m_unify e (coco_m_arg e g 1) (coco_m_new_int e (? (!= 0 (bitand at 262144)) 2 1))))))
+
+  ) ; impl-builtins-table

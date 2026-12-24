@@ -251,6 +251,7 @@
   (import "./lib/solve-arith.cicili")
   (import "./lib/solve-text.cicili")
   (import "./lib/solve-db.cicili")
+  (import "./lib/solve-table.cicili")
   (import "./lib/module.cicili")
   (import "./lib/files.cicili")
   (import "./lib/lists.cicili")
@@ -264,6 +265,7 @@
   ;; stamp_date_time/3, date_time_stamp/2 and format_time/3,4 (3.77.0)
   (import "./lib/builtins-time.cicili")
   (import "./lib/builtins-dict.cicili")
+  (import "./lib/builtins-table.cicili")
   (import "./lib/builtins-db.cicili")
   ;; the names cocolog's own modules are loaded for on a first call, a
   ;; table library.cicili's autoload reads (3.66.0)
@@ -286,12 +288,13 @@
   (decl-kb)     (impl-kb) (impl-kb-compile) (impl-kb-pred) (impl-kb-consult)
   (decl-solve)  (impl-solve) (impl-solve-journal) (impl-solve-control) (impl-solve-gc)
                 (impl-solve-loop) (impl-solve-arith) (impl-solve-text) (impl-solve-db)
+                (impl-solve-table)
   (decl-module) (impl-module)
   (decl-files)  (impl-files)
   (decl-lists)  (impl-lists)
   (decl-apply)  (impl-apply)
   (decl-builtins) (impl-builtins) (impl-builtins-format) (impl-builtins-time)
-                  (impl-builtins-dict) (impl-builtins-db)
+                  (impl-builtins-dict) (impl-builtins-table) (impl-builtins-db)
   ;; the library loader sits above the module layer it registers into
   (decl-library) (impl-library)
   ;; ...and the half that needs an engine comes after there is one
@@ -504,7 +507,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "5.0.0"))
+  (func coco_version_text () (out const char *) (return "5.1.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"

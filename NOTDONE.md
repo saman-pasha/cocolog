@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 5.0.0, 2026-12-24.
+As of cocolog 5.1.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -49,8 +49,17 @@ that entry has the detail.
   clause the file gave last time, so the helper is there after every other read.
   current_predicate/1 and predicate_property/2 do not count such a clause; a call
   would have to ask at every step.
-- **Tabling.** `:- table p/2.` is an unknown procedure, after which a left-recursive
-  p/2 runs until it is stopped.
+- **What swipl's tabling has and cocolog's has not** (5.1.0).
+  - Undefined answers: a `tnot/1` that depends on its own answer raises
+    `representation_error(well_founded_semantics)`, and there is no `undefined/0`.
+    swipl keeps each answer's condition and settles it as the tables complete.
+  - Tables that follow the facts they were made from (`incremental`, `monotonic`),
+    limits on answers and on the size of a call (`max_answers(N)`,
+    `subgoal_abstract(N)`), one table for several threads (`shared` is taken and is
+    each thread's own), and the tries themselves (`trie_new/1` and its kin).
+  - A machine that is filling a table gives no part of its search away to a split,
+    and an evaluation holds its tables in memory: nothing puts them on a disk but a
+    turn's end.
 - **Attributed variables**, and `freeze/2`, `dif/2` and `when/2` with them; and the
   recorded database (`recorda/2,3`, `recorded/2,3`, `erase/1`).
 - **Options of read_term/2 that are taken and have no effect**: `back_quotes(B)`,
