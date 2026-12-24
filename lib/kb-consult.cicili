@@ -1582,6 +1582,16 @@
               (int kind . #'(coco_pred_owned st nid (+ (coco_arity m t) k))))
           (if (== kind 0) (return t))
           (if (== kind 1) (return (coco_make2 m ":" (coco_new_atom m "system") t)))
+          ;; ONE NO LIBRARY HERE DEFINES IS THE PROGRAM'S ALONE (4.5.0): swipl's
+          ;; library has it, cocolog's not, and the program gives it -- a shim,
+          ;; as `is_dict/1' was. Through 4.4.0 a library that calls it was told
+          ;; `Unknown procedure: '$system:is_dict'/1'
+          (let ((size_t kp . #'(coco_pred_kept st m nid (+ (coco_arity m t) k))))
+            (if (or (>= kp (-> st npreds))
+                    (and (== (coco_pred_live (aof (coco-pred-at (-> st predp) kp))) 0)
+                         (and (not ($ (coco-pred-at (-> st predp) kp) dynamic))
+                              (not ($ (coco-pred-at (-> st predp) kp) declared)))))
+                (return t)))
           (let ((size_t h . #'(coco_kept_head m t)))
             (return (? (== h 0) t h)))))
 
@@ -3741,7 +3751,7 @@
                                (coco-tag-is INT (nth ar (-> m heap))))
                           (let ((i64 a . #'(coco_int_val m (nth ar (-> m heap)))))
                             (if (and (>= a 0) (<= a 255))
-                                (return (? (coco_pred_current st m (coco_name_of m nm) (cast u32 a)) 1 0)))))))))
+                                (return (coco_pred_current st m (coco_name_of m nm) (cast u32 a))))))))))
           (return -1)))
 
   ;;; CONSULTING A FILE REPLACES THE CLAUSES IT PUT THERE LAST TIME. Every
@@ -3973,11 +3983,14 @@
   (func coco_consult_oid ((coco_store * st) (coco_machine * m) (const char * text)
                           (const char * origin) (u64 oid) (int reread) (int again)
                           (char * err) (size_t errlen)) (out int)
-        (let ((coco_origin_seen seen) (int n . 0)
+        (let ((coco_origin_seen seen) (coco_rdframe rdf) (int n . 0)
               ;; a program file's, that a knowledge base keeps (4.3.0)
               (int kept . #'(and (!= oid 0) (and (!= (-> st on_load) nil) (not (coco_store_is_muted st))))))
           (memset (aof seen) 0 (sizeof coco_origin_seen))
           (set ($ seen again) again)
+          (set ($ rdf oid) oid) (set ($ rdf mute) (coco_store_is_muted st)) (set ($ rdf reread) reread)
+          (set ($ rdf seen) (aof seen)) (set ($ rdf up) (-> m rdf))
+          (set (-> m rdf) (cast (void *) (aof rdf)))
           (if kept ((-> st on_load) st (-> st ctx) 1))
           ;; the loop registers its `initialization/1' goals as roots and
           ;; leaves on several paths, so the registration is dropped HERE,
@@ -4090,6 +4103,7 @@
           ;; count went back before the two, and a rollback after a file read
           ;; again gave back the clauses its new text had dropped
           (set (-> m lreads) (- (-> m lreads) 1))
+          (set (-> m rdf) ($ rdf up))
           (if (!= ($ seen rls) nil)
               (for ((size_t i . 0)) (< i ($ seen n)) ((++ i))
                 (coco_reload_free (nth i ($ seen rls)))))

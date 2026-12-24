@@ -465,12 +465,34 @@ includes(D) :-
     sh_join(['-s ', IncDir9, ' 2>&1'], A9), cocolog_run(A9, T9, _),
     ( sub_atom(T9, _, _, _, '(is a directory)') -> R9 = said ; R9 = T9 ),
     check('...where an include of the directory says it is one', R9, said),
+    %% a library cocolog has no text of -- compiled in, an object -- is
+    %% loaded where it is included, and the file goes on (4.5.0; through
+    %% 4.4.0 existence_error ended its load)
+    forall(member(Name10-V10, [lists-lists, 'dcg/basics'-dcg, error-error, process-process]),
+           ( atomic_list_concat([D, '/inclib_', V10, '.pl'], IncLib10),
+             format(atom(I10), ":- include(library(~w)).", [Name10]),
+             format(atom(C10), "after(~q).", [V10]), fixture(IncLib10, [I10, C10]),
+             written(( consult(IncLib10), after(V10) ), V10, G10),
+             format(atom(L10), "include(library(~w)) loads it, and the file goes on", [Name10]),
+             format(atom(W10), "~w", [V10]), check(L10, G10, W10) )),
+    atom_concat(D, '/inclib_no.pl', IncNo10), fixture(IncNo10, [':- include(library(nope_at_all)).', 'after(no).']),
+    written(catch(consult(IncNo10), error(E10, _), true), E10, GN10),
+    check('...and of one that is nowhere, the error', GN10, 'existence_error(source_sink,library(nope_at_all))'),
     %% library(Name) names a file on the library path, read where the
     %% directive stands as any other
     atom_concat(D, '/plib/incl_lib.pl', Lib7), fixture(Lib7, ['from_lib(yes).']),
     atom_concat(D, '/incl.pl', Incl7), fixture(Incl7, [':- include(library(incl_lib)).', 'mine7(1).']),
     written(( consult(Incl7), from_lib(V7) ), V7, G7),
-    check('an include of library(Name) reads the library''s file', G7, yes).
+    check('an include of library(Name) reads the library''s file', G7, yes),
+    %% a predicate of swipl's that cocolog has not, given by the program, is
+    %% the one a library that calls it finds (4.5.0; through 4.4.0
+    %% `Unknown procedure: '$system:is_dict'/1')
+    atom_concat(D, '/plib/shim_lib.pl', Lib11), atom_concat(D, '/shim.pl', P11),
+    fixture(Lib11, [':- module(shim_lib, [shim_ask/2]).', 'shim_ask(X, R) :- ( is_dict(X) -> R = yes ; R = no ).']),
+    fixture(P11, [':- use_module(library(shim_lib)).', 'is_dict(d(_)).', 'main :- shim_ask(d(1), A), shim_ask(e, B), print(A-B), nl.']),
+    cocolog(C11), getenv('COCOLOG_LIBRARY', L11),
+    sh_join(['COCOLOG_LIBRARY=', D, '/plib:', L11, ' ', C11, ' -s ', P11, ' 2>&1'], Run11), shell(Run11, T11, _),
+    check('a library calls the program''s own is_dict/1, which cocolog has not', T11, 'yes-no').
 
 %% A LOAD DIRECTIVE'S LOAD RUNS AT THE DIRECTIVE (3.6.0), and what of it no
 %% swipl can be asked (test/files/nested_load.pl holds the rest to swipl's

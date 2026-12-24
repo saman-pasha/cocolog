@@ -1371,7 +1371,10 @@
     ;; HOW MANY READS WERE UNDER WAY WHERE A GOAL THAT A LOAD PUT OFF BEGAN
     ;; (4.2.0), 0 with none: `lreads' past it is a load's, and what is written
     ;; with no more is that goal's (`coco_zg_turn_note'). Appended.
-    (member int        lrun))
+    (member int        lrun)
+    ;; THE READS UNDER WAY, the innermost first (4.5.0, `coco_rdframe',
+    ;; lib/kb.cicili). Appended.
+    (member void *     rdf))
 
   ;;; A growable character buffer. The writer builds text in one, the state
   ;;; serialiser builds an encoded machine in one, and the Zigurat backends

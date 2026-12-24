@@ -224,6 +224,7 @@
               (coco_machine * m)
               (char path [512]) (char err [256])
               (char * body . nil)
+              (char * mark . nil) (size_t mcap . 0)
               (int ok . 1))
           (set m (-> z m))
 
@@ -258,13 +259,18 @@
                                (let ((size_t pi . #'(coco_pred_intern st (coco_intern m cur)
                                                                     (cast u32 ar))))
                                  (if (and declared (< pi (-> st npreds)))
-                                     (set ($ (coco-pred-at (-> st predp) pi) dynamic) 1)))))
+                                     (set ($ (coco-pred-at (-> st predp) pi) dynamic) 1))
+                                 (if (and (not declared) (< pi (-> st npreds))
+                                          (not (coco_held_mark (aof mark) (aof mcap) pi)))
+                                     (set ok 0)))))
                            (set (nth 0 sp) (cast char 32))))))
                 (if (== eol nil) break)
                 (set (nth 0 eol) (cast char 10))
                 (set p (+ eol 1)))))
 
           (free body)
+          (if ok (coco_store_held st mark mcap))
+          (free mark)
           (return ok)))
 
   ;;; A FETCH THAT FAILED, where the store reads it (2.11.1): said out loud

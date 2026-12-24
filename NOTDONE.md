@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 4.4.0, 2026-12-24.
+As of cocolog 4.5.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -12,26 +12,14 @@ that entry has the detail.
 
 - **Dicts** (3.2.0). `_{a:1}` is a syntax error (`operator_expected`).
   swipl reads it as a dict, and has the `.` operator that dicts use.
-- **Including a library cocolog compiles in** (3.5.0, 3.13.1; COMPAT.md has
-  the row). `:- include(library(lists))` raises
-  `existence_error(source_sink, library(lists))`. swipl reads the
-  library's source, whose `module/2` makes the rest of the including file
-  that module's. library(flow/chart) and cocolint read nothing for it
-  either.
-- **The suggestions after an unknown procedure** (3.3.0):
-  - A library predicate whose FIRST call was a library's own is not
-    imported by the program's later call (3.91.0), so it is not suggested
-    and current_predicate/1 does not name it: the step asks once a functor,
-    and the later call takes what the first left. The member/2 that
-    library(print_message) calls to write an unknown procedure's near names
-    is one. Asking at every call would put a question in the step's fast
-    path. Also not swipl's: the engine's own C rows of a library
-    (listing/1, portray_clause/1) import nothing.
-  - Predicates a remote store holds that this process has not read are
-    never suggested (3.89.0).
-- **`exists_source/1`** (4.0.0). `:- if(exists_source(library(X)))` is the
-  condition swipl programs write most, and cocolog has no such predicate, so
-  the load says `Unknown procedure: exists_source/1` and takes the else.
+- **The suggestions after an unknown procedure** (3.3.0): a library predicate whose FIRST call was a library's own is not
+  imported by the program's later call (3.91.0), so it is not suggested
+  and current_predicate/1 does not name it: the step asks once a functor,
+  and the later call takes what the first left. The member/2 that
+  library(print_message) calls to write an unknown procedure's near names
+  is one. Asking at every call would put a question in the step's fast
+  path. Also not swipl's: the engine's own C rows of a library
+  (listing/1, portray_clause/1) import nothing.
 - **A module file's own `append/3`** (4.0.0). swipl keeps a predicate a file
   with `module/2` defines to that module. cocolog has one namespace, so a
   definition of a library's name in such a file is what every file of the
@@ -55,13 +43,23 @@ that entry has the detail.
   `cocolog --http query "last([1,2],X)"` over a program's own last/2 runs the
   engine's, as through 3.93.3, where any call of a predicate before it makes
   it the program's. Asking first would cost every such process a request.
-- **`current_predicate/1` of a predicate the knowledge base holds and the
-  process has not read** (found 4.0.0; 3.93.3 answers the same). It says no
-  until a call, clause/2 or listing/1 reads the predicate. Saying yes would
-  need care: a file that defines a helper under
-  `:- if(\+ current_predicate(helper/1))` is consulted by every process that
-  runs it, and would define it in one run, skip it in the next, and lose it
-  from the knowledge base there.
+- **A file that asks for its own helper by calling it** (4.5.0).
+  `:- if(\+ catch(helper(_), _, fail))` still meets, in a file read again, the
+  clause the file gave last time, so the helper is there after every other read.
+  current_predicate/1 and predicate_property/2 do not count such a clause; a call
+  would have to ask at every step.
+- **Found while exists_source/1 was compared** (4.5.0), and not there yet:
+  `library(option)`, `library(gensym)` and `library(debug)`, `open_string/2`,
+  `read_string/3,5`, `current_predicate/2`, `string_lines/2`,
+  `predicate_options/3` as the directive it is in nine of swipl's own libraries,
+  `create_prolog_flag/3`; read_term/2's comments(C), syntax_errors(H),
+  double_quotes(Q) and singletons(warning), taken and without effect; and
+  tabling: `:- table p/2.` is an unknown procedure, after which a left-recursive
+  p/2 runs until it is stopped.
+- **The standard order of strings and atoms.** swipl 9.0.4 sorts a string before
+  every atom, `[]` among them; cocolog sorts it after. sort/2 of a list that
+  mixes the two, and an assoc whose keys do, would change with it, one that a
+  knowledge base holds too.
 - **An embedding library: `libcocolog` with `cocolog.h`** (the owner's ask,
   2026-11-29). There is no library a C program can link to call cocolog,
   and no header. swipl ships libswipl and `SWI-Prolog.h`, where
@@ -351,6 +349,11 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- exists_source/1,2, and a load by the program's own file_search_path/2; an
+  include of a library cocolog compiles in; whether a predicate is there, asked by
+  a process that has not read it, and by a file that is read again; the near names
+  of an unknown procedure that only the knowledge base holds (4.5.0).
 
 - Every green task's writes are its own, whichever worker runs it, and a file that
   a task consults is one write; `vacuum_kb/0,1` leaves the turn's changes alone;

@@ -1344,7 +1344,8 @@
     ;; again (`coco_own_gone_step'); and 32768 the name is taken because the
     ;; knowledge base said so, no read of this process having defined it:
     ;; its first definition here is asked of what the read imports still
-    ;; (`coco_own_import')
+    ;; (`coco_own_import'); and 65536 (4.5.0) the knowledge base held
+    ;; clauses of it as the last warm asked (`coco_store_held')
     (member int      pattrs)
     ;; THE FIRST ARGUMENT'S SPEEDUP AS SWIPL ASSESSES IT (3.24.0), what
     ;; `coco_argix''s AVER and ASPD are to the others: asked by the JIT
@@ -2522,6 +2523,17 @@
     ;; `coco_assert_own'), kept and said the same. Appended.
     (member char     ownw [512]))
 
+  ;;; A READ UNDER WAY (4.5.0, the machine's `rdf'): the file's OID, its MUTE,
+  ;;; whether it replaces what the file said before (REREAD), the predicates
+  ;;; it has met (SEEN), and the read around it. It is on the C stack of
+  ;;; `coco_consult_oid'. What it is for is `coco_clause_old'
+  (struct coco_rdframe
+    (member u64      oid)
+    (member int      mute)
+    (member int      reread)
+    (member coco_origin_seen * seen)
+    (member void *   up))
+
   ;;; `coco_assert' with a PROVENANCE. ORIGIN is the interned real path of
   ;;; the file the clause was read from plus one, 0 for none. With SEEN given and an
   ;;; origin, the first clause of each predicate first drops every clause
@@ -3092,6 +3104,10 @@
   ;;; declaration and not a library's, as '$predicates'/1 lists it.
   (decl) (func coco_pred_current ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n))
                (out int))
+  (decl) (func coco_clause_old ((coco_machine * m) (coco_pred * p) (size_t pi) (size_t i)) (out int))
+  (decl) (func coco_pred_seen ((coco_machine * m) (coco_pred * p) (size_t pi)) (out size_t))
+  (decl) (func coco_store_held ((coco_store * st) (char * mark) (size_t n)))
+  (decl) (func coco_held_mark ((char ** mark) (size_t * cap) (size_t pi)) (out int))
 
   ;;; Ends the process from inside a load with CODE -- SWI's halt, which
   ;;; stops the load where it stands -- after the store's `on_halt', when it
@@ -3296,6 +3312,63 @@
   ;; said `fetching predicates' and the process ended 3 where it had
   ;; raised in the goal (test/tunnel.pl). The hook is asked once: of a C
   ;; row it called no predicate, only the program's own answers yes
+  ;;; WHAT A FILE SAID LAST TIME IS NOT THERE WHILE IT IS READ AGAIN (4.5.0):
+  ;;; clause I of P is of a file whose read is under way and has not come to
+  ;;; P. It stands in the store still, for a call that is open, and goes with
+  ;;; the first clause the new text gives P, or with the read's end. But where
+  ;;; the file asks whether P is defined, `:- if(\+ current_predicate(helper/1))'
+  ;;; before a helper/1 of its own, a yes for the old text's clause made the
+  ;;; read leave the helper out, and its end took the old one away: defined in
+  ;;; one run, gone in the next, over a knowledge base and in one process
+  ;;; alike. swipl's loading thread sees none of the file's old text either
+  (func coco_clause_old ((coco_machine * m) (coco_pred * p) (size_t pi) (size_t i)) (out int)
+        (let ((void * up . #'(-> m rdf)))
+          (while (!= up nil)
+            (let ((coco_rdframe * f . #'(cast (coco_rdframe *) up)))
+              (if (and (!= (-> f oid) 0) (== (nth i (-> p origins)) (-> f oid)))
+                  (block
+                    (if (!= (nth i (-> p muted)) (-> f mute)) (return 1))
+                    (if (not (-> f reread)) (return 0))
+                    (for ((size_t k . 0)) (< k (-> (-> f seen) n)) ((++ k))
+                      (if (== (nth k (-> (-> f seen) pis)) pi) (return 0)))
+                    (return 1)))
+              (set up (-> f up))))
+          (return 0)))
+
+  ;;; how many clauses of P count, by that rule
+  (func coco_pred_seen ((coco_machine * m) (coco_pred * p) (size_t pi)) (out size_t)
+        (let ((size_t live . #'(coco_pred_live p)))
+          (if (or (== live 0) (== (-> m rdf) nil)) (return live))
+          (set live 0)
+          (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+            (if (and (not (coco_pred_dead p i)) (not (coco_clause_old m p pi i))) (set live (+ live 1))))
+          (return live)))
+
+  ;;; WHOSE PREDICATE PI IS, of what this process holds: 1 the program's, 2 a
+  ;;; library's, 0 none. A library's name the program gave a clause of its own
+  ;;; is the program's (3.48.0), as user's own definition is in swipl --
+  ;;; consulted or asserted, no module's read put it there (`muted' 0) --
+  ;;; however the library's clauses beside it (one namespace); and one whose
+  ;;; definition the program's reload dropped is the library's again (4.0.0)
+  (static)
+  (func coco_pred_here ((coco_store * st) (coco_machine * m) (size_t pi)) (out int)
+        (if (>= pi (-> st npreds)) (return 0))
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (size_t seen . #'(coco_pred_seen m p pi))
+              ;; discontiguous/1 is the file's word of its own clauses: where
+              ;; those are the old text's, so is it
+              (int decl . #'(? (< seen (coco_pred_live p)) (bitand (-> p declared) 2) (-> p declared))))
+          (if (or (-> p dynamic) (or (!= decl 0) (> seen 0)))
+              (block
+                (if (or (not (-> p library)) (-> p own)) (return 1))
+                (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+                  (if (and (not (coco_pred_dead p i)) (== (nth i (-> p muted)) 0)
+                           (not (coco_clause_old m p pi i)))
+                      (return 1)))
+                (return 2)))
+          (if (and (== (-> p taken) 2) (== (bitand (-> p pattrs) 16384) 0)) (return 2))
+          (return 0)))
+
   (func coco_pred_current ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n)) (out int)
         ;; a fresh machine's first consult comes before its first step,
         ;; which is where the engine's names are interned otherwise: the
@@ -3306,26 +3379,29 @@
               (int lib . 0))
           (if (and crow (or (== coco_cp_hook nil) (coco_cp_hook (coco_atom_name m nid) n 1)))
               (return 1))
-          (coco_store_warm st)
-          (let ((size_t pi . #'(coco_pred_find st nid n)))
-            (if (< pi (-> st npreds))
-                (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
-                  (if (or (> (coco_pred_live p) 0) (or (-> p dynamic) (-> p declared)))
-                      (block
-                        (if (or (not (-> p library)) (-> p own)) (return 1))
-                        ;; A LIBRARY'S NAME THE PROGRAM GAVE A CLAUSE OF ITS
-                        ;; OWN is the program's (3.48.0), as user's own
-                        ;; definition is in swipl -- consulted or asserted, no
-                        ;; module's read put it there (`muted' 0) -- however
-                        ;; the library's clauses beside it (one namespace)
-                        (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
-                          (if (and (not (coco_pred_dead p i)) (== (nth i (-> p muted)) 0))
-                              (return 1)))
-                        (set lib 1))
-                    ;; a library's name whose definition the program's reload
-                    ;; dropped is the library's again (4.0.0)
-                    (if (and (== (-> p taken) 2) (== (bitand (-> p pattrs) 16384) 0))
-                        (set lib 1))))))
+          (set lib (coco_pred_here st m (coco_pred_find st nid n)))
+          (if (== lib 1) (return 1))
+          ;; AND THE KNOWLEDGE BASE'S (4.5.0): what a call of it would find,
+          ;; read as a call reads it, so that a second process answers as the
+          ;; one that consulted; through 4.4.0 a predicate no call had read yet
+          ;; was none. -1 where the knowledge base would not say. A library's
+          ;; own read asks of what is here: library(assoc)'s condition fetched
+          ;; a Zeytun store at every start (3.42.0, test/tunnel.pl)
+          (if (and (not crow) (!= (-> st fetch) nil))
+              (let ((size_t pi . 0) (int ours . #'(or (not (coco_store_is_muted st)) (-> st ownload))))
+                (if ours
+                    (block
+                      (set pi (coco_pred_intern st nid n))
+                      (if (>= pi (-> st npreds)) (return 0))
+                      (if (not (coco_pred_ensure st pi)) (return -1))
+                      (set lib (coco_pred_here st m pi))
+                      (if (and (== lib 0) (not ($ (coco-pred-at (-> st predp) pi) warmed)))
+                          (block (set ($ (coco-pred-at (-> st predp) pi) warmed) 1)
+                                 (coco_store_warm st)
+                                 (set lib (coco_pred_here st m pi)))))
+                  (block (coco_store_warm st)
+                         (set lib (coco_pred_here st m (coco_pred_find st nid n)))))
+                (if (== lib 1) (return 1))))
           ;; A NAME A MODULE OF COCOLOG'S HOLDS, THE MODULE NOT LOADED (3.66.0):
           ;; a call loads it (`lb_autoload'), so it is the system's or a
           ;; library's as the hook's table says -- open/3 is system's, as
@@ -3333,7 +3409,7 @@
           ;; and nothing is loaded by the question
           (if (and (not crow) (not lib) (!= coco_autoload_has_hook nil)
                    (coco_autoload_has_hook (coco_atom_name m nid) n))
-              (set lib 1))
+              (set lib 2))
           (if (or crow (not lib)) (return 0))
           (if (== coco_cp_hook nil) (return 0))
           (return (coco_cp_hook (coco_atom_name m nid) n 0))))

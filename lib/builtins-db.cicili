@@ -1650,7 +1650,10 @@
             (if (and (and (or (not ($ (coco-pred-at ($ (cof st) predp) i) library))
                               ($ (coco-pred-at ($ (cof st) predp) i) own))
                           (not (coco_kb_private (coco_atom_name m ($ (coco-pred-at ($ (cof st) predp) i) name)))))
-                     (or (> (coco_pred_live (aof (coco-pred-at ($ (cof st) predp) i))) 0)
+                     (or (> (coco_pred_seen m (aof (coco-pred-at ($ (cof st) predp) i)) i) 0)
+                         (and (<= (-> m lreads) (-> m lrun))
+                              (not ($ (coco-pred-at ($ (cof st) predp) i) loaded))
+                              (!= 0 (bitand ($ (coco-pred-at ($ (cof st) predp) i) pattrs) 65536)))
                          ($ (coco-pred-at ($ (cof st) predp) i) dynamic)
                          ($ (coco-pred-at ($ (cof st) predp) i) declared)))
                 (block
@@ -1939,7 +1942,9 @@
   (static)
   (func coco_dwim_defined ((coco_pred * p) (int lib)) (out int)
         (return (and (or lib (or (not (-> p library)) (-> p own)))
-                     (or (> (coco_pred_live p) 0) (or (-> p dynamic) (-> p declared))))))
+                     (or (> (coco_pred_live p) 0)
+                         (or (or (-> p dynamic) (-> p declared))
+                             (and (not (-> p loaded)) (!= 0 (bitand (-> p pattrs) 65536))))))))
 
   ;; whether a loaded object names NAME/ARITY among what it defines
   ;; (`names', 3.89.0): its C rows are no predicate of the store's
@@ -2328,10 +2333,16 @@
               ;; loaded first (3.66.0), as swipl's define_or_generate/1
               ;; autoloads it: what a call would find is what is answered
               (if (and (== (coco_pred_live p) 0) (not (-> p dynamic)) (not (-> p declared))
+                       (!= (-> st warm) nil) (not (-> p warmed)))
+                  (block (set (-> p warmed) 1) (coco_store_warm st)
+                         (set p (aof (coco-pred-at ($ (cof st) predp) pi)))))
+              (if (and (== (coco_pred_live p) 0) (not (-> p dynamic)) (not (-> p declared))
                        (!= coco_autoload_hook nil)
                        (== 1 (coco_autoload_hook e nid ar)))
                   (set p (aof (coco-pred-at ($ (cof st) predp) pi))))
-              (if (and (== (coco_pred_live p) 0) (not (-> p dynamic)) (not (-> p declared)))
+              (if (and (== (coco_pred_seen m p pi) 0) (not (-> p dynamic))
+                       (or (not (-> p declared))
+                           (and (== (-> p declared) 1) (> (coco_pred_live p) 0))))
                   (return 0))
               (let ((size_t mark . #'($ (cof m) heap_len)) (u64 tid . #'(coco_intern m "true")))
                 ;; a rule is a clause whose body is not `true'; the predicate
@@ -2340,6 +2351,7 @@
                 ;; them.
                 (for ((size_t i . 0)) (< i ($ (coco-pred-at ($ (cof st) predp) pi) nclauses)) ((++ i))
                   (if (coco_pred_dead (aof (coco-pred-at ($ (cof st) predp) pi)) i) continue)
+                  (if (coco_clause_old m (aof (coco-pred-at ($ (cof st) predp) pi)) pi i) continue)
                   (let ((size_t t . #'(coco_store_get m st (nth i ($ (coco-pred-at ($ (cof st) predp) pi) clauses))))
                         (size_t ch . 0) (size_t cb . 0))
                     (coco_clause_parts m t (aof ch) (aof cb))
@@ -2353,7 +2365,7 @@
                     (set (-> m heap_len) mark))))
               ;; the store may have moved under the reads: read P again
               (set p (aof (coco-pred-at ($ (cof st) predp) pi)))
-              (set live (coco_pred_live p))
+              (set live (coco_pred_seen m p pi))
               (set sys (and (-> p library) (not (-> p own))))
               (set fgn (and sys (coco_det_foreign_name (coco_atom_name m nid) ar)))))
           (if sys
@@ -3360,8 +3372,9 @@
         (let ((coco_machine * m . #'(coco_m_machine e))
               (size_t s . #'(coco_deref m (coco_m_arg e g 0))) (i64 a . 0))
           (if (not (coco_m_int e (coco_arg m s 1) (aof a))) (return 0))
-          (return (coco_pred_current (-> e st) m (coco_name_of m (coco_deref m (coco_arg m s 0)))
-                                     (cast u32 a)))))
+          (let ((int r . #'(coco_pred_current (-> e st) m (coco_name_of m (coco_deref m (coco_arg m s 0)))
+                                              (cast u32 a))))
+            (return (? (< r 0) (coco_fetch_error e) r)))))
 
   ;;; ---- what the program imported (3.42.0) --------------------------------
   ;;;

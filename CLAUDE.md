@@ -415,6 +415,10 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
   it names a directory by the first path it met it through (pl-os.c's
   canonicaliseDir, by device and inode), cocolog by the path given, so
   test/files/load_paths.pl reads the link before its target.
+  **Where a library is, one function says** (4.5.0, `lb_library_at`), a load's
+  and exists_source/1,2's (`'$lf_source'/2`), and what neither finds is looked
+  for by the program's file_search_path/2 (`lb_search`, a goal of the loader's,
+  untraced): **a new load asks the two, never `lb_find` alone**.
 * **`:- include(File).` reads the file where the directive stands** (3.5.0,
   swipl's; the include branch of `coco_consult_owned` in
   lib/kb-consult.cicili, the file found by lib/library.cicili's `lb_include`
@@ -1932,6 +1936,13 @@ a session must keep:
 * **Which library holds a symbol is not guessable, and a miss links fine**:
   `nm -D --defined-only` over `home/lib`, and name every transitive
   dependency on the link line.
+* **WHETHER A PREDICATE IS THERE counts neither what a file said last time while
+  it is read again nor only what this process has read** (4.5.0,
+  `coco_pred_seen`, `coco_clause_old` over the machine's `rdf`;
+  `coco_pred_current` reads the knowledge base as a call does, for the program's
+  own question alone; `pattrs` 65536, what the last warm found held). A new
+  question of that kind asks `coco_pred_seen`, never `coco_pred_live`, or a file
+  with `:- if(\+ ...)` round its helper loses it at every second read.
 * **`current_predicate/1` answers about the PROGRAM**, not the library or
   modules: probe a module by catching `existence_error` around a real call.
   It answers for a predicate with a clause or a dynamic declaration, as

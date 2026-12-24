@@ -28514,3 +28514,32 @@ CHECKED. A section each of test/writers.pl (every check over an embedded store a
 test/async.pl and test/store-lock.pl, red on 4.3.0 but for the ones that say what stayed, and one of
 test/rollback.pl over a disk that refuses the write. The engine's own instructions are 4.3.0's
 (tools/flow/zero.sh: nrev, queens and lookup within 0.001 %).
+
+## Whether it is there (4.5.0)
+
+- **`exists_source/1,2`**, the condition swipl's programs write most
+  (`:- if(exists_source(library(X)))`), answers as swipl's: for a library whatever cocolog
+  keeps it in -- a file, an object, the binary -- and for a file as a load looks for it. The
+  loader and the predicate ask one function (`lb_library_at`), so they cannot differ.
+- **A LOAD LOOKS THROUGH THE PROGRAM'S OWN SEARCH PATHS.** `user:file_search_path(app, 'src/app')`
+  and then `:- use_module(app(main))` is how a program of more than one directory begins, and
+  cocolog knew no alias but `library`, and of that only its own directories: ``source_sink
+  `app(main)' does not exist``. Every load does now, an include and a condition too, one alias
+  through another, and a directory the program gives `library`.
+- **`:- include(library(lists))`** loads a library that has no text to read, and the file goes on;
+  it ended the load.
+- **WHETHER A PREDICATE IS THERE** is asked of the knowledge base too. A second process that had
+  not called `p/1` yet was told there was none; it answers as the process that consulted now, by
+  name and arity or by name alone, and a name near one that only the knowledge base holds is
+  offered after an unknown procedure.
+- **A FILE THAT GIVES A HELPER WHERE THERE IS NONE KEEPS IT.** `:- if(\+
+  current_predicate(helper/1)). helper(mine). :- endif.` lost the helper at every second read,
+  over a knowledge base and in one process alike: the read found the clause it had given itself
+  last time, left the helper out, and took the old one away at its end. What a file said last time
+  does not count while it is read again, as in swipl.
+- **A predicate of swipl's that cocolog has not, and the program gives**, is found by the library
+  that calls it. It was `Unknown procedure: '$system:is_dict'/1`.
+
+CHECKED. test/files/exists_source.pl (79 lines) and test/files/reread_guard.pl (27) are swipl's to
+the letter; a section of test/reconsult.pl, over an embedded store and a server, and of
+test/library.pl.

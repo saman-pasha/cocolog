@@ -919,6 +919,29 @@
                           (set added (+ added 1)))))))
           (return added)))
 
+  ;;; WHICH PREDICATES THE KNOWLEDGE BASE HOLDS CLAUSES OF (4.5.0, `pattrs'
+  ;;; 65536), as a warm finds them: what current_predicate/1 enumerates of
+  ;;; those this process has not read, and an unknown procedure's near names.
+  ;;; MARK is a byte a predicate, `coco_held_mark''s; set and cleared at once,
+  ;;; under the barrier, and stored only where it changes
+  (func coco_store_held ((coco_store * st) (char * mark) (size_t n))
+        (with-green-write nil
+          (for ((size_t i . 0)) (< i (-> st npreds)) ((++ i))
+            (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) i)))
+                  (int want . #'(? (and (< i n) (!= (nth i mark) (cast char 0))) 65536 0)))
+              (if (!= (bitand (-> p pattrs) 65536) want)
+                  (set (-> p pattrs) (bitor (bitand (-> p pattrs) -65537) want)))))))
+
+  (func coco_held_mark ((char ** mark) (size_t * cap) (size_t pi)) (out int)
+        (if (>= pi (cof cap))
+            (let ((size_t c . #'(+ (* pi 2) 256)) (char * g . #'(cast (char *) (realloc (cof mark) (+ (* pi 2) 256)))))
+              (if (== g nil) (return 0))
+              (memset (+ g (cof cap)) 0 (- c (cof cap)))
+              (set (cof mark) g)
+              (set (cof cap) c)))
+        (set (nth pi (cof mark)) (cast char 1))
+        (return 1))
+
   (func coco_store_warm ((coco_store * st)) (out int)
         (if (== (-> st warm) nil) (return 1))
         (let ((int ok . #'((-> st warm) st (-> st ctx))))

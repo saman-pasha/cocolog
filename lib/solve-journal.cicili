@@ -71,7 +71,7 @@
                     "builtins:getenv/2" "builtins:setenv/2" "builtins:unsetenv/1"
                     "builtins:statistics/2" "builtins:format/3" "builtins:shell/2"
                     "builtins:format_time/3" "builtins:format_time/4"
-                    "library:current_prolog_flag/2" "sha:sha_file/3"
+                    "library:current_prolog_flag/2" "library:$lf_source/2" "sha:sha_file/3"
                     "green:$async_workers/1"})
 
   ;;; what modules out of this tree declared (`coco_m_portal')

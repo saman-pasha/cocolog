@@ -41,7 +41,7 @@ main :-
     twice(D, F), survives(D, F), edited(D, F), two_spellings(D, F),
     a_librarys_clauses(D), own_names(D), dropped(D), strings(D),
     abolished(D), rules_emptied(D), rules_read_on(D), listed(D), as_a_goal(D), loaded_once(D), when_changed(D), reports(D),
-    module_reread(D), muted_read(D), over_the_wire(F), own_over_the_wire(D),
+    module_reread(D), muted_read(D), asks_the_base(D), over_the_wire(F), own_over_the_wire(D),
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -731,6 +731,52 @@ mr_rounds(E, F, M, Where) :-
 
 mr_label(Where, Text, Label) :-
     atomic_list_concat([Where, ': ', Text], Label).
+
+%% WHETHER A PREDICATE IS THERE IS ASKED OF THE KNOWLEDGE BASE TOO (4.5.0):
+%% through 4.4.0 a process that had not called a predicate yet was told that
+%% there was none, and one that asked with predicate_property/2 read its own
+%% file's old clauses: a file that defines a helper where there is none lost it
+%% at every second run
+asks_the_base(D) :-
+    section('whether a predicate is there, asked by a process that has not read it'),
+    atom_concat(D, '/abstore', S), sh_join(['--kb asks --embed ', S], E),
+    ab_rounds(E, D, embedded),
+    ( getenv('ZIGURAT_HOST', Host) -> true ; Host = '127.0.0.1' ),
+    ( getenv('ZIGURAT_PORT', Port) -> true ; Port = 2160 ),
+    cocolog(C),
+    sh_join(['timeout 20 ', C, ' --host ', Host, ' --tcp ', Port, ' --timeout 10 --kb reconsult_asks list >/dev/null 2>&1'], Probe),
+    (   sh_exit(Probe, 0)
+    ->  sh_join(['--host ', Host, ' --tcp ', Port, ' --timeout 60 --kb reconsult_asks'], W),
+        sh_join(['timeout 60 ', C, ' ', W, ' forget >/dev/null 2>&1'], Forget),
+        sh_exit(Forget, _),
+        ab_rounds(W, D, wire),
+        sh_exit(Forget, _)
+    ;   format("     (skipped: no Zigurat server at ~w:~w -- the wire half not run)~n", [Host, Port])
+    ).
+
+ab_rounds(E, D, Where) :-
+    atom_concat(D, '/abprog.pl', P), atom_concat(D, '/abhelp.pl', H), atom_concat(D, '/abother.pl', O),
+    fixture(P, [ ':- dynamic ab_dy/1.', 'ab_p(1).', 'ab_helper(2).', 'ab_dy(3).', ':- dynamic ab_dz/1.' ]),
+    Says = 'findall(B, ( member(X, [ab_p/1, ab_helper/1, ab_dy/1, ab_dz/1, ab_nope/1]), ( current_predicate(X) -> B = yes ; B = no ) ), L), write(answer(L)), nl',
+    sh_join([E, ' run ', P, ' "', Says, '"'], A1), cocolog_answer(A1, G1),
+    mr_label(Where, 'the process that consulted', L1), check(L1, G1, answer([yes,yes,yes,yes,no])),
+    sh_join([E, ' query "', Says, '"'], A2), cocolog_answer(A2, G2),
+    mr_label(Where, 'and one that read nothing answers the same', L2), check(L2, G2, answer([yes,yes,yes,yes,no])),
+    sh_join([E, ' query "findall(N/A, ( member(N, [ab_p, ab_dy, ab_nope]), current_predicate(N/A) ), L), findall(q, predicate_property(ab_dz(_), dynamic), Q), write(answer(L-Q)), nl"'], A3),
+    cocolog_answer(A3, G3),
+    mr_label(Where, 'by name alone, and a declaration\'s property', L3), check(L3, G3, answer([ab_p/1,ab_dy/1]-[q])),
+    sh_join([E, ' query "catch(ab_helpr(1), E, print_message(error, E))" 2>&1'], A4), cocolog_run(A4, T4, _),
+    ( sub_atom(T4, _, _, _, 'ab_helper/1') -> R4 = offered ; R4 = T4 ),
+    mr_label(Where, 'a name near one that is there is offered', L4), check(L4, R4, offered),
+    %% a file that gives a helper where there is none, run three times, and
+    %% beside another that does the same
+    fixture(H, [ ':- if(\\+ predicate_property(ab_h(_), defined)).', 'ab_h(mine).', ':- endif.', 'ab_hp(1).' ]),
+    fixture(O, [ ':- if(\\+ current_predicate(ab_h/1)).', 'ab_h(other).', ':- endif.', 'ab_op(1).' ]),
+    findall(G, ( member(F, [H, H, H, O, O, H]),
+                 sh_join([E, ' run ', F, ' "findall(X, catch(ab_h(X), _, fail), L), write(answer(L)), nl"'], A5),
+                 cocolog_answer(A5, G) ), Gs),
+    mr_label(Where, 'a file that gives a helper where there is none gives it at every run', L5),
+    check(L5, Gs, [answer([mine]),answer([mine]),answer([mine]),answer([mine]),answer([mine]),answer([mine])]).
 
 over_the_wire(F) :-
     section('and the same three claims over the wire, when a server answers'),

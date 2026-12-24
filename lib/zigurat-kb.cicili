@@ -3183,6 +3183,7 @@
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx))
               (coco_machine * m)
               (int ok . 1)
+              (char * mark . nil) (size_t mcap . 0)
               (zg_result_t r)
               (char cols [256]))
           (set m (-> z m))
@@ -3214,10 +3215,13 @@
                  (if (not (zg_read_int (-> z db) (aof ar) nil)) (block (set ok 0) break))
                  (if (not (zg_read_long (-> z db) (aof ord) nil)) (block (set ok 0) break))
                  (if (not (coco_kb_private nm))
-                     (coco_pred_intern st (coco_intern m nm) (cast u32 ar)))))
+                     (let ((size_t hp . #'(coco_pred_intern st (coco_intern m nm) (cast u32 ar))))
+                       (if (not (coco_held_mark (aof mark) (aof mcap) hp)) (block (set ok 0) break))))))
               ((== r ZG_RETURN_VALUE) (zg_skip_field (-> z db)))
               (#t (block))))
 
+          (if ok (coco_store_held st mark mcap))
+          (free mark)
           (if (not ok) (return (coco_zg_fail z "predicates")))
 
           ;; And what has been DECLARED. A predicate can be in either list
