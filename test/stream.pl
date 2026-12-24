@@ -387,6 +387,12 @@ iso_names(D) :-
     answer(( open(F, write, S2), with_output_to(S2, ( write(captured), nl )), close(S2),
              read_file_to_codes(F, C2), atom_codes(A2, C2) ), A2, G2),
     check('with_output_to/2 takes a stream as its sink', G2, 'captured\n'),
+    %% the goal's first stream call loads the library inside the capture, which
+    %% then ended with a stream nobody had kept (5.3.1: a fault in fclose(3))
+    path(D, 'cap.pl', Cap),
+    fixture(Cap, ['main :- with_output_to(atom(A), ( write(a), set_output(user_output), write(z) )), print(A), nl.']),
+    sh_join(['run ', Cap, ' main'], CapA), cocolog_out(CapA, CapO), atom_codes(CapT, CapO),
+    check('library(stream) first loaded by a captured goal', CapT, 'az\n'),
     answer(( open(F, read, S3), get_char(S3, C3a), peek_char(S3, C3b), get_char(S3, C3c), close(S3) ), C3a-C3b-C3c, G3),
     check('get_char/2 and peek_char/2', G3, c-a-a),
     answer(( open(F, read, S4), read_line_to_codes(S4, L4), read_line_to_string(S4, E4), close(S4), atom_codes(A4, L4) ), A4-E4, G4),

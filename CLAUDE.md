@@ -2364,7 +2364,23 @@ a session must keep:
     its own though the program has the name (`coco_sys_adds`, `coco_own_closure`,
     test/files/clpfd_names.pl), and **an operator that a module's file declares and that stood
     already is that read's alone** (`coco_lops`, thread-local, `coco_op_local`): its `=>` at 800
-    broke every library read after it.
+    broke every library read after it. Since 5.3.1 a plain file the module's loads is read with
+    them (`coco_lopj`), `lb_lend_ops` lends none of them, op/3 as a goal of a directive makes one
+    too (`coco_op_define_as`), and **a writer takes the read's own aside** (`coco_write_top`).
+  - **A goal kept as DATA is not renamed** (5.3.1, `coco_sys_said`): the arguments of a declared
+    meta-predicate, of `'$suspend'/3` and of freeze/2 stay as the library wrote them, for they are
+    said of its module as they are called, and shown so by copy_term/3; call/1 and call/N of one
+    ask `coco_own_closure`, a library's directive and initialization/1 goal `coco_sys_directive`.
+    **What walks the libraries' clauses walks the ones noted since** (`syspi`, `coco_sys_note`),
+    all of them only where a name was taken: walked whole at each goal of a load, clpfd took 0.5 s.
+  - **A frozen machine says the libraries its store had read** (section `M`, before `K`; the hook
+    `coco_library_frozen`), and `coco_colon_library` loads M for a goal `M:G` that nothing defines:
+    a turn may end inside a helper, and the next process has read no library.
+  - **A variable that is an argument of a tabled clause's rest keeps its attributes** where the
+    clause is suspended (lib/solve-table.cicili wraps and unwraps, as findall/3's store does).
+  - **OF SEVERAL WRITES TO ONE CELL BETWEEN TWO BARRIERS THE COLLECTOR KEEPS THE FIRST** (5.3.1,
+    before the trail's marking in `coco_heap_collect`): the rest become a sentinel of no global.
+    So a trail entry read by its place is good until the next collection and no longer.
 * **Every builtin is deterministic** (repeat/0, and arg/3, char_type/2 and
   code_type/2 with an argument unbound, aside, below), so a failure-driven loop written
   from habit over one runs it ONCE -- wrong, not slow (`retract(H), fail`
@@ -2960,11 +2976,12 @@ a session must keep:
     cells, and past that, as a cycle at once, as its factors
     `'$cyclic'(T, [V=B, ...])`, every compound met twice one (5.3.0,
     `coco_factorize` named `$shared`; through 5.2.0 a DAG was always the tree,
-    2^N parts of N cells), counted in `m->cyc_puts`; an assert of such a DAG
-    is resource_error(memory). **A reader of a
+    2^N parts of N cells), counted in `m->cyc_puts`; an assert keeps the DAG
+    itself, its cells, up to an eighth of the stack limit (`pwhole`, 5.3.1). **A reader of a
     cell that may hold one reads it with `coco_store_read`** (findall,
-    `nb_getval/2`, every ball), which binds the factors back once `cyc_puts`
-    has moved; `coco_store_get` hands it the factors.
+    `nb_getval/2`, every ball), which binds the factors back once the STORE's `attvs` says
+    that one was put there -- whichever machine put it: asked of the reader's own count, a green
+    task was handed the factors of the host's (5.3.1); `coco_store_get` hands it the factors.
   - assert raises `representation_error(cyclic_term)` when its put counted
     one (the store's length set back), a grammar rule's among them (stored
     untranslated since 3.13.0); dcg_translate_rule/2 and phrase/3 ask
@@ -3323,6 +3340,13 @@ a session must keep:
   body shows a rule through `coco_ssu_body` (clause/2's) or
   `coco_ssu_rule` (listing/1's) and hides the last clause**, as
   predicate_property/2's count does.
+* **The unifications that begin a rule's guard are its HEAD's** (5.3.1, swipl's;
+  `coco_cbody_scan` with `ssu` set, test/files/ssu_match.pl): of each argument the first
+  `X = T`, T no variable, past any other `=/2` and `true` -- moved into the head where the
+  rule names X nowhere else, else stored `'$ssu'(X, T, Fresh)` before the rest of the guard
+  and run by `coco_bi_ssu_match`, which lets the unify bind Fresh's variables and no other
+  (the trail says which it bound). **A new reader of a stored rule shows one through
+  `coco_ssu_shown`**, as clause/2 and listing/1 do.
 * **A clause's qualifiers all come off before its head is read** (3.64.8,
   `coco-unqualify` in lib/kb.cicili; test/files/assert_qualified.pl): the
   clause's first -- so a rule under one is a rule -- then its head's,
@@ -5790,6 +5814,13 @@ a session must keep:
   **The text a format built before it went wrong
   reaches every stream sink** (`coco_fmt_term_sink`: the console,
   user_output, user_error, a library(stream) stream), never a term.
+* **A capture is the current output while it runs, whatever set_output/1 had made it** (5.3.1;
+  `coco_m_capture_call` 0 as it begins, 1 before fd 1 is moved back, 2 after; library(stream)'s
+  `st_capture`, test/files/capture_output.pl): the module's slot, its saved fd and its FILE are put
+  aside and back, its three words set before the first call, as the goal may be what loads the
+  library. The place on the line is the capture's (`coco_cap_pos`), a set_output/1 file's the
+  engine's while it is written through fd 1 (`coco_out_redirect`). **A new writer of
+  library(stream) asks `st_out_slot`** which FILE a slot is just now.
 * **The clock is swipl 9.0.4's pl-tai.c, ported** (3.77.0,
   lib/builtins-time.cicili, a piece of the builtins module;
   test/files/clock.pl): stamp_date_time/3, date_time_stamp/2 and

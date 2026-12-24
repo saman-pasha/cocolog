@@ -17,7 +17,7 @@
 
 ;;; WRITE_TERM/2'S OPTIONS, swipl 9.0.4's pl-write.c table (3.55.0): a name
 ;;; and the kind it is checked as, 1 a boolean, 2 an integer, 3 an atom, 4
-;;; spacing, 5 variable_names, 6 any term. An option's row is found once,
+;;; spacing, 5 variable_names, 6 any term, 7 back_quotes. An option's row is found once,
 ;;; by `coco_wt_opt' -- a cond on the name's first byte, then a strcmp a row
 ;;; of that byte's -- which the check and the write each ask an option, and
 ;;; `(coco-wt-opt "quoted")' is a row's number, as `(cc-op ...)' is an
@@ -29,7 +29,7 @@
     ("portrayed" 1) ("max_depth" 2) ("priority" 2) ("spacing" 4) ("variable_names" 5)
     ("fullstop" 1) ("nl" 1) ("dotlists" 1) ("no_lists" 1) ("character_escapes" 1)
     ("character_escapes_unicode" 1) ("quote_non_ascii" 1) ("brace_terms" 1) ("cycles" 1)
-    ("partial" 1) ("module" 3) ("back_quotes" 3) ("attributes" 3) ("blobs" 3)))
+    ("partial" 1) ("module" 3) ("back_quotes" 7) ("attributes" 3) ("blobs" 3)))
 
 (DEFUN coco-wt-opt-number (name)
   (LET ((i (POSITION name *wt-options* :KEY #'FIRST :TEST #'STRING=)))
@@ -309,11 +309,16 @@
                           (if (or (< iv -2147483648) (> iv 2147483647))
                               (return (coco_m_raise e (coco_make1 m "representation_error"
                                                                   (coco_new_atom m "int")))))))
-                    (if (and (or (== k 3) (== k 4)) (not (coco_m_is_atom e v)))
+                    (if (and (or (== k 3) (or (== k 4) (== k 7))) (not (coco_m_is_atom e v)))
                         (return (coco_m_type_error e "atom" v)))
                     (if (and (== k 4) (and (!= 0 (strcmp (coco_m_atom e v) "standard"))
                                            (!= 0 (strcmp (coco_m_atom e v) "next_argument"))))
                         (return (coco_m_domain_error e "spacing" v)))
+                    (if (== k 7)
+                        (let ((const char * q . #'(coco_m_atom e v)))
+                          (if (not (or (or (== 0 (strcmp q "codes")) (== 0 (strcmp q "chars")))
+                                       (or (== 0 (strcmp q "string")) (== 0 (strcmp q "symbol_char")))))
+                              (return (coco_m_domain_error e "back_quotes" v)))))
                     (if (== k 5)
                         (block (set r (coco_wt_check_names e v)) (if (!= r 1) (return r)))))))
             (set budget (- budget 1))
@@ -407,7 +412,7 @@
               (int portray . 0) (size_t pgoal . 0) (int asks . 0)
               (int fullstop . 0) (int nl . 0) (int dotlists . 0) (int nolists . 0)
               (int escapes . 1) (int unicode . 1) (int nonascii . 0) (int braces . 1)
-              (int partial . 0) (int attr . 0) (size_t one [1])
+              (int partial . 0) (int attr . 0) (int bquo . 0) (size_t one [1])
               (int spacing . 0) (i64 prio . -1) (i64 maxd . 0) (size_t vno . #'(cast size_t -1))
               (size_t * nv . nil) (size_t nn . 0) (size_t k . 0)
               (size_t * cells . nil) (u64 * names . nil))
@@ -467,6 +472,13 @@
                             (if (and given (not (coco_m_int e ov (aof maxd)))) (set maxd 0))
                             break)
                           (case (coco-wt-opt "variable_names") (if given (set vno ov)) break)
+                          ;; back_quotes(Q) (5.3.1, swipl's): string writes a
+                          ;; string in them, symbol_char an atom of them bare
+                          (case (coco-wt-opt "back_quotes")
+                            (if (and given (coco_m_is_atom e ov))
+                                (set bquo (? (== 0 (strcmp (coco_m_atom e ov) "string")) 65536
+                                             (? (== 0 (strcmp (coco_m_atom e ov) "symbol_char")) 131072 0))))
+                            break)
                           ;; attributes(A) (5.2.0, swipl's; through 5.1.0
                           ;; checked and read past)
                           (case (coco-wt-opt "attributes")
@@ -531,7 +543,7 @@
           ;; quoted: swipl's escapes in their unicode form (81), or with
           ;; neither the text as it is (257); quote_non_ascii's 32768
           (let ((int mode . #'(bitor (? quoted (? escapes (? unicode 81 17) 257) 0)
-                                 (bitor (? (and quoted nonascii) 32768 0)
+                                 (bitor (bitor (? (and quoted nonascii) 32768 0) (? quoted bquo 0))
                                  (bitor (? ignore_ops 2 0) (bitor (? braces 0 128)
                                  (bitor (? numbervars 8 0) (bitor (? spacing 512 0)
                                  (bitor (? (!= maxd 0) 1024 0)
@@ -1134,7 +1146,7 @@
         (let ((coco_machine * m . #'(coco_m_machine e))
               (coco_store * st . #'(-> e st))
               (coco_engine sub)
-              (FILE * tmp . nil) (int saved . -1) (int rc . 0) (int ans . 0) (i64 colsaved . 0)
+              (FILE * tmp . nil) (int saved . -1) (int rc . 0) (int ans . 0) (coco_capst stood) (i64 kept [3])
               (coco_pcap * pc . nil) (FILE * prevtl . coco_out_tl)
               (size_t tmark . #'($ (cof m) trail_len))
               (size_t hmark . #'($ (cof m) heap_len)))
@@ -1153,8 +1165,16 @@
               (if (< (dup2 (fileno tmp) 1) 0)
                   (block (close saved) (fclose tmp)
                          (set (cof why) "cannot redirect stdout") (return 3)))
-              (set coco_out_tl nil)))
-          (set colsaved (coco_out_capture_begin))
+              (set coco_out_tl nil)
+              ;; the current output is the capture, whatever set_output/1 made
+              ;; it before (5.3.1): through 5.3.0 put_char/1, nl/1 and
+              ;; write_term/3 wrote to that file from inside the capture, and a
+              ;; set_output/1 inside it left the console closed after. What
+              ;; stood is the console where the goal is the first to load
+              ;; library(stream), which was not there to be asked
+              (set (nth 0 kept) 1) (set (nth 1 kept) -1) (set (nth 2 kept) 0)
+              (coco_m_capture_call 0 kept)))
+          (coco_out_capture_begin (aof stood) mem)
 
           (coco_engine_init (aof sub) m st)
           ;; narrowed after the ask, which leaves the limits alone, so that a
@@ -1213,8 +1233,9 @@
           ;; PUT STDOUT BACK BEFORE ANYTHING ELSE, whatever happened: an early
           ;; return from here on would leave the process writing into a file
           ;; nobody will ever read
+          (if (not mem) (coco_m_capture_call 1 kept))
           (set coco_out_tl prevtl)
-          (coco_out_capture_end colsaved)
+          (coco_out_capture_end (aof stood))
           (if mem
               (let ((int ok . #'(coco_pcap_read pc out)))
                 (if (not keep)
@@ -1224,6 +1245,7 @@
           (coco_out_flush stdout)
           (dup2 saved 1)
           (close saved)
+          (coco_m_capture_call 2 kept)
 
           (if (not keep)
               (block (coco_undo_to m tmark)
@@ -1661,7 +1683,7 @@
                 ;; a write that ran short of C stack ends the format
                 ;; (3.59.0), resource_error(c_stack) as swipl's
                 (if (or (== d 119) (== d 113))
-                    (block (coco-fmt-writer cs b o (coco_write_mode m o a (? (== d 113) 25 8) 1))
+                    (block (coco-fmt-writer cs b o (coco_write_mode m o a (? (== d 113) (coco_write_bq m 25) 8) 1))
                            (if (-> m wshort) (return (coco_fmt_short m err errlen fkind)))
                            continue))
                 (if (== d 107)

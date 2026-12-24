@@ -976,7 +976,11 @@
   ;;; otherwise, is the read's alone (LOCAL 1), or passed by (2)
   (decl) (func coco_op_apply_in ((coco_machine * m) (size_t t) (int local) (char * err) (size_t errlen))
                (out int))
-  (decl) (func coco_op_read_begin () (out size_t))
+  (decl) (func coco_op_read_begin ((int joined)) (out size_t))
+  (decl) (func coco_op_read_module ())
+  (decl) (func coco_op_joined () (out int))
+  (decl) (func coco_op_unqualify ((coco_machine * m) (size_t t) (u64 * mod)) (out size_t))
+  (decl) (func coco_op_define_as ((const char * name) (int prec) (int type) (int kind) (int local)) (out int))
   (decl) (func coco_op_read_drop ())
   (decl) (func coco_op_read_end ((size_t base)))
   (decl) (func coco_op_set_aside ((size_t * n)) (out size_t))
@@ -1478,6 +1482,10 @@
   (thread-local) (var size_t coco_lopn . 0)
   (thread-local) (var size_t coco_lopc . 0)
   (thread-local) (var size_t coco_lopb . 0)
+  ;; the read in hand is of a plain file that a module's file loads (5.3.1): it
+  ;; is read with the module's operators, and what it makes of one that stands
+  ;; is the module's, as swipl's, which reads it into the module
+  (thread-local) (var int coco_lopj . 0)
 
   (static) (inline)
   (func coco_lops_any () (out int)
@@ -1518,15 +1526,32 @@
           (code "__atomic_add_fetch(&coco_lops_live, 1, __ATOMIC_SEQ_CST)")
           (return 1)))
 
+  ;;; the read's own entry of NAME, made or made again (5.3.1: one declared
+  ;;; twice, or taken away and declared again, went to the process's table)
+  (static)
+  (func coco_op_local_set ((const char * name) (int prec) (int type) (int kind)) (out int)
+        (for ((size_t i . coco_lopn)) (> i coco_lopb) ((-- i))
+          (let ((coco_opdef * o . #'(aof (nth (- i 1) coco_lops))))
+            (if (and (== (-> o kind) kind) (== 0 (strcmp (-> o name) name)))
+                (block (set (-> o prec) prec) (set (-> o type) type) (return 1)))))
+        (return 0))
+
   ;;; A FILE'S READ BEGINS with none of its own, and ends with none: what it
-  ;;; answers is handed back at its end
-  (func coco_op_read_begin () (out size_t)
-        (let ((size_t base . coco_lopb))
-          (set coco_lopb coco_lopn)
+  ;;; answers is handed back at its end. JOINED, a plain file's that a module's
+  ;;; file loads, goes on with the module's, until a module/2 of its own
+  ;;; (`coco_op_read_module')
+  (func coco_op_read_begin ((int joined)) (out size_t)
+        (let ((size_t base . #'(+ (* coco_lopb 2) (cast size_t coco_lopj))))
+          (set coco_lopj joined)
+          (if (not joined) (set coco_lopb coco_lopn))
           (return base)))
+  (func coco_op_read_module ()
+        (if coco_lopj (block (set coco_lopj 0) (set coco_lopb coco_lopn))))
+  (func coco_op_joined () (out int) (return coco_lopj))
 
   ;;; ...its text is read, before the goals it put off run
   (func coco_op_read_drop ()
+        (if coco_lopj (return))
         (while (> coco_lopn coco_lopb)
           (set coco_lopn (- coco_lopn 1))
           (free ($ (nth coco_lopn coco_lops) name))
@@ -1538,7 +1563,8 @@
             (block (free (cast (void *) coco_lops))
                    (set coco_lops nil)
                    (set coco_lopc 0)))
-        (set coco_lopb base))
+        (set coco_lopb (/ base 2))
+        (set coco_lopj (? (== (% base 2) 1) 1 0)))
 
   ;;; ...and another green task run on this thread meanwhile has none of them
   (func coco_op_set_aside ((size_t * n)) (out size_t)
@@ -1640,8 +1666,22 @@
   (func coco_op_apply ((coco_machine * m) (size_t t) (char * err) (size_t errlen)) (out int)
         (return (coco_op_apply_in m t 0 err errlen)))
 
-  (static)
+  ;;; op/3's third argument, or current_op/3's, its qualifiers taken off as
+  ;;; swipl's PL_strip_module() takes them, an atom's alone (5.3.1): MOD the
+  ;;; innermost's name plus one, else as it was. What it qualifies is said of
+  ;;; the one table, or of the read's module where it names that
+  (func coco_op_unqualify ((coco_machine * m) (size_t t) (u64 * mod)) (out size_t)
+        (set t (coco_deref m t))
+        (while (and (coco-tag-is FUN (nth t (-> m heap)))
+                    (and (== (coco_arity m t) 2) (== 0 (strcmp (coco_atom_name m (coco_name_of m t)) ":"))))
+          (let ((size_t q . #'(coco_deref m (coco_arg m t 0))))
+            (if (or (not (coco-tag-is ATOM (nth q (-> m heap)))) (coco_is_nil m q)) (return t))
+            (set (cof mod) (+ (coco_name_of m q) 1))
+            (set t (coco_deref m (coco_arg m t 1)))))
+        (return t))
+
   (func coco_op_define_as ((const char * name) (int prec) (int type) (int kind) (int local)) (out int)
+        (if (and (== local 1) (coco_op_local_set name prec type kind)) (return 1))
         (if local
             (let ((int p . 0) (int ty . 0)
                   (int r . #'(? (== kind 0) (coco_op_infix name (aof p) (aof ty))
@@ -1653,9 +1693,10 @@
   (func coco_op_apply_in ((coco_machine * m) (size_t t) (int local) (char * err) (size_t errlen)) (out int)
         (let ((size_t p . #'(coco_deref m (coco_arg m t 0)))
               (size_t ty . #'(coco_deref m (coco_arg m t 1)))
-              (size_t nm . #'(coco_deref m (coco_arg m t 2)))
+              (u64 mod . 0) (size_t nm . #'(coco_op_unqualify m (coco_arg m t 2) (aof mod)))
               (size_t l . 0) (size_t budget . #'(-> m heap_len))
               (int type . 0) (int kind . 0) (i64 prec . 0))
+          (if (and (!= mod 0) (!= mod (-> m ssu_mod))) (set local 0))
 
           (if (not (coco-tag-is ATOM (nth ty (-> m heap))))
               (block (snprintf err errlen "op/3 wants an atom for its type") (return -1)))
@@ -2723,13 +2764,20 @@
              (return 1)))))
 
   ;;; A RUN OF SYMBOLS WITH A BACK QUOTE IN IT, from the back quote on (5.3.0):
-  ;;; under back_quotes = symbol_char it is one of them
+  ;;; under back_quotes = symbol_char it is one of them. The raw read ended the
+  ;;; clause at a full stop right after one, and took a comment there out
+  ;;; (5.3.1): 0 is a full stop in the middle of a token, illegal_character
   (weak) (cold)
-  (func coco_lex_bq_run ((coco_reader * r)) (out void)
+  (func coco_lex_bq_run ((coco_reader * r)) (out int)
         (while (== (coco_peek r) 96)
           (coco_sb_putc (aof (-> r text)) (cast char 96))
           (coco_bump r)
-          (coco-lex-run r coco_is_symbol 2)))
+          (let ((int a . #'(coco_peek r)) (int b . #'(coco_peek_at r 1)))
+            (if (and (== a 47) (== b 42)) (return 1))
+            (if (and (== a 46) (or (== b -1) (coco_is_space b) (== b 37)))
+                (return (coco_fail r "unexpected character"))))
+          (coco-lex-run r coco_is_symbol 2))
+        (return 1))
 
   ;;; One token into the reader. Everything the parser knows about the input is
   ;;; what this leaves behind: the kind, the text, whether layout preceded it,
@@ -2784,7 +2832,7 @@
             ;; and `quoted' 2 tells `coco_string_to_list' so
             ((== c 96)
              (if (== (coco-bq (-> r m)) 2)
-                 (block (coco_lex_bq_run r) (set (-> r tok) COCO_TK_NAME) (return 1)))
+                 (block (if (not (coco_lex_bq_run r)) (return 0)) (set (-> r tok) COCO_TK_NAME) (return 1)))
              (if (not (coco_lex_quoted r 96)) (return 0))
              (set (-> r tok) COCO_TK_STRING)
              (set (-> r quoted) 2)
@@ -2805,7 +2853,8 @@
 
             ((coco_is_symbol c)
              (coco-lex-run r coco_is_symbol 2)
-             (if (and (== (coco_peek r) 96) (== (coco-bq (-> r m)) 2)) (coco_lex_bq_run r))
+             (if (and (== (coco_peek r) 96) (== (coco-bq (-> r m)) 2))
+                 (if (not (coco_lex_bq_run r)) (return 0)))
              ;; a lone `.' followed by layout or nothing ends the clause --
              ;; layout past ASCII too (3.35.0), as swipl's PlBlankW() asks
              (if (and (== ($ (-> r text) len) 1) (== (nth 0 ($ (-> r text) s)) (cast char 46)))
@@ -3994,10 +4043,12 @@
                    ;; holds -- symbols past ASCII among them (3.35.0)
                    ((coco_is_symbol c)
                     (coco-raw-symbols s n p raw (aof nraw) (aof lastc)))
+                   ;; alone: a `.' or a `/*' after it is looked at afresh, as
+                   ;; swipl's raw read does (5.3.1; through 5.3.0 it began a
+                   ;; run, and "A = `." took the next clause with it)
                    ((and (== c 96) bq)
                     (coco_raw_add raw (aof nraw) (aof lastc) c)
-                    (set p (+ p 1))
-                    (coco-raw-symbols s n p raw (aof nraw) (aof lastc)))
+                    (set p (+ p 1)))
                    ((or (== c 39) (or (== c 34) (== c 96)))
                     (let ((int quoted . 1))
                       ;; 0'c and R'DIGIT after one or two digits that begin a
@@ -4377,12 +4428,29 @@
   ;;; but the quote, doubled, and the backslash, `\\'. And 32768
   ;;; (quote_non_ascii(true), 3.55.0) quotes a name past U+00FF.
   (static)
+  ;;; an atom of symbol characters, the back quote one of them
+  (static) (cold)
+  (func coco_atom_bq_symbols ((const char * name)) (out int)
+        (if (== (strchr name 96) nil) (return 0))
+        (for ((size_t i . 0)) (!= (nth i name) (cast char 0)) ((++ i))
+          (let ((int c . #'(cast int (cast uchar (nth i name)))))
+            (if (not (or (== c 96) (coco_is_symbol c))) (return 0))))
+        (return 1))
+
+  ;;; what back_quotes(string) makes of a quoted write a program asks for, writeq/1,
+  ;;; `~q', write_canonical/1 and `~k': a string in back quotes (5.3.1, swipl's;
+  ;;; print/1 and portray_clause/1 write `"..."' whatever the flag is)
+  (func coco_write_bq ((coco_machine * m) (int mode)) (out int)
+        (return (? (== (coco-bq m) 3) (bitor mode 65536) mode)))
+
   (func coco_write_atom ((coco_strbuf * b) (const char * name) (int quoted)) (out int)
         ;; 32 is the functor's force: `{}` and `[]` stand alone unquoted,
         ;; but as a FUNCTOR they must be `'{}'(X)` and `'[]'(X)`, or the
         ;; reader takes the brace for the construct and stops. A snapshot
         ;; of SWI's yall library found it (2.6.0).
-        (if (or (== 0 (bitand quoted 1))
+        (if (or (or (== 0 (bitand quoted 1))
+                    ;; back_quotes(symbol_char)'s (5.3.1)
+                    (and (!= 0 (bitand quoted 131072)) (coco_atom_bq_symbols name)))
                 (and (== 0 (bitand quoted 32))
                      (and (not (coco_atom_needs_quotes name))
                           (or (== 0 (bitand quoted 32768)) (not (coco_atom_past_latin1 name))))))
@@ -4725,7 +4793,7 @@
   (weak)
   (func coco_write_list_dots ((coco_machine * m) (coco_strbuf * b) (size_t t)
                               (int mode) (u32 depth)) (out int)
-        (let ((int kids . #'(bitand mode 49115)) (int cut . #'(!= 0 (bitand mode 1024)))
+        (let ((int kids . #'(bitand mode 245723)) (int cut . #'(!= 0 (bitand mode 1024)))
               (u32 k . 0) (size_t kept . #'(cast size_t -1)) (size_t lam . 0) (size_t power . 1024))
           (while 1
             (set t (coco_deref m t))
@@ -4773,7 +4841,7 @@
         ;; list writer asks one test for the three
         (if (!= 0 (bitand mode 6144)) (return (coco_write_list_dots m b t mode depth)))
         (coco_sb_putc b (cast char (coco-ch "[")))
-        (let ((int kids . #'(bitand mode 49115)) (u32 k . 0))
+        (let ((int kids . #'(bitand mode 245723)) (u32 k . 0))
           (while 1
             (set t (coco_deref m t))
             (if (> k 0)
@@ -4798,7 +4866,7 @@
         ;; 4096): one test, and the rest out of line
         (if (!= 0 (bitand mode 7168)) (return (coco_write_list_cut m b t mode depth)))
         (coco_sb_putc b (cast char (coco-ch "[")))
-        (let ((int first . 1) (int kids . #'(bitand mode 49115))
+        (let ((int first . 1) (int kids . #'(bitand mode 245723))
               (size_t kept . #'(cast size_t -1)) (size_t lam . 0) (size_t power . 1024))
           (while 1
             (set t (coco_deref m t))
@@ -4933,7 +5001,7 @@
               ;; what an atom of it reads: quoted 1, escapes 16 and their
               ;; form 64 (3.1.0), the raw text 256 and quote_non_ascii's
               ;; 32768 (3.55.0)
-              (int quoted . #'(bitand mode 33105))
+              (int quoted . #'(bitand mode 164177))
               ;; what this write's operands and arguments carry down:
               ;; quoted 1, ignore_ops 2, numbervars 8, escapes 16 and 64,
               ;; write_canonical/1's braces 128 (brace_terms(false)'s
@@ -4942,7 +5010,7 @@
               ;; no_lists 4096, portray 8192 and quote_non_ascii 32768 (the
               ;; operand's 4 is each operand's own, and 16384, a portray
               ;; asked, the term's)
-              (int kids . #'(bitand mode 49115)))
+              (int kids . #'(bitand mode 245723)))
 
           ;; THE ATOM `'[]'' AS AN OPERATOR IS WRITTEN QUOTED, and the list's
           ;; end is none (3.15.1, swipl's): op/3 of `'[]'' declares the atom,
@@ -5227,7 +5295,7 @@
   (weak) (cold)
   (func coco_write_dict ((coco_machine * m) (coco_strbuf * b) (size_t t)
                          (int mode) (u32 depth) (int p)) (out int)
-        (let ((int kids . #'(bitand mode 49115)) (size_t n . #'(coco_dict_size m t)))
+        (let ((int kids . #'(bitand mode 245723)) (size_t n . #'(coco_dict_size m t)))
           (coco_write_rec m b (coco_arg m t 0) kids 1200 (+ depth 1))
           (coco_sb_putc b (cast char (coco-ch "{")))
           (for ((size_t i . 0)) (< i n) ((++ i))
@@ -5507,18 +5575,21 @@
                           (for ((size_t i . 0)) (< i sn) ((++ i))
                                 (coco_sb_putc b (nth i sp)))
                           (return 1)))
-               (coco_sb_putc b (cast char 34))
+               ;; in back quotes under 65536 (5.3.1, swipl's
+               ;; PL_WRT_BACKQUOTED_STRING), which read as a string then
+               (let ((char qc . #'(cast char (? (!= 0 (bitand mode 65536)) 96 34))))
+               (coco_sb_putc b qc)
                (for ((size_t i . 0)) (< i sn) ((++ i))
                     (let ((char ch . #'(nth i sp)))
                       (cond ;; doubled under 256 without the escapes (3.55.0):
                             ;; swipl's PL_WRT_QUOTED alone, term_to_atom/2's
                             ;; `"a""b"' and character_escapes(false)'s
-                            ((and (== ch (cast char 34)) (== (bitand mode 272) 256))
-                             (coco_sb_putc b (cast char 34))
-                             (coco_sb_putc b (cast char 34)))
-                            ((== ch (cast char 34))
+                            ((and (== ch qc) (== (bitand mode 272) 256))
+                             (coco_sb_putc b qc)
+                             (coco_sb_putc b qc))
+                            ((== ch qc)
                              (coco_sb_putc b (cast char 92))
-                             (coco_sb_putc b (cast char 34)))
+                             (coco_sb_putc b qc))
                             ((== ch (cast char 92))
                              (coco_sb_putc b (cast char 92))
                              (coco_sb_putc b (cast char 92)))
@@ -5557,8 +5628,8 @@
                                    (for ((size_t k . i)) (< k j) ((++ k)) (coco_sb_putc b (nth k sp))))
                                (set i (- j 1))))
                             (#t (coco_sb_putc b ch)))))
-               (coco_sb_putc b (cast char 34))
-               (return 1)))
+               (coco_sb_putc b qc)
+               (return 1))))
 
             ((coco-tag-is ATOM c)
              (let ((const char * name . #'(coco_atom_name m (coco_name_of m t))))
@@ -5587,9 +5658,9 @@
                    (return (coco_write_atom b name (bitor (bitand mode 81) 32))))
                (if (and (!= 0 (bitand mode 4)) (coco_op_is_any name))
                    (block (coco_sb_putc b (cast char (coco-ch "(")))
-                          (coco_write_atom b name (bitand mode 33105))
+                          (coco_write_atom b name (bitand mode 164177))
                           (return (coco_sb_putc b (cast char (coco-ch ")"))))))
-               (return (coco_write_atom b name (bitand mode 33105)))))
+               (return (coco_write_atom b name (bitand mode 164177)))))
 
             ;; a compound, unless it is deep enough to be asked whether it is
             ;; a cycle -- or a cycle was found
@@ -5678,7 +5749,12 @@
   (func coco_write_top ((coco_machine * m) (coco_strbuf * b) (size_t t)
                         (int mode) (int named)) (out int)
         (set (-> m wshort) 0)
-        (let ((size_t from . #'(-> b len)) (int rc . 0))
+        (let ((size_t from . #'(-> b len)) (int rc . 0) (size_t opn . 0) (size_t opb . 0)
+              (int aside . #'(coco_lops_any)))
+          ;; what a module's file has made of an operator is for its text: a
+          ;; write is read elsewhere, with everybody's (5.3.1, swipl's writes
+          ;; take module user's)
+          (if aside (set opb (coco_op_set_aside (aof opn))))
           (coco_write_context m b)
           (set rc (coco_write_rec m b t mode (? (> (-> m wprec) 0) (- (-> m wprec) 1) 1200) 0))
           (if (-> m wcyc)
@@ -5695,6 +5771,7 @@
                ;; is taken back here once
                (set (-> m wcyc) 0) (set (-> m wdeep) 1024)
                (if (-> m wshort) (set rc (coco_write_short_end m b from)))))
+          (if aside (coco_op_give_back opb opn))
           (return rc)))
 
   (func coco_write_term ((coco_machine * m) (coco_strbuf * b) (size_t t)
@@ -5762,7 +5839,7 @@
   ;;; 2 when met again, and then the ones met again to 2 + J, J counting
   ;;; them in that order. 0 when a table could not grow.
   (static)
-  (func coco_canon_vars ((coco_machine * m) (size_t t) (coco_varmap * vm)) (out int)
+  (func coco_canon_vars ((coco_machine * m) (size_t t) (coco_varmap * vm) (int plain)) (out int)
         (let ((size_t * wl . nil) (size_t wlen . 0) (size_t wcap . 0)
               (size_t * vars . nil) (size_t nv . 0) (size_t vcap . 0)
               (int ok . 1) (size_t j . 0))
@@ -5773,6 +5850,9 @@
               (cond
                 ((coco-tag-is REF (nth a (-> m heap)))
                  (cond
+                   ;; one with attributes keeps its own name in
+                   ;; write_canonical/1's (5.3.1, swipl's `_123')
+                   ((and plain (coco_attvar m a)) (block))
                    ((coco_varmap_get vm a (aof seen))
                     (if (and (== seen 1) (not (coco_varmap_put vm a 2))) (set ok 0)))
                    ((not (coco_varmap_put vm a 1)) (set ok 0))
@@ -5792,7 +5872,7 @@
           (return ok)))
 
   (func coco_name_vars ((coco_machine * m) (size_t t) (coco_varmap * vm)) (out int)
-        (return (coco_canon_vars m t vm)))
+        (return (coco_canon_vars m t vm 0)))
 
   ;;; write_canonical/1 AND `~k' AS swipl's (3.1.0): quoted with swipl's
   ;;; character escapes, operators ignored and a curly term functional
@@ -5807,14 +5887,14 @@
   ;;; canonical text is `coco_write_canonical''s.
   (func coco_write_canon ((coco_machine * m) (coco_strbuf * b) (size_t t)) (out int)
         (if (or (!= (-> m nwnames) 0) (== 0 (coco_acyclic m t)))
-            (return (coco_write_top m b t 32915 0)))
+            (return (coco_write_top m b t (coco_write_bq m 32915) 0)))
         (let ((coco_varmap vm . '{ nil nil 0 0 0 }) (int rc . 0))
           (coco_varmap_take m (aof vm))
-          (if (not (coco_canon_vars m t (aof vm)))
+          (if (not (coco_canon_vars m t (aof vm) (-> m natt)))
               (block (coco_varmap_give m (aof vm)) (coco_oom m) (return 0)))
           (set (-> m wcanon) (cast (void *) (aof vm)))
           (set (-> m nwnames) 1)
-          (set rc (coco_write_top m b t 32915 0))
+          (set rc (coco_write_top m b t (coco_write_bq m 32915) 0))
           (set (-> m wcanon) nil)
           (set (-> m nwnames) 0)
           (coco_varmap_give m (aof vm))

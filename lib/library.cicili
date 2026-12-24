@@ -198,6 +198,8 @@
   ;;; The vendored SWI libraries, registered at start-up so a program can
   ;;; just USE them. See the note beside the list below.
   (decl) (func coco_library_preload () (out int))
+  (decl) (func coco_library_base ())
+  (decl) (func coco_library_frozen ((int what) (coco_store * st) (coco_strbuf * b) (const char * name)) (out int))
 
   (decl) (func coco_library_load ((coco_store * st) (coco_machine * m)
                                   (coco_engine * e) (size_t spec)
@@ -1163,8 +1165,9 @@
         (if (== text nil) (return 0))
         (let ((coco_reader r) (size_t t . 0) (int rc . 1) (int n . 0)
               ;; what a module's file makes of an operator that stands is lent
-              ;; to nobody (5.2.0)
-              (int local . 0)
+              ;; to nobody (5.2.0), and so what a plain file makes of one that
+              ;; a module's file loads (5.3.1)
+              (int local . #'(? (and (> (-> m lreads) 0) (or (!= (-> m ssu_mod) 0) (coco_op_joined))) 2 0))
               (size_t mark . 0) (char err [128]))
           (coco_reader_init (aof r) m text)
           (while (== rc 1)
@@ -1912,7 +1915,7 @@
   ;;; ran f's in the library's permutation/2 and failed
   (static)
   (func lb_settled ((coco_engine * e) (int rc)) (out int)
-        (if (!= 0 (bitand ($ (cof (-> e st)) sysdue) 1)) (coco_own_settle e))
+        (if (!= 0 (bitand ($ (cof (-> e st)) sysdue) 9)) (coco_own_settle e))
         (return rc))
 
   (static)
@@ -2749,6 +2752,32 @@
           (coco_load_ball_drop (-> e st) m)
           (if (and (== r 1) (!= (coco_module_find mod) nil)) (return (lb_settled e 1)))
           (return 0)))
+
+  ;;; WHICH LIBRARIES A FROZEN MACHINE SAYS (5.3.1, `coco_frozen_libs_install'):
+  ;;; those a load of library(Name) registered since the process began --
+  ;;; every start has the ones before -- that ST has read. A file of the
+  ;;; program's own is no library, and is named to each process as ever
+  (static) (var size_t lb_base . 0)
+  (func coco_library_base () (set lb_base (coco_modules_now)))
+
+  (func coco_library_frozen ((int what) (coco_store * st) (coco_strbuf * b) (const char * name)) (out int)
+        (if (== what 0)
+            (block
+              (for ((size_t i . lb_base)) (< i (-> st libs)) ((++ i))
+                (let ((const coco_module * mod . #'(coco_module_at i)))
+                  (if (or (== mod nil) (or (-> mod failed) (or (-> mod own) (== (nth 0 (-> mod name)) (cast char 47))))) continue)
+                  (coco_sb_put b (-> mod name))
+                  (coco_sb_putc b (cast char 10))))
+              (return 1)))
+        (let ((char path [4096]) (char abs [4096]) (char err [512]) (int kind . 0) (int ok . 1))
+          (if (!= (coco_module_find name) nil) (return 1))
+          (if (not (lb_find name path (sizeof path) (aof kind))) (return 0))
+          (lb_absolute path abs (sizeof abs))
+          (if (!= kind 1) (return (lb_load_pl abs name err (sizeof err))))
+          (coco_module_lock)
+          (if (== (coco_module_find name) nil) (set ok (lb_load_so abs err (sizeof err))))
+          (coco_module_unlock)
+          (return ok)))
 
   (func coco_library_module () (out int)
         (coco_use_module_install lb_directive_hook)

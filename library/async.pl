@@ -72,7 +72,11 @@
 async_run(Goal) :-
     async_run(Goal, _).
 
+%% library(attvar) is there before the world is: a task that binds an attributed variable
+%% calls it, and nothing is loaded while a world runs (5.3.1). A first call of a name of
+%% its loads it, and costs one inference after that
 async_run(Goal, Result) :-
+    '$wakeup'([]),
     '$async_run'(Goal, S),
     async_done(S, Result).
 

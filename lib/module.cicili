@@ -554,6 +554,17 @@
   (decl) (func coco_m_out_away ((FILE * f) (int on)) (out int))
   (decl) (func coco_m_out_where ((i64 * nc) (i64 * nl) (i64 * lp) (i64 * nb)))
   (decl) (func coco_m_out_set_column ((i64 lp)))
+  ;;; STDOUT IS A FILE (5.3.1), which set_output/1 made it: V where the file
+  ;;; stands -- characters, the line, the column, bytes and the last character,
+  ;;; -1 none -- said (WHAT 1), or asked as the console is stdout again (0) or
+  ;;; while it is not (2). What the engine writes to stdout is counted there
+  (decl) (func coco_m_out_redirect ((int what) (i64 * v)))
+  ;;; A CAPTURE OF FD 1 BEGINS (END 0), OR ENDS, with_output_to/2's and `~@''s: 1
+  ;;; before fd 1 is moved back, 2 after it.
+  ;;; The one who moves fd 1 puts aside what they keep of it in KEEP, three
+  ;;; words of the capture's, and has it back at the end (5.3.1)
+  (decl) (func coco_m_capture_install ((func hook ((int end) (i64 * keep)) (out int))))
+  (decl) (func coco_m_capture_call ((int end) (i64 * keep)))
   ;;; AND THE LAST CHARACTER (3.56.0), where write_term/2's partial(true)
   ;;; begins, as swipl's begins at the stream's lastc: a module's own sink
   ;;; answers the code it wrote last there (-1 none yet, -2 not mine), and
@@ -1667,7 +1678,10 @@
 
   (func coco_m_out_note ((int fd) (const char * text) (size_t len))
         (if (== fd 1) (coco_out_note stdout text len))
-        (if (== fd 2) (coco_out_note stderr text len)))
+        (if (== fd 2) (coco_out_note stderr text len))
+        ;; user_output's while a file is stdout (5.3.1): the console's place, and
+        ;; its own last character
+        (if (== fd 3) (coco_out_note_console text len)))
 
   (func coco_m_out_open ((int fd)) (out int)
         (if (== fd 1) (return (coco_out_open stdout)))
@@ -1675,7 +1689,7 @@
         (return 0))
 
   (func coco_m_out_column ((int fd)) (out i64)
-        (return (coco_out_column (? (== fd 2) stderr stdout))))
+        (return (coco_out_column (? (>= fd 2) stderr stdout))))
 
   ;;; the FILE this thread's writes to user_output go to: a portray goal's
   ;;; capture in memory while one runs on it (3.64.1), stdout otherwise
@@ -1694,6 +1708,22 @@
   (func coco_m_out_set_column ((i64 lp))
         (coco_out_set_column lp))
 
+  (func coco_m_out_redirect ((int what) (i64 * v))
+        (let ((coco_outpos p))
+          (set ($ p nc) (nth 0 v)) (set ($ p nl) (nth 1 v)) (set ($ p lp) (nth 2 v))
+          (set ($ p nb) (nth 3 v)) (set ($ p lc) (nth 4 v))
+          (coco_out_redirect what (aof p))
+          (set (nth 0 v) ($ p nc)) (set (nth 1 v) ($ p nl)) (set (nth 2 v) ($ p lp))
+          (set (nth 3 v) ($ p nb)) (set (nth 4 v) ($ p lc))))
+
+  (static) (var func coco_m_capture_hook ((int end) (i64 * keep)) (out int) . nil)
+
+  (func coco_m_capture_install ((func hook ((int end) (i64 * keep)) (out int)))
+        (set coco_m_capture_hook hook))
+
+  (func coco_m_capture_call ((int end) (i64 * keep))
+        (if (!= coco_m_capture_hook nil) (coco_m_capture_hook end keep)))
+
   ;;; the last character (3.56.0): a replay's stream wrote nothing
   (static) (var func coco_m_sink_lastc_hook ((coco_engine * e) (size_t sink)) (out i64) . nil)
 
@@ -1707,6 +1737,7 @@
         (return (coco_m_sink_lastc_hook e sink)))
 
   (func coco_m_out_lastc ((int fd)) (out i64)
+        (if (== fd 3) (return (coco_out_console_lastc)))
         (return (coco_out_lastc (? (== fd 2) stderr stdout))))
 
   (func coco_m_out_lastc_set ((int fd) (i64 c))
@@ -2273,6 +2304,12 @@
 
   (func coco_m_resource_error ((coco_engine * e) (const char * resource)) (out int)
         (let ((coco_machine * m . #'(-> e m)))
+          ;; a list longer than the stacks may be: the context is what the
+          ;; stacks held, as a search's that ran past them is (5.3.1)
+          (if (== 0 (strcmp resource "stack"))
+              (return (? (coco_m_thrown e (coco_make2 m "error" (coco_make1 m "resource_error" (coco_new_atom m resource))
+                                                      (coco_stack_ctx e)))
+                         2 -1)))
           (return (coco_m_raise e (coco_make1 m "resource_error" (coco_new_atom m resource))))))
 
   (func coco_m_evaluation_error ((coco_engine * e) (const char * what)) (out int)

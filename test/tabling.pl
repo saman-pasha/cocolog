@@ -15,6 +15,7 @@
 %%   * the knowledge base: a process that consulted nothing calls a tabled predicate, a file
 %%     that no longer tables one, a declaration rolled back; embedded, over the wire and
 %%     over HTTP, where the call itself is what finds it out
+%%   * a goal that waits on a variable of a call the table suspends (5.3.1), which swipl loses
 %%   * a green task's tables, a thread's and an isolated run's are their own
 %%   * and a program that `initialization(main, main)' starts is not started again by the
 %%     threads it makes
@@ -25,7 +26,7 @@
 
 main :-
     scratch(D),
-    random_programs(D), given_up, tasks, continuations, started_once(D),
+    random_programs(D), given_up, waiting(D), tasks, continuations, started_once(D),
     (   format(atom(Args), '--embed ~w/probe query true >/dev/null 2>&1', [D]), cocolog_run(Args, _, 0)
     ->  sh_join([D, '/turns.pl'], P), program(Ls), fixture(P, Ls),
         forall(member(N, [3, 40, 2000]), turns(D, P, N)),
@@ -71,6 +72,21 @@ rnd([ ':- dynamic([rule/2, fact/1, seed/1, left/1, e0/2, e1/2, p0/2, p1/2, p2/2,
       'right(Seed, C) :- answers(C, L0), length(L0, N0), sort(L0, L1), length(L1, N1), findall(C, fact(C), M0), sort(M0, M1),',
       '    ( L1 == M1, N0 == N1 -> true ; throw(wrong(Seed, C, L0, M1)) ).',
       'main(A, B) :- forall(between(A, B, S), one(S)), write(right(A, B)), nl.' ]).
+
+%% ---- what waits on a suspended call's variables ------------------------------------------
+%%
+%% The rest of a clause is kept where it calls the table it is filling, and goes on with each
+%% answer: its variables keep what waits for them (5.3.1). Through 5.3.0, as in swipl, they
+%% came back plain, and `dif(Y, 1)' let 1 by.
+waiting(D) :-
+    section('a goal that waits, across a call of the table being filled'),
+    sh_join([D, '/w.pl'], P),
+    fixture(P, [ ':- table p/1, q/1.', 'e(1,2). e(2,3). e(3,1).',
+                 'p(X) :- dif(Y, 1), p(Z), e(Z,W), member(Y, [1,W]), X = Y.', 'p(1).',
+                 'q(X) :- freeze(Y, assertz(woke(Y))), q(Z), Z < 3, Y is Z + 1, X = Y.', 'q(1).', ':- dynamic woke/1.',
+                 'main :- findall(X, p(X), L), msort(L, S), findall(X, q(X), L1), msort(L1, S1), findall(X, woke(X), W), print([S, S1, W]), nl.' ]),
+    sh_join(['run ', P, ' main'], A), cocolog_out(A, Out), atom_codes(OutA, Out),
+    check('dif/2 and freeze/2', OutA, '[[1,2,3],[1,2,3],[2,3]]\n').
 
 random_programs(D) :-
     section('random programs that call one another, against a bottom-up fixpoint'),

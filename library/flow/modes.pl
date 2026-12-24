@@ -373,6 +373,7 @@ flow_mode('$at_halt_erase', 1, ['+'], det).
 %% count of its answers so far, its chunk made a list, and the bag given
 %% back
 flow_mode('$record_id', 1, ['-'], det).
+flow_mode('$term_kept', 2, [?, ?], det).
 flow_mode('$bag_new', 1, ['-'], det).
 flow_mode('$bag_add', 3, ['+', '+', '-'], det).
 flow_mode('$bag_collect', 3, ['+', '?', '?'], semidet).

@@ -604,7 +604,9 @@ json_number_in(N) -->
 %% integer this machine cannot hold still reaches json_oops below.
 json_numeral(Cs, _, _, N) :-
     catch(number_codes(N, Cs), error(syntax_error(_), _), fail), !.
-json_numeral(Cs, [], [], _) :- json_oops('an integer this machine can hold -- 64 bits', Cs).
+json_numeral(Cs, [], [], _) :- !, json_oops('an integer this machine can hold -- 64 bits', Cs).
+%% `1e400' too (5.3.1: it failed, and a loop over json_read_dict/2 ended there)
+json_numeral(Cs, _, _, _) :- json_oops('a number this machine can hold', Cs).
 
 json_minus_in([0'-]) --> [0'-], !.
 json_minus_in([]) --> [].
@@ -669,17 +671,23 @@ json_number_fits(Cs, _, _, N) :-
 %%     default_tag(Tag)     the tag of an object that has no such member
 %%     null(X) true(X) false(X)          what stands for the three
 %%     value_string_as(atom)             strings as atoms
+%%     serialize_unknown(true)           what JSON has no form for is written quoted, a string
 %%     end_of_file(X)       X where the stream has no value left; else an error
 %%     as(atom|string|codes)             atom_json_dict's text, when it writes
 %%     indent(N)            json_codes/3's, for what is written
 %%
 %% A STREAM IS READ TO THE END OF ONE VALUE and no further, so the next
-%% call reads the next. A key said twice is error(duplicate_key(K), _).
+%% call reads the next; one of bytes is read as UTF-8 (5.3.1). A key said twice is
+%% error(duplicate_key(K), _).
 
 json_read_dict(S, Dict) :- json_read_dict(S, Dict, []).
 
 json_read_dict(S, Dict, Options) :-
-    json_stream_value(S, Cs),
+    (   catch(stream_property(S, type(binary)), _, fail)
+    ->  setup_call_cleanup(set_stream(S, encoding(utf8)), json_stream_value(S, Cs),
+                           set_stream(S, type(binary)))
+    ;   json_stream_value(S, Cs)
+    ),
     (   Cs == [], memberchk(end_of_file(End), Options), End \== error
     ->  Dict = End
     ;   json_parse(Cs, Term),
@@ -693,8 +701,9 @@ json_write_dict(S, Dict, Options) :-
     json_dict_codes(Dict, Options, Cs),
     format(S, "~s", [Cs]).
 
-atom_json_dict(Text, Dict, Options) :-
-    ground(Text), !,
+atom_json_dict(Text0, Dict, Options) :-
+    ground(Text0), !,
+    ( Text0 = [C|_], atom(C) -> atom_chars(Text, Text0) ; Text = Text0 ),
     json_parse(Text, Term),
     json_dict_words(Options, W),
     json_to_dict(Term, W, Dict).
@@ -709,18 +718,23 @@ json_text_as(string, Cs, Text) :- string_codes(Text, Cs).
 json_text_as(codes, Cs, Cs).
 
 json_dict_codes(Dict, Options, Cs) :-
-    json_dict_words(Options, W),
+    json_dict_words(Options, jw(Null, True, False, Tag, Default, _)),
+    json_word_of(serialize_unknown(U), Options, false),
+    must_be(boolean, U),
+    W = jw(Null, True, False, Tag, Default, U),
     json_of_dict(Dict, W, Term),
     json_codes(Term, Cs, Options).
 
 %% what the options say: jw(Null, True, False, Tag, Default, As), Default
-%% default_tag(T) or none
+%% default_tag(T) or none; As, as it is written, whether what is unknown is said
 json_dict_words(Options, jw(Null, True, False, Tag, Default, As)) :-
     json_word_of(null(Null), Options, null),
     json_word_of(true(True), Options, true),
     json_word_of(false(False), Options, false),
     json_word_of(tag(Tag), Options, ''),
     json_word_of(value_string_as(As), Options, string),
+    must_be(nonvar, As),
+    ( memberchk(As, [atom, string]) -> true ; throw(error(type_error(oneof([atom, string]), As), _)) ),
     ( memberchk(default_tag(T), Options) -> Default = default_tag(T) ; Default = none ).
 
 json_word_of(W, Options, Else) :- ( memberchk(W, Options) -> true ; arg(1, W, Else) ).
@@ -759,11 +773,15 @@ json_of_dict(D, W, json(Pairs)) :- is_dict(D), !,
     W = jw(_, _, _, Name, _, _),
     ( Name \== '', nonvar(Tag) -> Pairs = [Name-str(Tag)|Pairs0] ; Pairs = Pairs0 ).
 json_of_dict([], _, J) :- !, J = [].
-json_of_dict([X|Xs], W, [J|Js]) :- !, json_of_dict(X, W, J), json_of_dict(Xs, W, Js).
+json_of_dict(L, W, Js) :- L = [_|_], is_list(L), !, json_of_dicts(L, W, Js).
 json_of_dict(X, _, J) :- string(X), !, J = str(X).
 json_of_dict(X, _, J) :- atom(X), !, J = str(X).
 json_of_dict(X, _, J) :- number(X), !, ( rational(X), \+ integer(X) -> J is float(X) ; J = X ).
+json_of_dict(X, jw(_, _, _, _, _, true), J) :- !, format(string(S), "~q", [X]), J = str(S).
 json_of_dict(X, _, _) :- throw(error(type_error(json_term, X), json_write_dict/3)).
+
+json_of_dicts([], _, []).
+json_of_dicts([X|Xs], W, [J|Js]) :- json_of_dict(X, W, J), json_of_dicts(Xs, W, Js).
 
 json_of_members([], _, []).
 json_of_members([K-V|Ms], W, [K-J|Ps]) :- json_of_dict(V, W, J), json_of_members(Ms, W, Ps).

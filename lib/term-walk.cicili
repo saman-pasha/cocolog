@@ -1615,13 +1615,19 @@
           (return (coco_make2 m "$attv" t l))))
 
   ;;; ... and T again of such a term's copy: each variable of the list, the copy's
-  ;;; own and plain, given its attributes. Any other term is answered as it is
+  ;;; own and plain, given its attributes. Any other term is answered as it is, a
+  ;;; program's own `'$attv'(a, [])' too (5.3.1): the list is of Var-Atts, and one
+  ;;; at least
   (func coco_att_unwrap ((coco_machine * m) (size_t t)) (out size_t)
         (set t (coco_deref m t))
         (if (not (and (coco-tag-is FUN (nth t (-> m heap))) (== 2 (coco_arity m t)))) (return t))
         (if (!= 36 (cast int (nth 0 (coco_atom_name m (coco_name_of m t))))) (return t))
         (if (!= 0 (strcmp (coco_atom_name m (coco_name_of m t)) "$attv")) (return t))
-        (let ((size_t l . #'(coco_deref m (coco_arg m t 1))))
+        (let ((size_t l . #'(coco_deref m (coco_arg m t 1))) (size_t h . 0))
+          (if (not (coco_is_cons m l)) (return t))
+          (set h (coco_deref m (coco_arg m l 0)))
+          (if (not (and (coco-tag-is FUN (nth h (-> m heap))) (== 2 (coco_arity m h)))) (return t))
+          (if (!= 0 (strcmp (coco_atom_name m (coco_name_of m h)) "-")) (return t))
           (while (coco_is_cons m l)
             (let ((size_t p . #'(coco_deref m (coco_arg m l 0))))
               (if (and (coco-tag-is FUN (nth p (-> m heap))) (== 2 (coco_arity m p)))

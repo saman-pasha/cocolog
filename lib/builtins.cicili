@@ -115,6 +115,7 @@
     ("$suspend"                3 coco_b_dsuspend)
     ("$eval_when_condition"    2 coco_b_eval_when)
     ("$att_beside"             2 coco_b_att_beside)
+    ("$term_kept"              2 coco_b_term_kept)
     ("$attvars_since"          2 coco_b_attvars_since)
     ("acyclic_term"            1 coco_b_acyclic_term)
     ("cyclic_term"             1 coco_b_cyclic_term)
@@ -255,7 +256,7 @@
 
     ("op"                      3 coco_b_op)
     ("$ops"                    4 coco_b_ops)
-    ("$op_spec"                3 coco_b_op_spec)
+    ("$op_spec"                4 coco_b_op_spec)
     ("$cn_check"               4 coco_b_cn_check)
     ("$compound"               4 coco_b_compound)
 
@@ -775,7 +776,10 @@
            ;; bits (L < 0 =< H), counted as its two halves.
            "between(L, H, X) :- integer(X), !, '$between'(L, H, X, _)."
            "between(L, H, X) :- '$between'(L, H, X, N), '$between_n'(N, L, X)."
-           "'$between_n'(0, L, L) :- !."
+           ;; THE LAST ANSWER IS THE CUT'S BEFORE IT IS X'S (5.3.1): a goal that
+           ;; waits on X runs as X is bound, and one that refuses it is no
+           ;; reason to count on. In the head, the binding came before the cut
+           "'$between_n'(0, L, X) :- !, X = L."
            "'$between_n'(inf, L, X) :- !, '$between_inf'(L, X)."
            "'$between_n'(A+B, L, X) :- !, ( '$between_n'(A, L, X) ; '$between_n'(B, 0, X) )."
            "'$between_n'(_, L, L)."
@@ -827,10 +831,11 @@
            ;; swipl's hook): exception(undefined_global_variable, Key, Action) may
            ;; set it and say retry, or say fail. The C half declines to these
            ;; where the program defines it, and raises else
-           "nb_getval(K, V) :- '$gv_missing'(K, V)."
-           "b_getval(K, V) :- '$gv_missing'(K, V)."
-           "'$gv_missing'(K, V) :- exception(undefined_global_variable, K, A), !, ( A == fail -> fail ; A == retry, nb_current(K, V0) -> V = V0 ; existence_error(variable, K) )."
-           "'$gv_missing'(K, _) :- existence_error(variable, K)."
+           "nb_getval(K, V) :- '$gv_missing'(K, V, nb_getval)."
+           "b_getval(K, V) :- '$gv_missing'(K, V, b_getval)."
+           "'$gv_missing'(K, V, P) :- exception(undefined_global_variable, K, A), !, ( A == fail -> fail ; A == retry, nb_current(K, V0) -> V = V0 ; '$gv_none'(K, P) )."
+           "'$gv_missing'(K, _, P) :- '$gv_none'(K, P)."
+           "'$gv_none'(K, P) :- throw(error(existence_error(variable, K), context(system:P/2, _)))."
 
            ;; ---- dicts (5.0.0), what the C rows decline: a key unbound,
            ;; and a dot that is no key's lookup (lib/builtins-dict.cicili)
@@ -963,7 +968,7 @@
            ;; the operators the call's bound arguments name ('$ops'/4) and a
            ;; member does the rest, leaving no choice point at the last, as
            ;; swipl's (3.25.0)
-           "current_op(P, T, N) :- '$op_spec'(P, T, N), '$ops'(P, T, N, [O|Os]), '$cp_in_'(Os, op(P, T, N), O)."
+           "current_op(P, T, N0) :- '$op_spec'(P, T, N0, N), '$ops'(P, T, N, [O|Os]), '$cp_in_'(Os, op(P, T, N), O)."
 
            ;; ---- keysort/2 --------------------------------------------------
            ;; Sorting by the key and keeping duplicates, stably, is exactly
@@ -1069,6 +1074,10 @@
            ;; Through 2.16 a C row that read and wrote term_string/2's way
            ;; and ignored every option.
            "term_string(T, S, O) :- nonvar(S), !, read_term_from_atom(S, T, O)."
+           ;; what read_term_from_atom/3 hands on (5.3.1): the syntax error said,
+           ;; and then the text's end for dec10; and singletons(warning)'s
+           "'$rto_said'(E, T, D) :- print_message(error, E), D =:= 1, T = end_of_file."
+           "'$rto_warn'(Ss) :- findall(N, ( '$cp_in'(N = _, Ss), ( sub_atom(N, 0, 1, _, '_') -> sub_atom(N, 1, 1, _, C), char_type(C, lower) ; true ) ), Ns), ( Ns == [] -> true ; print_message(warning, format('Singleton variables: ~w', [Ns])) )."
            "term_string(T, S, O) :- ( memberchk(quoted(_), O) -> O1 = O ; '$ts_merge'(O, [], O0), '$ts_ints'(O0), O1 = [quoted(true)|O0] ), format(string(S), '~W', [T, O1])."
            ;; OPTIONS WITH NO quoted(_) ARE MERGED as swipl's '$merge_options'/3
            ;; merges them (3.47.0): its put_dict/3 takes the list for a dict,

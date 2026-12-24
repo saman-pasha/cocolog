@@ -592,7 +592,7 @@
            ;; quiet fails, dec10 says it and reads the next term, anything else
            ;; says it and fails; singletons(warning) says them as a load does
            "stream_rt(S, N, T, O, PI) :- O == [], !, '$stream_read_term'(S, N, K, T0, Ns0, Msg, PI), stream_read_result(K, N, T0, Ns0, Msg, T1, _), T = T1."
-           "stream_rt(S, N, T, O, PI) :- stream_read_opts(O, PI), stream_read_word(double_quotes(Q), O, PI), stream_read_word(back_quotes(B), O, PI), stream_read_word(syntax_errors(H), O, PI), stream_read_flag(cycles(_), O, PI), stream_read_flag(dotlists(_), O, PI), stream_rt_q(Q, B, H, S, N, O, R, PI), stream_read_options(O, R), R = r(T1, _, _, _, _, _), T = T1."
+           "stream_rt(S, N, T, O, PI) :- stream_read_opts(O, PI), stream_read_word(double_quotes(Q), O, PI), stream_read_word(back_quotes(B), O, PI), stream_read_word(syntax_errors(H), O, PI), stream_read_flag(cycles(_), O, PI), stream_read_flag(dotlists(_), O, PI), stream_rt_q(Q, B, H, S, N, O, R, PI), stream_read_options(O, R), R = r(T1, _, _, _, _, _, _), T = T1."
            "stream_read_word(W, O, PI) :- functor(W, F, 1), functor(W0, F, 1), ( memberchk(W0, O) -> arg(1, W0, V), stream_must(V, PI), ( atom(V) -> true ; stream_err(type_error(atom, V), PI) ), W = W0 ; true )."
            "stream_read_flag(W, O, PI) :- ( memberchk(W, O) -> arg(1, W, V), stream_bool(V, PI) ; true )."
            ;; double_quotes(Q) and since 5.3.0 back_quotes(B) are the flags for
@@ -602,7 +602,10 @@
            "stream_quotes(Q, B) :- set_prolog_flag(double_quotes, Q), set_prolog_flag(back_quotes, B)."
            "stream_rt_h(H, S, N, O, R, PI) :- ( var(H) ; H == error ), !, stream_rt_one(S, N, O, R, PI)."
            "stream_rt_h(H, S, N, O, R, PI) :- catch(stream_rt_one(S, N, O, R, PI), error(syntax_error(Id), C), Bad = yes), ( Bad == yes -> ( H == quiet -> true ; print_message(error, error(syntax_error(Id), C)) ), H == dec10, stream_rt_h(H, S, N, O, R, PI) ; true )."
-           "stream_rt_one(S, N, O, r(T1, Ns, P, W, Cs, F), PI) :- ( stream_wants_pos(O) -> ( memberchk(comments(_), O) -> true ; Cs = [] ), '$stream_read_term_pos'(S, N, K, T0, Ns0, Msg, P, C, L, LP, B, Cs, PI), ( K == end_of_file -> C1 is C - 1, LP1 is LP - 1, E is C + 10, P = C1-E, W = '$stream_position'(C1, L, LP1, B) ; W = '$stream_position'(C, L, LP, B) ) ; '$stream_read_term'(S, N, K, T0, Ns0, Msg, PI) ), stream_read_result(K, N, T0, Ns0, Msg, T2, Ns), ( memberchk(cycles(Cy), O), memberchk(Cy, [true, on]) -> stream_cycles(T2, T1, PI) ; T1 = T2 ), ( N >= 3, '$stream_info'(S, N, F0, _, _), F0 \\== '' -> F = F0 ; F = [] )."
+           ;; what stands once in the term, and its variables, are the term's as it
+           ;; was read, before cycles(true) binds any (5.3.1): counted after, the
+           ;; walk of a cyclic term had no end
+           "stream_rt_one(S, N, O, r(T1, Ns, P, W, Cs, F, Vs-Ss), PI) :- ( stream_wants_pos(O) -> ( memberchk(comments(_), O) -> true ; Cs = [] ), '$stream_read_term_pos'(S, N, K, T0, Ns0, Msg, P, C, L, LP, B, Cs, PI), ( K == end_of_file -> C1 is C - 1, LP1 is LP - 1, E is C + 10, P = C1-E, W = '$stream_position'(C1, L, LP1, B) ; W = '$stream_position'(C, L, LP, B) ) ; '$stream_read_term'(S, N, K, T0, Ns0, Msg, PI) ), stream_read_result(K, N, T0, Ns0, Msg, T2, Ns), ( \\+ memberchk(variables(_), O) -> true ; term_variables(T2, Vs) ), ( \\+ memberchk(singletons(_), O) -> true ; stream_singletons(Ns, T2, Ss) ), ( memberchk(cycles(Cy), O), memberchk(Cy, [true, on]) -> stream_cycles(T2, T1, PI) ; T1 = T2 ), ( N >= 3, '$stream_info'(S, N, F0, _, _), F0 \\== '' -> F = F0 ; F = [] )."
            ;; cycles(true) (5.3.0): a term read as @(T, Bindings) is T with each
            ;; Var = Value of the list made, as write_term/2's cycles(true) writes
            ;; a cyclic one; an @/2 inside another term stands
@@ -620,15 +623,15 @@
            "stream_syntax_context(N, L, LP, C, stream(S1, L, LP, C)) :- ( stream_std_alias(N, A) -> S1 = A ; S1 = '$stream'(N) )."
            "stream_read_options([], _)."
            "stream_read_options([O|Os], R) :- stream_read_option(O, R), stream_read_options(Os, R)."
-           "stream_read_option(variable_names(V), r(_, Ns, _, _, _, _)) :- !, V = Ns."
-           "stream_read_option(variables(V), r(T, _, _, _, _, _)) :- !, term_variables(T, V)."
+           "stream_read_option(variable_names(V), r(_, Ns, _, _, _, _, _)) :- !, V = Ns."
+           "stream_read_option(variables(V), r(_, _, _, _, _, _, Vs-_)) :- !, V = Vs."
            ;; singletons(V): swipl's, each named variable that stands once, `_' alone
            ;; none; singletons(warning) says those a load would (4.10.0; V left an
            ;; underscore's names out through 4.9.0, and the word failed)
-           "stream_read_option(singletons(V), r(T, Ns, _, W, _, F)) :- !, stream_singletons(Ns, T, Ss), ( V == warning -> stream_singles_said(Ss, W, F) ; V = Ss )."
-           "stream_read_option(subterm_positions(V), r(_, _, P, _, _, _)) :- !, V = P."
-           "stream_read_option(term_position(V), r(_, _, _, W, _, _)) :- !, V = W."
-           "stream_read_option(comments(V), r(_, _, _, _, Cs, _)) :- !, V = Cs."
+           "stream_read_option(singletons(V), r(_, _, _, W, _, F, _-Ss)) :- !, ( V == warning -> stream_singles_said(Ss, W, F) ; V = Ss )."
+           "stream_read_option(subterm_positions(V), r(_, _, P, _, _, _, _)) :- !, V = P."
+           "stream_read_option(term_position(V), r(_, _, _, W, _, _, _)) :- !, V = W."
+           "stream_read_option(comments(V), r(_, _, _, _, Cs, _, _)) :- !, V = Cs."
            ;; an option SWI or a later ISO revision knows and this reader does
            ;; not (module, var_prefix, ...) is accepted and has no effect, so a
            ;; program written for SWI reads the same terms. dotlists(true) is so
@@ -917,10 +920,13 @@
   ;;; output stream's. The column is where format's `~N' and its column
   ;;; stops begin (3.33.0; through 3.32.0 a flag of its own said whether a
   ;;; line was open, the last byte written no newline)
+  ;;; the console's own note where a file is stdout (5.3.1), 3; and below
+  (static) (decl) (func st_con_fd ((int s)) (out int))
+  (static) (decl) (func st_pos_give ((int s)) (out void))
   (static)
   (func st_wrote ((int s) (const char * buf) (size_t n)) (out void)
         (if (== n 0) (return))
-        (if (or (== s 1) (== s 2)) (block (coco_m_out_note s buf n) (return)))
+        (if (or (== s 1) (== s 2)) (block (coco_m_out_note (st_con_fd s) buf n) (return)))
         (if (>= s 3)
             (block
               ;; its last character plus one, where partial(true) begins
@@ -931,20 +937,22 @@
                 (set (nth s st_lc1) (+ lc 1)))
               (set (nth s st_nb) (+ (nth s st_nb) (cast i64 n)))
               (st_pos_walk (cast (const u8 *) buf) n (== (nth s st_cls) 1)
-                           (aof (nth s st_nc)) (aof (nth s st_nl)) (aof (nth s st_lp))))))
+                           (aof (nth s st_nc)) (aof (nth s st_nl)) (aof (nth s st_lp)))
+              (st_pos_give s))))
 
   ;;; What a write of a UTF-16 or UCS-4 stream put in it: the UTF-8 TEXT of
   ;;; its N bytes counted as characters, and RAW bytes in the file
   (static)
   (func st_wrote_wide ((int s) (const char * text) (size_t n) (size_t raw)) (out void)
         (if (== n 0) (return))
-        (if (or (== s 1) (== s 2)) (block (coco_m_out_note s text n) (return)))
+        (if (or (== s 1) (== s 2)) (block (coco_m_out_note (st_con_fd s) text n) (return)))
         (if (>= s 3)
             (block
               (set (nth s st_lc1) (+ (st_text_lastc text n) 1))
               (set (nth s st_nb) (+ (nth s st_nb) (cast i64 raw)))
               (st_pos_walk (cast (const u8 *) text) n 0
-                           (aof (nth s st_nc)) (aof (nth s st_nl)) (aof (nth s st_lp))))))
+                           (aof (nth s st_nc)) (aof (nth s st_nl)) (aof (nth s st_lp)))
+              (st_pos_give s))))
 
   (static)
   (func st_pos_reset ((int s)) (out void)
@@ -980,13 +988,48 @@
   ;;; slot's own FILE for the rest.
   (static)
   (func st_fp ((int s)) (out FILE *)
-        (if (== s 1) (return (? (and (>= st_saved_fd 0) (!= st_term nil)) st_term (coco_m_out_fp))))
+        (if (== s 1)
+            (let ((FILE * own . #'(coco_m_out_fp)))
+              (return (? (and (== own stdout) (and (>= st_saved_fd 0) (!= st_term nil))) st_term own))))
         (return (nth s st_file)))
+
+  ;;; The slot of the current output: a portray goal's text goes to its capture
+  ;;; in memory, the calling thread's own, whatever set_output/1 made it (5.3.1)
+  (static)
+  (func st_out_slot () (out int)
+        (return (? (== (coco_m_out_fp) stdout) st_cur_out 1)))
 
   ;;; Is S the file descriptor 1 points at just now, besides its own FILE?
   (static)
   (func st_is_redirect ((int s)) (out int)
         (return (? (and (>= st_saved_fd 0) (and (== s st_cur_out) (!= s 1))) 1 0)))
+
+  ;;; what the engine calls slot S, 1 or 2: 3 for user_output while a file is
+  ;;; stdout, whose place is the console's still
+  (static)
+  (func st_con_fd ((int s)) (out int)
+        (return (? (and (== s 1) (and (>= st_saved_fd 0) (== (coco_m_out_fp) stdout))) 3 s)))
+
+  ;;; WHERE S STANDS WHILE IT IS STDOUT is what the engine counts (5.3.1), as
+  ;;; write/1 writes there round this module: taken before S's own are asked or
+  ;;; moved on, and given back after. Through 5.3.0 what write/1 and format/2
+  ;;; put in a set_output/1 file was counted on the console
+  (static)
+  (func st_pos_said ((int s) (int what)) (out void)
+        (let ((i64 v [5]))
+          (set (nth 0 v) (nth s st_nc)) (set (nth 1 v) (nth s st_nl)) (set (nth 2 v) (nth s st_lp))
+          (set (nth 3 v) (nth s st_nb)) (set (nth 4 v) (- (nth s st_lc1) 1))
+          (coco_m_out_redirect what v)
+          (if (!= what 1)
+              (block
+                (set (nth s st_nc) (nth 0 v)) (set (nth s st_nl) (nth 1 v)) (set (nth s st_lp) (nth 2 v))
+                (set (nth s st_nb) (nth 3 v)) (set (nth s st_lc1) (+ (nth 4 v) 1))))))
+  (static)
+  (func st_pos_take ((int s)) (out void)
+        (if (and (>= s 3) (st_is_redirect s)) (st_pos_said s 2)))
+  (static)
+  (func st_pos_give ((int s)) (out void)
+        (if (and (>= s 3) (st_is_redirect s)) (st_pos_said s 1)))
 
   ;;; TWO BUFFERS, ONE FILE. While S is the current output the engine's
   ;;; stdout and the stream's FILE both write to one open file, each through
@@ -996,6 +1039,7 @@
   (static)
   (func st_out_begin ((int s)) (out void)
         (if (not (st_is_redirect s)) (return))
+        (st_pos_take s)
         (fflush stdout)
         (if (>= s 3)
             (let ((long k . 0))
@@ -1013,10 +1057,36 @@
   (func st_restore_output () (out void)
         (fflush stdout)
         (if (>= st_cur_out 2) (fflush (nth st_cur_out st_file)))
+        (if (and (>= st_cur_out 3) (>= st_saved_fd 0)) (st_pos_said st_cur_out 0))
         (if (>= st_saved_fd 0)
             (block (dup2 st_saved_fd 1) (close st_saved_fd) (set st_saved_fd -1)))
         (if (!= st_term nil) (block (fclose st_term) (set st_term nil)))
         (set st_cur_out 1))
+
+  ;;; A CAPTURE OF FD 1 (5.3.1, `coco_m_capture_install'): the current output is
+  ;;; the capture as it begins, whichever file set_output/1 had made it, and at
+  ;;; its end what it was again -- a file its goal set, or its goal's console,
+  ;;; the capture itself, let go first. As swipl's with_output_to/2, whose end
+  ;;; puts back the current output it found. END 1 before fd 1 is moved back and
+  ;;; 2 after it
+  (static)
+  (func st_capture ((int end) (i64 * keep)) (out int)
+        (cond
+          ((== end 0)
+              (set (nth 0 keep) (cast i64 st_cur_out))
+              (set (nth 1 keep) (cast i64 st_saved_fd))
+              (set (nth 2 keep) (code "(i64) (intptr_t) st_term"))
+              (set st_cur_out 1)
+              (set st_saved_fd -1)
+              (set st_term nil))
+          ((== end 1) (if (>= st_saved_fd 0) (st_restore_output)))
+          (#t
+            (set st_cur_out (cast int (nth 0 keep)))
+            (set st_saved_fd (cast int (nth 1 keep)))
+            (code "st_term = (FILE *) (intptr_t) keep[2];")
+            ;; closed by its goal, the console's again, as a close makes it
+            (if (and (>= st_cur_out 3) (== (nth st_cur_out st_kind) 0)) (st_restore_output))))
+        (return 1))
 
   ;;; ---- argument helpers; a raise is passed straight through (answers 2) ----
   (static)
@@ -1630,6 +1700,7 @@
                 (if (not (coco_m_unify_int e (coco_m_arg e g 3) nl)) (return 0))
                 (if (not (coco_m_unify_int e (coco_m_arg e g 4) lp)) (return 0))
                 (return (coco_m_unify_int e (coco_m_arg e g 5) nb))))
+          (st_pos_take s)
           (if (or (== (nth s st_mode) 1) (== (nth s st_mode) 4))
               (block (st_out_begin s) (st_pos_sync s)))
           (if (not (coco_m_unify_int e (coco_m_arg e g 2) (nth s st_nc))) (return 0))
@@ -1663,7 +1734,7 @@
                 ;; a standard stream's column is the console's, which the
                 ;; three share, as swipl's do
                 ((< s 3) (coco_m_out_set_column v))
-                (#t (set (nth s st_lp) v)))
+                (#t (st_pos_take s) (set (nth s st_lp) v) (st_pos_give s)))
           (return 1)))
 
   ;;; '$stream_out'(S, N, PI): a stream the formatted writers may write, or
@@ -2428,7 +2499,8 @@
           (st_setup)
           (set a (coco_m_atom e (coco_m_arg e g 0)))
           (if (== a nil) (return 0))
-          (for ((int i . 3)) (< i 256) ((++ i))
+          ;; a standard stream has one too where set_stream/2 gave it (5.3.1)
+          (for ((int i . 0)) (< i 256) ((++ i))
                (if (and (!= (nth i st_alias) nil) (== 0 (strcmp (nth i st_alias) a)))
                    (return (coco_m_unify_int e (coco_m_arg e g 1) (cast i64 i)))))
           (return 0)))
@@ -2445,7 +2517,7 @@
           (st_setup)
           (let ((int rc64 . #'(st_iarg e g 0 (aof which)))) (if (!= rc64 1) (return rc64)))
           (return (coco_m_unify_int e (coco_m_arg e g 1)
-                                    (cast i64 (? (== which 0) st_cur_in st_cur_out))))))
+                                    (cast i64 (? (== which 0) st_cur_in (st_out_slot)))))))
 
   (func st_p_set_input ((coco_engine * e) (size_t g)) (out int)
         (let ((int s . -1))
@@ -2466,6 +2538,7 @@
           (if (== s 1) (block (st_restore_output) (return 1)))
           (fflush stdout)
           (if (>= st_cur_out 2) (fflush (nth st_cur_out st_file)))
+          (if (and (>= st_cur_out 3) (>= st_saved_fd 0)) (st_pos_said st_cur_out 0))
           (if (< st_saved_fd 0)
               (block
                 (set st_saved_fd (dup 1))
@@ -2476,6 +2549,7 @@
           (if (< (dup2 (fileno (nth s st_file)) 1) 0)
               (return (coco_m_error e "set_output" (strerror errno))))
           (set st_cur_out s)
+          (if (>= s 3) (st_pos_said s 1))
           (return 1)))
 
   ;;; ---- the sink hook: format/3 and with_output_to/2 into a stream ----
@@ -2502,7 +2576,7 @@
                 (if (== 0 (strcmp nm "user_output"))
                     (block (if (< st_saved_fd 0) (return 0)) (set s 1)))
                 (if (< s 0)
-                    (for ((int i . 3)) (< i 256) ((++ i))
+                    (for ((int i . 0)) (< i 256) ((++ i))
                          (if (and (!= (nth i st_alias) nil) (== 0 (strcmp (nth i st_alias) nm)))
                              (block (set s i) break))))))
           (if (< s 0) (return 0))
@@ -2527,7 +2601,7 @@
                 (if (or (< v 0) (>= v 256)) (return 256))
                 (set s (cast int v))))
           (if (and (== ar 0) (< s 0))
-              (for ((int i . 3)) (< i 256) ((++ i))
+              (for ((int i . 0)) (< i 256) ((++ i))
                    (if (and (!= (nth i st_alias) nil) (== 0 (strcmp (nth i st_alias) nm)))
                        (block (set s i) break))))
           (return s)))
@@ -2536,8 +2610,9 @@
   ;;; user_output and user_error, a file's its own
   (static)
   (func st_slot_lastc ((int s)) (out i64)
-        (if (or (== s 1) (== s 2)) (return (coco_m_out_lastc s)))
+        (if (or (== s 1) (== s 2)) (return (coco_m_out_lastc (st_con_fd s))))
         (if (or (< s 0) (or (>= s 256) (== (nth s st_kind) 0))) (return -1))
+        (st_pos_take s)
         (return (- (nth s st_lc1) 1)))
 
   ;;; The column a sink of this table stands at (2.16.0 whether a line was
@@ -2549,8 +2624,9 @@
   (func st_sink_column ((coco_engine * e) (size_t sink)) (out int)
         (let ((int s . #'(st_sink_slot e sink)))
           (if (< s 0) (return -1))
-          (if (or (== s 1) (== s 2)) (return (cast int (coco_m_out_column s))))
+          (if (or (== s 1) (== s 2)) (return (cast int (coco_m_out_column (st_con_fd s)))))
           (if (or (>= s 256) (== (nth s st_kind) 0)) (return 0))
+          (st_pos_take s)
           (return (cast int (nth s st_lp)))))
 
   ;;; And the last character written there (3.56.0), where a format's `~W'
@@ -2572,7 +2648,7 @@
               (const char * nm . #'(coco_m_atom e a)))
           (if (and (< s 0) (!= nm nil))
               (block (if (== 0 (strcmp nm "user_output")) (set s 1))
-                     (if (== 0 (strcmp nm "current_output")) (set s st_cur_out))
+                     (if (== 0 (strcmp nm "current_output")) (set s (st_out_slot)))
                      (if (== 0 (strcmp nm "user_error")) (set s 2))))
           (return (coco_m_unify_int e (coco_m_arg e g 1) (? (and (>= s 0) (< s 256)) (st_slot_lastc s) -1)))))
 
@@ -2589,6 +2665,7 @@
         (coco_m_sink_install st_sink)
         (coco_m_sink_column_install st_sink_column)
         (coco_m_sink_lastc_install st_sink_lastc)
+        (coco_m_capture_install st_capture)
         (return 1))
 
   (static) (coco-emit-module-dispatch st_dispatch *stream-predicates*)

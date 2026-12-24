@@ -28633,6 +28633,57 @@ promoted, and that stops the old primary. One that does not answer stops the com
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
 
+## What a review of 5.2.0 and 5.3.0 found (5.3.1)
+
+Four independent readings of the two releases, each with swipl 9.0.4 beside it. What they found is corrected here; what is
+left as it is stands in COMPAT.md.
+
+**WRONG ANSWERS.**
+- A single-sided rule's guard that begins with a unification bound the caller. `p(X), X = f(Y) => ...` was a rule for `p(_)`.
+  In swipl such a unification belongs to the head, and a head only matches. Now here too: of each argument the first, wherever
+  it stands among the guard's first unifications, whatever the flag `optimise_unify` says (test/files/ssu_match.pl, 172 lines).
+- `dif(X, 3), between(1, 3, X)` never ended, nor any enumeration whose last answer a hook refused: labeling/2's `enum`,
+  sub_atom/5, string_code/3.
+- A suspended query whose turn ended inside a library's helper ended with an unknown procedure in the next process, which had
+  loaded no library. A frozen machine says now which libraries it was running in, and a goal `clpfd:clpfd_in(X, D)`, as a file's
+  text becomes when it is read, loads library(clpfd) in a process that has not.
+- What waits on a variable was lost where a tabled predicate's clause is suspended: `dif(Y, 1)` let 1 by. (In swipl it is lost.)
+- A cyclic term or one of shared halves, set as a global by a green task and read by the host, or the other way about, came
+  back as the store's own `'$cyclic'(T, Bs)`. A clause of a million parts in a thousand cells was refused; it is stored as its cells.
+- A green task's first hook, where nothing had loaded library(attvar), was an unknown procedure.
+
+**WHERE THE OUTPUT GOES.** with_output_to/2, `~@` and a portray goal, while set_output/1 has a file: put_char/1, nl/1 and
+write_term/3 wrote to the file from inside the capture. A captured goal that called set_output/1 itself and closed its stream
+left the console closed. One whose first stream call loaded library(stream) ended the process. And line_position/2 and
+its kin count inside a capture. (test/files/capture_output.pl)
+
+**WHOSE IT IS.** An operator that stands and that a module's file declares is the module's alone in every way a file can say it:
+twice, taken away and again, in a goal, in a plain file the module's loads (test/files/module_file_ops.pl). What a module's directive
+writes is written with user's operators. op/3 and current_op/3 take `Module:Name`. A library's own predicate is what a goal it
+kept in an attribute calls, and what its directives and initialization/1 goals call, whatever the program defined
+(test/files/library_own_names.pl); an assert of a name imported from library(clpfd) is refused. Loading a library beside such a
+program was quadratic: 0.5 s for clpfd, 0.06 now.
+
+**TEXT.** read_term_from_atom/3 and term_string/3 take `singletons(V)`, `comments(C)` and each `syntax_errors(H)`. A string is
+written in back quotes under `back_quotes(string)`, by the flag and by write_term/2's option. A back quote right before a full
+stop or a comment under `symbol_char` swallowed the next clause. read_term/2 with `cycles(true)` and `singletons(V)` together never
+ended. JSON: a number past a float's range and an improper list are errors where they failed, a stream of bytes is read as
+UTF-8, `value_string_as(T)` is checked, `serialize_unknown(true)` and a list of characters are taken.
+
+**MEMORY.** Many put_attr/3 or setarg/3 of one term under one choice point kept every value they put aside: 200 000 of them
+held 255 MB, and hold nothing now. The collector keeps the first of each cell between two choice points, the one that
+backtracking puts back last.
+
+**ALSO.** type_error(free_of_attvar, G) of a tabled call names the call and the predicate as swipl does; a module that has no
+attr_unify_hook/2 has user's; the residual goals of `when(?=(X, Y), G)` are the one goal; what term_expansion/2 gives that begins a list
+and is none is reported and dropped; nb_getval/2's error names the predicate though exception/3 is defined; write_canonical/1
+writes an attributed variable by its own name; a key that is a dict; `[]`-valued and `'$attv'`-named terms of a program's own in a
+store.
+
+CHECKED. Eleven new cases in test/files, by both systems, byte for byte. test/attvar.pl freezes three queries at every 7, 23 and 97
+inferences, each turn a process that has loaded nothing. test/cyclic.pl, test/tabling.pl, test/serialize.pl and test/stream.pl have a
+section or a check for each of the rest. The untraced engine: naive reverse -0.15 %, queens and lookup +0.003 %; a start 0.26 % more.
+
 ## The recorded database, JSON as dicts, how a text is read, and what crosses as text (5.3.0)
 
 The small items that stood in NOTDONE.md, each swipl's.

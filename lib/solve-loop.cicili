@@ -974,6 +974,34 @@
           (if (== (coco_autoload_pred e pi nid n) 1) (return 0))
           (return 1)))
 
+  ;;; GL, NID/N under MID, that nothing defines: MID a library whose hooks the
+  ;;; autoloader knows (dif, when, clpfd: `clpfd:attr_unify_hook'/2), read now, and
+  ;;; 1 where it defines the goal
+  (weak) (cold)
+  (func coco_colon_library ((coco_engine * e) (u64 mid) (size_t gl) (u64 nid) (u32 n)) (out int)
+        (let ((char name [128]) (int r . 0))
+          (if (== coco_autoload_hook nil) (return 0))
+          (if (>= (strlen (coco_atom_name (-> e m) mid)) 100) (return 0))
+          (snprintf name (sizeof name) "%s:attr_unify_hook" (coco_atom_name (-> e m) mid))
+          (set r (coco_autoload_hook e (coco_intern (-> e m) name) 2))
+          (if (!= r 1) (return 0))
+          (return (not (coco_colon_undefined e gl nid n)))))
+
+  ;;; GL, a module's hook of attributed variables that nothing defines, as
+  ;;; user's, where user defines one (5.3.1): in swipl a module looks for what it
+  ;;; has not got in user, so `put_attr(X, m, A), X = 1' calls user's
+  ;;; attr_unify_hook/2 where m has none. GL itself where it is no such hook
+  (weak) (cold)
+  (func coco_colon_hook_user ((coco_engine * e) (size_t gl) (u64 nid) (u32 n)) (out size_t)
+        (let ((coco_machine * m . #'(-> e m)) (const char * c . #'(strrchr (coco_atom_name (-> e m) nid) 58))
+              (u64 un . 0) (size_t g . 0) (size_t args [3]))
+          (if (== c nil) (return gl))
+          (if (or (!= (coco_att_hook (+ c 1)) n) (> n 3)) (return gl))
+          (set un (coco_intern m (+ c 1)))
+          (for ((u32 i . 0)) (< i n) ((++ i)) (set (nth i args) (coco_arg m gl i)))
+          (set g (coco_make_f m (coco_functor_id m un n) n args))
+          (return (? (coco_colon_undefined e g un n) gl g))))
+
   ;;; WHETHER MID NAMES THE MODULE THAT DEFINES NID/N IN SWIPL (4.0.0), by
   ;;; its table: error of has_type/2, dcg_basics of digits/3
   (weak) (cold)
@@ -994,18 +1022,29 @@
   (weak) (cold)
   (func coco_own_closure ((coco_engine * e) (size_t t) (size_t b)) (out size_t)
         (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
-              (size_t pi . #'(coco_pred_find (-> e st) (coco_name_of (-> e m) t) (coco_arity (-> e m) t)))
+              (size_t d . #'(coco_deref (-> e m) t)) (size_t pi . 0)
               (size_t kp . 0) (size_t op . 0) (u64 own . #'(coco-bar-pred b)))
-          (if (or (>= pi (-> st npreds)) (!= ($ (coco-pred-at (-> st predp) pi) taken) 2) (== own 0)) (return t))
-          (set kp (coco_pred_kept st m (coco_name_of m t) (coco_arity m t)))
+          (if (not (coco_is_callable m d)) (return t))
+          (set pi (coco_pred_find st (coco_name_of m d) (coco_arity m d)))
+          (if (or (>= pi (-> st npreds)) (!= ($ (coco-pred-at (-> st predp) pi) taken) 2)) (return t))
+          (set kp (coco_pred_kept st m (coco_name_of m d) (coco_arity m d)))
           (if (>= kp (-> st npreds)) (return t))
+          ;; the goal of a directive, which no clause owns, is its file's
+          ;; (5.3.1): one a library's own directive built and calls
+          (if (== own 0)
+              (let ((size_t h . 0))
+                (if (or (== (-> m lreads) 0) (or (== (-> m ssu_mod) 0) (or (not (coco_store_is_muted st)) (-> st ownload))))
+                    (return t))
+                (if (!= ($ (coco-pred-at (-> st predp) kp) pmod) (-> m ssu_mod)) (return t))
+                (set h (coco_kept_head m d))
+                (return (? (== h 0) t h))))
           (let ((coco_functor * f . #'(aof (nth (- own 1) (-> m functors)))))
             (set op (coco_pred_find st (-> f name) (-> f arity))))
           (if (>= op (-> st npreds)) (return t))
           (let ((coco_pred * k . #'(aof (coco-pred-at (-> st predp) kp))) (coco_pred * o . #'(aof (coco-pred-at (-> st predp) op)))
                 (size_t h . 0))
             (if (or (!= (-> o pmod) (-> k pmod)) (not (coco_pred_swipl m o))) (return t))
-            (set h (coco_kept_head m t))
+            (set h (coco_kept_head m d))
             (return (? (== h 0) t h)))))
 
   ;;; the constructs, below: `system:not(G)' runs one (`coco_colon')
@@ -1257,8 +1296,20 @@
             ;; nothing defines G: a loadable module's, or the qualified error
             (if (and (not user) (coco_colon_undefined e gl nid n))
                 (block
+                  ;; or M is a library's that this process has not read (5.3.1):
+                  ;; a clause the knowledge base kept says `clpfd:clpfd_in(X, D)'
+                  ;; where its file said `X in D'
+                  (if (coco_colon_library e mid gl nid n)
+                      (block (set (-> e frees) (+ (-> e frees) 1))
+                             (set (-> e goals) (coco_k_push e g b k))
+                             (return 1)))
                   (set rc (coco_colon_run e gl k 0 ok ret (aof tport) (aof td)))
                   (if (!= rc 3) (return rc))
+                  (let ((size_t ug . #'(coco_colon_hook_user e gl nid n)))
+                    (if (!= ug gl)
+                        (block (set (-> e frees) (+ (-> e frees) 1))
+                               (set (-> e goals) (coco_k_push e ug b k))
+                               (return 1))))
                   (set (-> e kcall) g)
                   (set rc (coco_unknown_error_q e 1 mid nid n b k))
                   (if (== rc 2) (return 1))
@@ -2342,6 +2393,9 @@
                      (if (== (-> e trace) 1) (set kt (coco_trace_calln e g b k)))
                      (if (not (coco_goal_ok m cg))
                          (return (coco_call_bad e g cg b k 1 ret)))
+                     ;; one a library of swipl's names as its own, which it took
+                     ;; out of a term (5.3.1: library(when)'s wake_det/1)
+                     (if (!= ($ (cof (-> e st)) nown) 0) (set cg (coco_own_closure e cg b)))
                      ;; and its goal no last call of the frame (I_USERCALL),
                      ;; a $/0 in it its own frame's (3.21.0, `coco_det_kq'),
                      ;; and under the printer a structure in swipl's
@@ -4022,7 +4076,7 @@
           (with-green-write e
             (if (bitand (-> st sysdue) 2)
                 (block
-                  (set (-> st sysdue) (bitand (-> st sysdue) 1))
+                  (set (-> st sysdue) (bitand (-> st sysdue) 9))
                   (set (nth 0 (-> st fetch_err)) (cast char 0))
                   (set (-> st fetch_oom) 0)
                   (set (-> st fetch_pi) (-> st npreds))
@@ -4034,11 +4088,11 @@
                         (if (and (-> st isolated) (coco_dynamic_known "$tabled" 2)) (set (-> st tabdue) 1))
                         (if (not ok) (set (-> st sysdue) (bitor (-> st sysdue) 2)))))))
             ;; what is tabled, before the goal that may be (5.1.0)
-            (set (-> st sysdue) (bitand (-> st sysdue) 3))
+            (set (-> st sysdue) (bitand (-> st sysdue) 11))
             (if (and ok (-> st tabdue))
                 (if (not (coco_tabled_sync st (-> e m)))
                     (block (set ok 0) (set (-> st sysdue) (bitor (-> st sysdue) 4)))))
-            (if (bitand (-> st sysdue) 1) (coco_sys_library st (-> e m))))
+            (if (bitand (-> st sysdue) 9) (coco_sys_library st (-> e m))))
           ;; WHERE THE KNOWLEDGE BASE SAID SOMETHING IS TABLED, library(tabling),
           ;; which a call of it runs, is read here: a green world's task that
           ;; makes the first such call finds it read, where none may be loaded

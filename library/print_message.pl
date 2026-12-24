@@ -674,7 +674,7 @@ message_to_string(Term, Str) :-
 
 '$pm_quoted_type'('\'') --> [ atom ].
 '$pm_quoted_type'('"') --> { current_prolog_flag(double_quotes, Type) }, [ Type-[] ].
-'$pm_quoted_type'('`') --> [ codes-[] ].
+'$pm_quoted_type'('`') --> { current_prolog_flag(back_quotes, Type) }, [ Type-[] ].
 
 '$pm_domain'(range(Low, High)) -->
     !,

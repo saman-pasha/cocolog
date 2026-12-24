@@ -1799,6 +1799,20 @@
                 (if (< pi (-> st npreds)) (return ($ (coco-pred-at (-> st predp) pi) pmeta)))))
           (return nil)))
 
+  ;;; whether the arguments of NID/N that run are said of the module of the clause
+  ;;; that calls it, as it is called: a declared meta-predicate's (`pattrs' 512,
+  ;;; `coco_meta_qualify'), '$suspend'/3's goal, by the row itself, and freeze/2's,
+  ;;; whose library is read at its first call and has declared nothing yet
+  (static)
+  (func coco_sys_said ((coco_machine * m) (coco_store * st) (u64 nid) (u32 n)) (out int)
+        (if (and (== n 3) (== 0 (strcmp (coco_atom_name m nid) "$suspend"))) (return 1))
+        (if (and (== n 2) (== 0 (strcmp (coco_atom_name m nid) "freeze"))) (return 1))
+        (let ((size_t pi . #'(coco_pred_find st nid n)))
+          (if (>= pi (-> st npreds)) (return 0))
+          (if (== ($ (coco-pred-at (-> st predp) pi) taken) 2) (set pi (coco_pred_kept st m nid n)))
+          (if (>= pi (-> st npreds)) (return 0))
+          (return (!= 0 (bitand ($ (coco-pred-at (-> st predp) pi) pattrs) 512)))))
+
   (func coco_sys_goal ((coco_machine * m) (coco_store * st) (size_t g) (int depth)) (out size_t)
         (set g (coco_deref m g))
         (if (> depth 256) (return g))
@@ -1835,6 +1849,10 @@
                (if (and (coco_is_callable m hd) (not (coco_is_compound2 m hd ":"))
                         (== (coco_pred_owned st (coco_name_of m hd) (coco_arity m hd)) 2))
                    (set g (coco_sys_arg m g 0 (coco_sys_name m st hd 0))))))
+            ;; what is said of its module as it is called is left as it was
+            ;; written: `when:trigger(X, G)' is the library's, and its own
+            ;; clauses look for that name in what it keeps (5.3.1)
+            ((and (!= (-> st sysmod) 0) (coco_sys_said m st nid n)) (block))
             (#t (set spec (coco_sys_spec m st nid n))
                 ;; none said: what its clauses do with each (5.2.0)
                 (if (== spec nil) (set g (coco_sys_args m st g 0 depth)))))
@@ -1914,11 +1932,30 @@
         (return (and (!= origin 0) (and (!= coco_ownfile_hook nil)
                      (coco_ownfile_hook (coco_atom_name m (- origin 1)))))))
 
+  ;;; ONLY WHAT A READ GAVE SINCE IS WALKED where no name was taken since
+  ;;; (5.3.1, `sysdue' 8, the predicates `syspi' holds): a load of library(clpfd)
+  ;;; runs some seven hundred goals, and each walked every clause of every library
+  ;;; where the program had so much as an append/3 -- half a second for 60 ms
+  (static)
+  (func coco_sys_note ((coco_store * st) (size_t pi))
+        (if (and (> (-> st nsyspi) 0) (== (nth (- (-> st nsyspi) 1) (-> st syspi)) pi))
+            (block (set (-> st sysdue) (bitor (-> st sysdue) 8)) (return)))
+        (if (not (coco_store_grow st (cast (void **) (aof (-> st syspi)))
+                                (aof (-> st syspicap)) (+ (-> st nsyspi) 1) (sizeof size_t)))
+            ;; no room to say which: every one
+            (block (set (-> st sysdue) (bitor (-> st sysdue) 1)) (return)))
+        (set (nth (-> st nsyspi) (-> st syspi)) pi)
+        (set (-> st nsyspi) (+ (-> st nsyspi) 1))
+        (set (-> st sysdue) (bitor (-> st sysdue) 8)))
+
   (func coco_sys_library ((coco_store * st) (coco_machine * m))
+        (let ((int all . #'(bitand (-> st sysdue) 1)) (size_t noted . #'(-> st nsyspi)) (size_t pi . 0))
         (set (-> st sysdue) (bitand (-> st sysdue) 6))
+        (set (-> st nsyspi) 0)
         (if (== (+ (-> st ntaken) (-> st nown)) 0) (return))
         (set (-> st syscall) (coco_intern m "call"))
-        (for ((size_t pi . 0)) (< pi (-> st npreds)) ((++ pi))
+        (for ((size_t at . 0)) (< at (? all (-> st npreds) noted)) ((++ at))
+          (set pi (? all at (nth at (-> st syspi))))
           (if (and ($ (coco-pred-at (-> st predp) pi) library) (not ($ (coco-pred-at (-> st predp) pi) own))
                    (not ($ (coco-pred-at (-> st predp) pi) taken)))
               (let ((int touched . 0))
@@ -1944,7 +1981,22 @@
                                       (set touched 1)))))
                           (set (-> m heap_len) mark)))))
                 (if touched (coco_pred_unindex (aof (coco-pred-at (-> st predp) pi)))))))
-        (set (-> st sysmod) 0))
+        (set (-> st sysmod) 0)))
+
+  ;;; A GOAL A LIBRARY'S FILE RUNS AS IT IS READ, a directive's or an
+  ;;; initialization/1's, calls the library's own where the program has the name,
+  ;;; as its clauses do (5.3.1): through 5.3.0 library(clpfd)'s `:-
+  ;;; initialization(warn_if_bounded_arithmetic)' ran the program's. What a report
+  ;;; says is the goal as it was written
+  (func coco_sys_directive ((coco_store * st) (coco_machine * m) (size_t g)) (out size_t)
+        (if (or (== (+ (-> st ntaken) (-> st nown)) 0) (== (-> m lreads) 0)) (return g))
+        (if (or (not (coco_store_is_muted st)) (-> st ownload)) (return g))
+        (set (-> st syscall) (coco_intern m "call"))
+        (if (and (!= (-> m ssu_mod) 0) (!= (-> m sloc_file) nil) (!= (strstr (-> m sloc_file) "/lib/swipl/") nil))
+            (set (-> st sysmod) (-> m ssu_mod)))
+        (set g (coco_sys_goal m st g 0))
+        (set (-> st sysmod) 0)
+        (return g))
 
   ;;; ---- a definition of the program's for a library's name (4.0.0) --------
 
@@ -2304,7 +2356,14 @@
     (member coco_varmap * vm)
     (member size_t *      drop)
     (member u32           ndrop)
-    (member size_t        at))
+    (member size_t        at)
+    ;; a single-sided rule's guard (5.3.1): whether it is one, and the
+    ;; unifications that begin it and only match, X with T, NM of them
+    (member int           ssu)
+    (member u32           cap)
+    (member size_t *      mx)
+    (member size_t *      mt)
+    (member u32           nm))
 
   ;;; Each unbound variable's occurrences in the whole clause, once: an
   ;;; explicit stack, and past twice the heap's length and 64 nodes the
@@ -2649,6 +2708,14 @@
   ;;; compiler moves a variable the body names again too (`p(X) :- X = 1,
   ;;; X = 2' is `p(1) :- A = 2'), where the later goal then means another
   ;;; thing than it says -- here such a clause keeps its unification.
+  ;;;
+  ;;; A SINGLE-SIDED RULE'S (5.3.1, `ssu') ARE ITS HEAD'S AS WELL, and a head of
+  ;;; one only MATCHES: `p(X), X = f(Y) => ...' is no rule for `p(_)', where the
+  ;;; unification left in the guard bound the caller's variable and committed
+  ;;; to it. One whose variable the rule names again cannot move and still say
+  ;;; what the rule says, so it is noted (MX, MT) and `coco_clause_compile'
+  ;;; makes it `'$ssu'(X, T, Fresh)', before the rest of the guard, as swipl
+  ;;; puts it. The first of an argument's alone: the next is an ordinary goal
   (static)
   (func coco_cbody_scan ((coco_machine * m) (coco_cbody * cb) (size_t head) (size_t g)
                          (size_t * moved) (size_t * to) (int depth)) (out int)
@@ -2675,16 +2742,77 @@
           (let ((size_t n . #'(coco_cbody_n m cb x)))
             (if (> n 2)
                 (set n (- n (coco_cbody_selfeq m (coco_arg m (-> cb clause) 1) x 0))))
-            (if (!= n 2) (return 1)))
+            (if (!= n 2)
+                (block
+                  (if (not (-> cb ssu)) (return 1))
+                  (for ((u32 i . 0)) (< i (coco_arity m head)) ((++ i))
+                    (if (== (coco_deref m (coco_arg m head i)) x)
+                        (block
+                          (if (!= (nth i moved) (cast size_t -1)) (return 1))
+                          (if (>= (-> cb ndrop) (-> cb cap)) (return 0))
+                          (set (nth i moved) (cast size_t -2))
+                          (set (nth (-> cb nm) (-> cb mx)) x)
+                          (set (nth (-> cb nm) (-> cb mt)) t)
+                          (set (-> cb nm) (+ (-> cb nm) 1))
+                          (set (nth (-> cb ndrop) (-> cb drop)) g)
+                          (set (-> cb ndrop) (+ (-> cb ndrop) 1))
+                          (return 1))))
+                  (return 1))))
           (for ((u32 i . 0)) (< i (coco_arity m head)) ((++ i))
             (if (== (coco_deref m (coco_arg m head i)) x)
                 (block
+                  (if (>= (-> cb ndrop) (-> cb cap)) (return 0))
                   (set (nth i moved) i)
                   (set (nth i to) t)
                   (set (nth (-> cb ndrop) (-> cb drop)) g)
                   (set (-> cb ndrop) (+ (-> cb ndrop) 1))
                   (return 1))))
           (return 1)))
+
+  ;;; WHICH VARIABLES A MATCH OF A SINGLE-SIDED RULE'S GUARD MAY BIND (5.3.1):
+  ;;; those of its T, the K-th of CB's, that nothing before it names -- HEAD, as
+  ;;; it stands, or a match before it -- as `'$ssu'(V1, ...)', the atom where
+  ;;; there is none
+  (static)
+  (func coco_ssu_fresh ((coco_machine * m) (coco_cbody * cb) (size_t head) (u32 k)) (out size_t)
+        (let ((size_t * stk . #'(cast (size_t *) (malloc (* 64 (sizeof size_t)))))
+              (size_t * vs . #'(cast (size_t *) (malloc (* 64 (sizeof size_t)))))
+              (size_t sn . 1) (size_t scap . 64) (size_t vn . 0) (size_t vcap . 64)
+              (size_t r . 0))
+          (if (and (!= stk nil) (!= vs nil)) (set (nth 0 stk) (nth k (-> cb mt))))
+          (while (and (!= stk nil) (and (!= vs nil) (> sn 0)))
+            (set sn (- sn 1))
+            (let ((size_t t . #'(coco_deref m (nth sn stk))) (int seen . 0))
+              (cond
+                ((coco-tag-is FUN (nth t (-> m heap)))
+                 (let ((size_t n . #'(cast size_t (coco_arity m t))))
+                   (if (> (+ sn n) scap)
+                       (let ((size_t nc . #'(* 2 (+ sn n))) (size_t * nb . nil))
+                         (set nb (cast (size_t *) (realloc (cast (void *) stk) (* nc (sizeof size_t)))))
+                         (if (== nb nil) (free stk))
+                         (set stk nb) (set scap nc)))
+                   (if (!= stk nil)
+                       (for ((size_t i . 0)) (< i n) ((++ i))
+                         (set (nth sn stk) (coco_arg m t (cast u32 (- (- n i) 1)))) (set sn (+ sn 1))))))
+                ((coco-tag-is REF (nth t (-> m heap)))
+                 (block
+                   (for ((size_t i . 0)) (< i vn) ((++ i)) (if (== (nth i vs) t) (set seen 1)))
+                   (if (not seen) (set seen (!= (coco_occurs m t head) 0)))
+                   (for ((u32 i . 0)) (and (not seen) (< i k)) ((++ i))
+                     (set seen (!= (coco_occurs m t (nth i (-> cb mt))) 0)))
+                   (if (and (not seen) (== vn vcap))
+                       (let ((size_t * nb . #'(cast (size_t *) (realloc (cast (void *) vs) (* (* 2 vcap) (sizeof size_t))))))
+                         (if (== nb nil) (free vs))
+                         (set vs nb) (set vcap (* 2 vcap))))
+                   (if (and (not seen) (!= vs nil))
+                       (block (set (nth vn vs) t) (set vn (+ vn 1))))))
+                (#t (block)))))
+          (cond
+            ((or (== stk nil) (== vs nil)) (block (coco_oom m) (set r (coco_new_atom m "$ssu"))))
+            ((== vn 0) (set r (coco_new_atom m "$ssu")))
+            (#t (set r (coco_make m "$ssu" (cast u32 vn) vs))))
+          (free stk) (free vs)
+          (return r)))
 
   ;;; THE CLAUSE `H :- B' AS SWIPL'S COMPILER KEEPS IT (3.15.0): its body
   ;;; compiled (`coco_cbody_goal'), and with LIFT the unifications that
@@ -2711,10 +2839,20 @@
           (set ($ cb drop) nil)
           (set ($ cb ndrop) 0)
           (set ($ cb at) (cast size_t -1))
+          (set ($ cb ssu) 0) (set ($ cb nm) 0) (set ($ cb mx) nil) (set ($ cb mt) nil) (set ($ cb cap) 0)
           (set nh h)
-          (if (and lift (and (coco_optimise_unify)
+          ;; a rule's match whatever the flag says, as swipl's (5.3.1)
+          (if (and lift (and (or (coco_optimise_unify) (coco_ssu_clause m clause))
                              (and (coco-tag-is FUN (nth h (-> m heap))) (> (coco_arity m h) 0))))
               (let ((size_t f . sb))
+                ;; a single-sided rule's guard begins after its mark (5.3.1)
+                (if (== (coco_cbody_kind m sb) 1)
+                    (let ((size_t mk . #'(coco_deref m (coco_arg m sb 0))))
+                      (if (and (coco-tag-is ATOM (nth mk (-> m heap)))
+                               (== 0 (strcmp (coco_atom_name m (coco_name_of m mk)) "$ssu")))
+                          (block (set ($ cb ssu) 1)
+                                 (set sb (coco_deref m (coco_arg m sb 1)))
+                                 (set f sb)))))
                 ;; only a body that begins with `true' or a `=/2' is asked
                 (while (== (coco_cbody_kind m f) 1) (set f (coco_deref m (coco_arg m f 0))))
                 (if (or (== (coco_cbody_kind m f) 8)
@@ -2724,24 +2862,41 @@
                       (set n (coco_arity m h))
                       (set moved (cast (size_t *) (malloc (* (cast size_t n) (sizeof size_t)))))
                       (set to (cast (size_t *) (malloc (* (cast size_t n) (sizeof size_t)))))
-                      (set drop (cast (size_t *) (malloc (* (cast size_t n) (sizeof size_t)))))
+                      ;; a guard's: one match an argument at most, and one move
+                      (set ($ cb cap) (? ($ cb ssu) (* n 2) n))
+                      (set drop (cast (size_t *) (malloc (* (* (cast size_t ($ cb cap)) 3) (sizeof size_t)))))
+                      (if (!= drop nil)
+                          (block (set ($ cb mx) (aof (nth ($ cb cap) drop)))
+                                 (set ($ cb mt) (aof (nth (* 2 (cast size_t ($ cb cap))) drop)))))
                       (if (and (!= moved nil) (and (!= to nil) (!= drop nil)))
                           (block
                             (for ((u32 i . 0)) (< i n) ((++ i)) (set (nth i moved) (cast size_t -1)))
                             (set ($ cb drop) drop)
                             (coco_cbody_scan m (aof cb) h sb moved to 0)
-                            (if (> ($ cb ndrop) 0)
+                            (if (> ($ cb ndrop) ($ cb nm))
                                 (let ((size_t * args . #'(cast (size_t *) (malloc (* (cast size_t n) (sizeof size_t))))))
                                   (if (== args nil)
-                                      (set ($ cb ndrop) 0)
+                                      (block (set ($ cb ndrop) 0) (set ($ cb nm) 0))
                                       (block
                                         (for ((u32 i . 0)) (< i n) ((++ i))
-                                          (set (nth i args) (? (== (nth i moved) (cast size_t -1))
-                                                               (coco_arg m h i) (nth i to))))
+                                          (set (nth i args) (? (== (nth i moved) (cast size_t i))
+                                                               (nth i to) (coco_arg m h i))))
                                         (set nh (coco_make m (coco_atom_name m (coco_name_of m h)) n args))
                                         (free args)))))))))))
           (set nb (coco_cbody_goal m (aof cb) b (cast size_t -1) 0))
           (if (== nb (cast size_t -1)) (set nb (coco_new_atom m "true")))
+          ;; the matches of a single-sided rule's guard, after its mark
+          (if (> ($ cb nm) 0)
+              (let ((size_t rest . 0) (u32 k . #'($ cb nm)) (size_t a [3]))
+                (set nb (coco_deref m nb))
+                (set rest (coco_arg m nb 1))
+                (while (> k 0)
+                  (set k (- k 1))
+                  (set (nth 0 a) (nth k ($ cb mx)))
+                  (set (nth 1 a) (nth k ($ cb mt)))
+                  (set (nth 2 a) (coco_ssu_fresh m (aof cb) nh k))
+                  (set rest (coco_make2 m "," (coco_make m "$ssu" 3 a) rest)))
+                (set nb (coco_make2 m "," (coco_arg m nb 0) rest))))
           (free moved) (free to) (free drop)
           (coco_varmap_give m (aof vm))
           (if (and (== nh h) (== nb b)) (return clause))
@@ -3161,6 +3316,30 @@
   ;;; its cut and its body as swipl's clause/2 does -- `Guard, !, Body', and
   ;;; the body alone for a rule with no guard -- and -1 for the last clause,
   ;;; which neither shows; any other body as it is
+  ;;;
+  ;;; A match of its guard (5.3.1, `'$ssu'(X, T, _)') is shown as what it was,
+  ;;; `X = T', by both
+  (static)
+  (func coco_is_match ((coco_machine * m) (size_t g)) (out int)
+        (return (and (coco-tag-is FUN (nth g (-> m heap)))
+                     (and (== (coco_arity m g) 3)
+                          (== 0 (strcmp (coco_atom_name m (coco_name_of m g)) "$ssu"))))))
+
+  (static)
+  (func coco_ssu_shown ((coco_machine * m) (size_t g)) (out size_t)
+        (if (coco_is_match m g)
+            (return (coco_make2 m "=" (coco_arg m g 0) (coco_arg m g 1))))
+        (return g))
+
+  ;;; the matches that begin the guard R, shown
+  (static)
+  (func coco_ssu_matches ((coco_machine * m) (size_t r)) (out size_t)
+        (set r (coco_deref m r))
+        (if (not (coco_is_compound2 m r ",")) (return r))
+        (let ((size_t g . #'(coco_deref m (coco_arg m r 0))))
+          (if (not (coco_is_match m g)) (return r))
+          (return (coco_make2 m "," (coco_ssu_shown m g) (coco_ssu_matches m (coco_arg m r 1))))))
+
   (func coco_ssu_body ((coco_machine * m) (size_t b)) (out size_t)
         (set b (coco_deref m b))
         (if (and (coco_is_compound2 m b "$ssu_none") (== (coco_arity m b) 2))
@@ -3176,7 +3355,7 @@
                 (if (and (coco-tag-is ATOM (nth c (-> m heap)))
                          (== 0 (strcmp (coco_atom_name m (coco_name_of m c)) "!")))
                     (return (coco_deref m (coco_arg m r 1))))))
-          (return r)))
+          (return (coco_ssu_matches m r))))
 
   ;;; WHAT listing/1 WRITES for a stored clause T: a rule as swipl writes it,
   ;;; `Head => Body' or `Head, Guard => Body' -- the goals between the mark
@@ -3204,7 +3383,7 @@
                   (block
                     ;; no commit, or a guard longer than this keeps: as stored
                     (if (or (not more) (>= ng 64)) (return t))
-                    (set (nth ng gs) g)
+                    (set (nth ng gs) (coco_ssu_shown m g))
                     (set ng (+ ng 1))
                     (set r (coco_deref m rest))))))
             (if (== ng 0) (return (coco_make2 m "=>" h body)))
@@ -3541,7 +3720,7 @@
                 (size_t stored) (size_t span . 0) (coco_reload * rl . nil)
                 (u64 kfile . 0) (u64 kline . 0) (int kdyn . 0)
                 (int ssu . 0) (int shape . 0) (size_t lx . #'(cast size_t -1))
-                (int isrule . 0))
+                (int isrule . 0) (int libread . 0))
             (if (>= pi (-> st npreds)) (return 0))
             ;; A LIBRARY'S CLAUSE FOR A NAME THE PROGRAM HAS IS THE KEPT
             ;; PREDICATE'S (4.0.0, `coco_lib_clause'; for a builtin's name
@@ -3551,7 +3730,7 @@
             ;; with_local_clauses/1 mutes is the program's
             (if (and (coco_store_is_muted st) (and (not (-> st ownload)) (> (-> m lreads) 0)))
                 (let ((coco_pred * lp . #'(aof (coco-pred-at (-> st predp) pi))))
-                  (if (!= (+ (-> st ntaken) (-> st nown)) 0) (set (-> st sysdue) (bitor (-> st sysdue) 1)))
+                  (set libread (!= (+ (-> st ntaken) (-> st nown)) 0))
                   (if (or (!= (-> lp taken) 0)
                           (and (or (not (-> lp library)) (-> lp own))
                                (or (!= (-> lp nclauses) 0) (-> lp dynamic) (-> lp declared))))
@@ -3562,7 +3741,11 @@
                               (set clause (? (== head clause) kh (coco_make2 m ":-" kh (coco_arg m clause 1))))
                               (set head kh)
                               (set pi (coco_pred_make st (coco_name_of m head) (coco_arity m head)))
-                              (if (>= pi (-> st npreds)) (return 0))))))))
+                              (if (>= pi (-> st npreds)) (return 0))
+                              ;; the library's own of the name is there from now
+                              ;; on: the clauses that called it before are to
+                              (if (== (coco_pred_live (aof (coco-pred-at (-> st predp) pi))) 0)
+                                  (set (-> st sysdue) (bitor (-> st sysdue) 1)))))))))
             ;; a read under a module/2 (its `ssu_mod', 0 outside every read)
             ;; names the predicate's module, if its first clause is that
             ;; read's (3.26.0)
@@ -3663,9 +3846,12 @@
             ;; as written. Never a clause the backend kept (`nomove'), read back.
             (if (and (!= head clause)
                      (and (not (-> st nomove))
-                          (and (not ($ (coco-pred-at (-> st predp) pi) dynamic))
-                               (or (!= origin 0)
-                                   (== (coco_pred_live (aof (coco-pred-at (-> st predp) pi))) 0)))))
+                          (or (and (not ($ (coco-pred-at (-> st predp) pi) dynamic))
+                                   (or (!= origin 0)
+                                       (== (coco_pred_live (aof (coco-pred-at (-> st predp) pi))) 0)))
+                              ;; a single-sided rule's match whatever its
+                              ;; predicate is (5.3.1)
+                              (coco_ssu_clause m clause))))
                 (let ((size_t nc . #'(coco_clause_compile m clause 1 src)))
                   (if (!= nc clause)
                       (block
@@ -3779,7 +3965,9 @@
             ;; are taken back and nothing is added
             (let ((size_t cp . #'(-> m cyc_puts))
                   (size_t base . #'(-> st len)))
+              (set (-> m pwhole) 1)
               (set stored (coco_store_put st m clause))
+              (set (-> m pwhole) 0)
               (set span (- (-> st len) base))
               (if (!= cp (-> m cyc_puts))
                   (block (set (-> st len) base) (return 0)))
@@ -3789,7 +3977,14 @@
               ;; all the same -- the store's end, so that the next term
               ;; put there, anybody's in a green world, was a clause of
               ;; this predicate from then on
-              (if (coco_store_put_refused m) (return 0)))
+              (if (coco_store_put_refused m) (return 0))
+              ;; a library's clause that names one the program took (5.3.1)
+              (if libread
+                  (let ((coco_pred * lp . #'(aof (coco-pred-at (-> st predp) pi))))
+                    (set (-> st syscall) (coco_intern m "call"))
+                    (set (-> st sysmod) (? (coco_pred_swipl m lp) (-> lp pmod) 0))
+                    (if (coco_sys_mentions st m stored 0) (coco_sys_note st pi))
+                    (set (-> st sysmod) 0))))
             ;; THE KEY IS TAKEN FROM THE HEAP HEAD, before the clause is a
             ;; store term: the accessors here read the machine's heap, the
             ;; head has just been dereferenced, and what goes into the store
@@ -4298,7 +4493,13 @@
             ;; `coco_consult_owned': a local there cost a start 1 500
             ;; instructions in that function's registers
             (let ((size_t lfl . #'(-> m lfloor))
-                  (size_t opbase . #'(coco_op_read_begin))
+                  ;; a plain file a module's file loads is read with the
+                  ;; module's operators (5.3.1): a program's, never a library's
+                  (size_t opbase . #'(coco_op_read_begin
+                                      (? (and (!= smod 0)
+                                              (and (not (-> st noexp))
+                                                   (or (not (coco_store_is_muted st)) (-> st ownload))))
+                                         1 0)))
                   (coco_machine * rwas . coco_refuse_m)
                   ;; THE FILE'S ENTRY AMONG THE PROCESS'S SOURCE FILES
                   ;; (3.78.0): a program file's, opened before its text is
@@ -5431,6 +5632,24 @@
             (set n (- n 1)))
           (return (coco_is_nil m xs))))
 
+  ;;; WHAT IT GAVE THAT BEGINS A LIST AND IS NONE (5.3.1), XS or a list in it:
+  ;;; `[b|foo]', `[b, [c|_]]'. swipl refuses the whole answer and drops the term;
+  ;;; through 5.3.0 the pairs were clauses of '[|]'/2. (size_t) -1 where there is
+  ;;; no such list
+  (static)
+  (decl) (func coco_consult_xbad ((coco_machine * m) (size_t xs) (int depth)) (out size_t))
+
+  (static)
+  (func coco_consult_xbad ((coco_machine * m) (size_t xs) (int depth)) (out size_t)
+        (set xs (coco_deref m xs))
+        (if (or (> depth 64) (not (coco_is_cons m xs))) (return (cast size_t -1)))
+        (if (not (coco_consult_xlist m xs)) (return xs))
+        (while (coco_is_cons m xs)
+          (let ((size_t r . #'(coco_consult_xbad m (coco_arg m xs 0) (+ depth 1))))
+            (if (!= r (cast size_t -1)) (return r)))
+          (set xs (coco_deref m (coco_arg m xs 1))))
+        (return (cast size_t -1)))
+
   ;;; A LIST IN THAT LIST IS ITS TERMS TOO (5.2.0), as swipl's '$compile_term'
   ;;; reads one: what expand_term/2 gives of a grammar rule is a list, its
   ;;; declaration first, and a hook that maps it over its rules answers a list
@@ -6365,6 +6584,13 @@
                                                     err errlen))
                         (cond
                           ((== xr 1)
+                           (let ((size_t bad . #'(coco_consult_xbad m xs 0)))
+                             (if (!= bad (cast size_t -1))
+                                 (block
+                                   (coco_consult_type_text m "list" bad err errlen)
+                                   (coco_load_message "ERROR" origin at err)
+                                   (set (nth 0 err) (cast char 0))
+                                   (set xs (coco_new_nil m)))))
                            (set xlist (coco_consult_xlist m xs))
                            (if xlist (set xs (coco_consult_xflat m xs)))
                            (set mark (-> m heap_len))
@@ -6994,6 +7220,7 @@
                       ;; take back (4.2.0, `coco_zg_turn_note')
                       (let ((int run . #'(-> m lrun)))
                         (set (-> m lrun) (-> m lreads))
+                        (if (not main) (set goal (coco_sys_directive st m goal)))
                         (set gr (coco_goal_hook st m goal (? main 2 1) err errlen))
                         (set (-> m lrun) run))
                       (set (-> m dgc) 0)

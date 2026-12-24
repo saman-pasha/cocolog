@@ -134,7 +134,11 @@ json_dicts :-
     read_dict('{"a": "x"}', [value_string_as(atom)], A9), check('strings as atoms', A9, 't{a:x}'),
     atom_codes('{"a": 1}', Cs), read_dict(Cs, [], A10), check('of codes', A10, 't{a:1}'),
     atom_string('{"a": 1}', S11), read_dict(S11, [], A11), check('of a string', A11, 't{a:1}'),
-    read_dict('{"a": }', [], A12), check('what is no document is a syntax error', A12, 'syntax_error(\'a value\')').
+    read_dict('{"a": }', [], A12), check('what is no document is a syntax error', A12, 'syntax_error(\'a value\')'),
+    %% a number past a float's range failed, and value_string_as took anything (5.3.1)
+    read_dict('[1, 1e400]', [], A13), check('a number past what a float holds', A13, 'syntax_error(\'a number this machine can hold\')'),
+    read_dict('"a"', [value_string_as(foo)], A14), check('value_string_as of no type it knows', A14, 'type_error(oneof([atom,string]),foo)'),
+    read_dict(['[', '1', ']'], [], A15), check('of characters', A15, '[1]').
 
 json_dict_streams :-
     section('library(json): json_read_dict/2,3 takes one value off a stream'),
@@ -143,6 +147,11 @@ json_dict_streams :-
     findall(X, ( member(X0, As0), ( sub_atom(X0, B, _, _, 'b:') -> sub_atom(X0, 0, B, _, X) ; X = X0 ) ), As),
     close(S),
     check('seven of them, a bracket in a string and all', As, ['t{a:"}]\\"",', '[1,2]', '"s"', '12', '-1500.0', true, 't{k:0}']),
+    %% a stream of bytes holds UTF-8, as JSON does (5.3.1: each byte was a character)
+    scratch(Tmp), atom_concat(Tmp, '/b.json', Fb),
+    open(Fb, write, Sb1, [encoding(utf8)]), write(Sb1, '"\xe9\"'), close(Sb1),
+    open(Fb, read, Sb2, [type(binary)]), json_read_dict(Sb2, Db), close(Sb2), delete_file(Fb), delete_directory(Tmp), string_length(Db, Lb),
+    check('off a stream of bytes', Lb, 1),
     open_string('', S2), catch(json_read_dict(S2, _), error(E2, _), true), close(S2),
     check('an end nobody named is a syntax error', E2, syntax_error('a value, and the input ended')),
     open_string('{"a": [1, 2', S3), catch(json_read_dict(S3, _), error(E3, _), true), close(S3),
@@ -158,6 +167,8 @@ json_dict_writes :-
     write_dict(_{a: n, b: null}, [null(n)], A4), check('a word of one\'s own', A4, '\'{"a":null,"b":"null"}\''),
     write_dict(_{a: f(x)}, [], A5), check('what JSON has no word for', A5, 'type_error(json_term,f(x))'),
     write_dict(_{a: _}, [], A6), check('an unbound value', A6, instantiation_error),
+    write_dict([a|b], [], A6b), check('an improper list', A6b, 'type_error(json_term,[a|b])'),
+    write_dict(_{a: f(x, 'A b')}, [serialize_unknown(true)], A6c), check('serialize_unknown(true)', A6c, '\'{"a":"f(x,\\\'A b\\\')"}\''),
     write_dict(_{a: 1}, [as(string)], A7), check('as a string', A7, '"{\\"a\\":1}"'),
     write_dict(_{a: 1}, [as(foo)], A8), check('as nothing it knows', A8, 'type_error(oneof([atom,string,codes]),foo)'),
     with_output_to(atom(A9), json_write_dict(current_output, _{a: [1, 2]})), check('on a stream', A9, '{"a":[1,2]}'),

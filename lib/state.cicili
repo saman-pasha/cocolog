@@ -73,6 +73,14 @@
   ;;; rows, and no other's: a dump leaves them out
   (decl) (func coco_freeze_places_at ((const char * s) (size_t n)) (out size_t))
 
+  ;;; THE LIBRARIES ITS STORE HAD LOADED (5.3.1), section `M', by name: a call
+  ;;; that stands inside one names its helpers, and another process has the
+  ;;; library only once somebody names it. HOOK, lib/library.cicili's: WHAT 0
+  ;;; the names of ST's into B, each on a line of its own,
+  ;;; 1 NAME registered, to be read with the rest as the machine first runs. nil
+  ;;; where there is no library loader, and nothing said
+  (decl) (func coco_frozen_libs_install ((func hook ((int what) (coco_store * st) (coco_strbuf * b) (const char * name)) (out int))))
+
   ;;; Reads one back. M and ST are reset; E is pointed at them. Answers 1, or 0
   ;;; with a message in E's `err'.
   ;;;
@@ -234,6 +242,28 @@
               (if (or (< (-> d ord) zo) (and (== (-> d ord) zo) (<= (-> d id) zi))) (set end (+ k 1)))))
           (set (-> c clause_ix) at)
           (set (-> c cend) (cast u32 (? (< end at) at end)))))
+
+  (static) (var func coco_frozen_libs_hook ((int what) (coco_store * st) (coco_strbuf * b) (const char * name)) (out int) . nil)
+
+  (func coco_frozen_libs_install ((func hook ((int what) (coco_store * st) (coco_strbuf * b) (const char * name)) (out int)))
+        (set coco_frozen_libs_hook hook))
+
+  (static)
+  (func coco_freeze_libs ((coco_store * st) (coco_strbuf * b))
+        (if (== coco_frozen_libs_hook nil) (return))
+        (let ((coco_strbuf t) (size_t n . 0) (size_t from . 0))
+          (coco_sb_init (aof t))
+          (coco_frozen_libs_hook 0 st (aof t) nil)
+          (for ((size_t i . 0)) (< i ($ t len)) ((++ i)) (if (== (nth i ($ t s)) (cast char 10)) (++ n)))
+          (if (> n 0)
+              (block
+                (coco_sb_put b "M ") (coco_sb_put_sz b n) (coco_sb_putc b (cast char 10))
+                (for ((size_t i . 0)) (< i ($ t len)) ((++ i))
+                  (if (== (nth i ($ t s)) (cast char 10))
+                      (block (coco_sb_put_name b (aof (nth from ($ t s))) (- i from))
+                             (coco_sb_putc b (cast char 10))
+                             (set from (+ i 1)))))))
+          (coco_sb_free (aof t))))
 
   ;;; THE TABLES OF ITS TABLED PREDICATES (5.1.0, lib/solve-table.cicili), each
   ;;; in its place, as the machine's calls name them by it: the finished ones'
@@ -600,6 +630,7 @@
 
           (coco_freeze_tables m b)
           (coco_freeze_globals m (-> e st) b)
+          (coco_freeze_libs (-> e st) b)
           (coco_freeze_places e b)
           (return (? (== ($ (cof b) s) nil) 0 1))))
 
@@ -880,8 +911,7 @@
               ;; what was put as its factors, or with its attributes beside it,
               ;; is read back so by whoever asks (`coco_store_read')
               (if (coco-tag-is FUN (nth t (-> m heap))) (set fn (coco_atom_name m (coco_name_of m t))))
-              (if (== 0 (strcmp fn "$attv")) (set (-> st attvs) 1))
-              (if (== 0 (strcmp fn "$cyclic")) (set (-> m cyc_puts) (+ (-> m cyc_puts) 1)))
+              (if (or (== 0 (strcmp fn "$attv")) (== 0 (strcmp fn "$cyclic"))) (set (-> st attvs) 1))
               (set cell (coco_store_put st m t))
               (if (coco_store_put_refused m) (return 0))
               (if (not (coco_global_put st name cell (== (-> st put_vars) 0) 2)) (return 0))
@@ -1216,6 +1246,16 @@
           (if (and ok (not ($ z bad)))
               (if (coco_scan_section (aof z) 71)           ; `G'
                   (if (not (coco_thaw_globals m st (aof z) (aof nm))) (set ok 0))))
+
+          ;; ---- the libraries it was running in (5.3.1), if it says any: one
+          ;; that is not here is passed by, and a call of it is unknown ----
+          (if (and ok (not ($ z bad)))
+              (if (coco_scan_section (aof z) 77)           ; `M'
+                  (let ((size_t nl . #'(cast size_t (coco_scan_u64 (aof z) 10))))
+                    (for ((size_t i . 0)) (and ok (and (< i nl) (not ($ z bad)))) ((++ i))
+                      (if (not (coco_scan_name (aof z) (aof nm))) (set ok 0))
+                      (if (and ok (and (!= coco_frozen_libs_hook nil) (!= ($ nm s) nil)))
+                          (coco_frozen_libs_hook 1 st nil ($ nm s)))))))
 
           ;; ---- the rows its open calls stand at (4.8.1), if it says them:
           ;; read below, once the frames are back ----

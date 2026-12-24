@@ -466,7 +466,7 @@
                 (if told
                     (block
                       (coco_zg_own_learn st m)
-                      (if (bitand (-> st sysdue) 1) (coco_sys_library st m))))))
+                      (if (bitand (-> st sysdue) 9) (coco_sys_library st m))))))
 
           (if ok
               (block

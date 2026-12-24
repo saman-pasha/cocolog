@@ -12,6 +12,8 @@
 %%   * a thread, a green task and an isolated run; what a channel makes of an attribute
 %%   * the toplevel's: the goals that wait are part of an answer
 %%   * the knowledge base: a module's hook that another process consulted
+%%   * a machine frozen inside a library's own helper, each turn a process that has loaded no
+%%     library (5.3.1); and one term written very many times under one choice point
 %%
 %%     cocolog -s test/attvar.pl         from the checkout root
 :- use_module('test/prelude.pl').
@@ -22,10 +24,10 @@ main :-
     one_answer(D, F),
     randoms(D),
     (   format(atom(Args), '--embed ~w/probe query true >/dev/null 2>&1', [D]), cocolog_run(Args, _, 0)
-    ->  forall(member(N, [7, 60, 2000]), turns(D, F, N)), clp_turns(D), stored(D)
+    ->  forall(member(N, [7, 60, 2000]), turns(D, F, N)), clp_turns(D), stored(D), helpers(D)
     ;   format("  SKIP this build carries no embedded store: make EMBED=0~n", [])
     ),
-    apart(D), toplevel(D), globals(D),
+    apart(D), toplevel(D), globals(D), written(D),
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -168,6 +170,43 @@ stored(D) :-
     q(E, 'ref(Ref), erase(Ref), findall(x, recorded(kept, _), L), length(L, R)', 'R', A7), check('which erases one by its reference', A7, '1'),
     q(E, 'use_module(library(clpfd)), in(X, ..(1, 3)), in(Y, ..(0, 5)), #>(X, Y), recordz(clp, X-Y)', 'yes', A8), check('a constraint among them', A8, yes),
     q(E, 'recorded(clp, X-Y), X = 1, R = Y', 'R', A9), check('answers in a process that did not load library(clpfd)', A9, '0').
+
+%% ---- each turn a process of its own ------------------------------------------------------------
+%%
+%% A turn may end inside a library's helper, whose name the machine then holds: the next process
+%% has read no library until somebody names one. Through 5.3.0 such a query ended with an unknown
+%% procedure, dif:'...'/3 or clpfd_get/5. And a clause that library(clpfd) rewrote as the file was
+%% read says clpfd:clpfd_in(X, D), which another process's query runs.
+helpers(D) :-
+    section('a machine frozen in a library''s helper, and taken up by another process'),
+    sh_join([D, '/hp.pl'], F),
+    fixture(F, [ ':- use_module(library(clpfd)).',
+                 'w(X) :- dif(X, 2), when(ground(X), true), freeze(X, X > 1), member(X, [1, 2, 3, 4]).',
+                 'd(X, Y) :- X in 1..3, Y #= X * 2, member(X, [2, 5, 3]).' ]),
+    cocolog(C), sh_join([C, ' --embed ', D, '/hp '], Base),
+    shl([Base, '--quiet consult ', F, ' > /dev/null 2>&1']),
+    forall(member(N-G-Want, [ 7-'w(X)'-'w(3)\nw(4)', 23-'w(X)'-'w(3)\nw(4)', 97-'d(X,Y)'-'d(2,4)\nd(3,6)' ]),
+           (   shl([Base, 'start m "', G, '" > /dev/null 2>&1']),
+               shl_atom(['n=0; while [ $n -lt 400 ]; do n=$((n+1)); timeout 60 ', Base, '--steps ', N, ' step m 2>&1 | grep -q suspended || break; done; echo $n'], Ts),
+               shl_atom([Base, 'answers m 2>&1 | sed -n "s/^ *[0-9][0-9]*\\. //p"'], Got),
+               sh_join([G, ', ', N, ' inferences a turn'], Says), check(Says, Got, Want),
+               ( atom_number(Ts, NT), NT > 8 -> T = many ; T = Ts ), check('  over many turns', T, many) )),
+    sh_join(['--embed ', D, '/hp'], E),
+    q(E, 'findall(X-Y, d(X, Y), L)', 'L', A1), check('and in a query', A1, '[2-4,3-6]').
+
+%% ---- one term written very many times under one choice point ------------------------------------
+%%
+%% What a write put aside was kept for each of them, though backtracking puts back the first
+%% alone (5.3.1): the trail and the heap grew with the writes.
+written(D) :-
+    section('one term written again and again under one choice point'),
+    sh_join([D, '/wr.pl'], P),
+    fixture(P, [ 'put(0, _) :- !.', 'put(N, X) :- length(L, 50), put_attr(X, m, N-L), N1 is N-1, put(N1, X).',
+                 'set(0, _) :- !.', 'set(N, T) :- length(L, 50), setarg(1, T, N-L), N1 is N-1, set(N1, T).',
+                 'main :- put_attr(X, m, first), T = f(first), t(X, T), get_attr(X, m, A), print(A-T), nl.',
+                 't(X, T) :- ( put(100000, X), set(100000, T), garbage_collect, statistics(trailused, U), statistics(globalused, G), ( U < 100000, G < 4000000 -> print(small) ; print(U-G) ), nl, fail ; true ).' ]),
+    sh_join(['run ', P, ' main'], Args), cocolog_out(Args, Out), atom_codes(OutA, Out),
+    check('what it holds, and what is put back', OutA, 'small\nfirst-f(first)\n').
 
 q(E, Goal, Var, Got) :- cocolog(C), shl_atom(['timeout 60 ', C, ' ', E, ' query "', Goal, ', write(', Var, '), nl" 2>&1 | head -n 1'], Got).
 

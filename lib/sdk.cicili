@@ -202,6 +202,12 @@
 ;;; line_position(N) of a standard stream
 (decl) (func coco_m_out_where ((i64 * nc) (i64 * nl) (i64 * lp) (i64 * nb)))
 (decl) (func coco_m_out_set_column ((i64 lp)))
+;;; stdout is a file, which stands at V -- characters, the line, the column,
+;;; bytes, the last character: said 1, asked and the console's again 0, asked 2;
+;;; and a hook told as a capture of fd 1 begins and ends, KEEP three words of the
+;;; capture's to put aside what is kept of fd 1 in (5.3.1)
+(decl) (func coco_m_out_redirect ((int what) (i64 * v)))
+(decl) (func coco_m_capture_install ((func hook ((int end) (i64 * keep)) (out int))))
 ;;; and the last character written (3.56.0), where write_term/2's
 ;;; partial(true) begins: a module's own sink answers the code it wrote
 ;;; last there (-1 none yet, -2 not mine); a module asks the console's (FD

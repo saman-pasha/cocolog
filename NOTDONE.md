@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 5.3.0, 2026-12-24.
+As of cocolog 5.3.1, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -78,6 +78,14 @@ that entry has the detail.
 
 ## cocolog's own limits
 
+- **A library that a program's file loads is not loaded for the next process** (5.3.1).
+  A program consulted into a knowledge base that says `:- use_module(library(json))`
+  calls `json_parse/2` there, and a second process's `query` of the same clause says it is
+  an unknown procedure, unless the name is one a first call loads (library(stream)'s, thread's,
+  signal's, sort's, random's, option's, dif's, when's and a few more) or the goal says
+  `use_module(library(json))` itself. A suspended machine does carry its libraries' names.
+  The knowledge base would have to keep what each file imported, and all three of its
+  arrangements to ask.
 - **What the knowledge base keeps of a program's files** (4.0.0):
   - A store written before 4.0.0 holds no record of which predicates each
     file defined, so the first consult of a file that has dropped one leaves
@@ -104,6 +112,8 @@ that entry has the detail.
   it calls free are lost at the next write over them.
 - **A module's own stdio** is no declared foreign call: a green task whose module
   prints to a full pipe holds up every write in the world.
+- **json_read_dict/2,3 is slow** (5.3.1): 1 MB in 3 s where swipl takes 0.4. A value's text is
+  collected from the stream, then parsed, then made a dict, each by clauses.
 - **A term of shared halves as a text** (4.9.0, 5.3.0). `f(X, X)` made N deep is N cells
   and 2^N parts. The heap, copy_term/2, findall/3's answers, a ball and a global keep
   the sharing; what goes to a channel, a thread or a green task goes as text, which has none.
@@ -315,6 +325,9 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- What a review of 5.2.0 and 5.3.0 found, of attributed variables, constraints, captures of the
+  output, operators, single-sided rules and suspended queries (5.3.1).
 
 - `library(option)`, `library(gensym)`, `library(debug)` and `library(strings)`;
   `open_string/2`, `read_string/3,5`; `current_predicate/2`; `create_prolog_flag/3`;

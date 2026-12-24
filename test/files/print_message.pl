@@ -47,7 +47,8 @@ main :-
     pm_columns,
     pm_hooks,
     pm_verbose,
-    pm_located.
+    pm_located,
+    pm_quotes.
 
 pm_kinds :-
     forall(member(K, [error, warning, informational, information, silent,
@@ -135,3 +136,10 @@ pm_located :-
     ->  format(user_error, 'a location~n', [])
     ;   format(user_error, 'no location~n', [])
     ).
+
+%% what a text's quote never closed is called by, the flag's (5.3.1 for a back quote)
+pm_quotes :-
+    format(user_error, '[quotes]~n', []),
+    forall(member(F, [codes, chars, string]),
+           ( set_prolog_flag(back_quotes, F), set_prolog_flag(double_quotes, F),
+             forall(member(T, ['x `ab', 'x "ab']), catch(term_to_atom(_, T), E, print_message(error, E))) )).

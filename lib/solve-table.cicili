@@ -729,6 +729,10 @@
         (let ((coco_tables * tb . #'(cast (coco_tables *) (-> m tbl))) (coco_tbl * t . #'(coco_tab_get tb id)) (int r . 0)
               (coco_tsus * x . nil))
           (if (== t nil) (return -4))
+          ;; what waits on its variables goes with it (5.3.1): through 5.3.0 a
+          ;; clause that called dif/2 before a call of its own table went on
+          ;; without it
+          (if (-> m natt) (set sus (coco_att_wrap m sus)))
           (set r (coco_tw_enc m tb sus nil nil nil))
           (if (!= r 1) (return (? (== r 0) -1 -2)))
           (if (>= (-> t nsus) (-> t scap))
@@ -799,6 +803,7 @@
                             (let ((size_t mv . #'(coco_tw_dec m (-> a mw) (cast size_t (-> a mlen)))))
                               (if (!= mv (cast size_t -1)) (set av (coco_make2 m "/" av mv)))))
                         (if (or (-> m oom) (or (== term (cast size_t -1)) (== av (cast size_t -1)))) (return -1))
+                        (set term (coco_deref m (coco_att_unwrap m term)))
                         (if (not (-> x moded)) (set av (coco_make2 m "/" av (coco_new_var m))))
                         ;; what it waited for may have been bound since: such an
                         ;; answer is none for it
@@ -958,6 +963,11 @@
             ;; `A \= B' that bound an attributed variable: `\+ A = B' (5.2.0)
             ((== op 7)
              (set g (coco_make1 m "\\+" (coco_make2 m "=" (coco_arg m g 0) (coco_arg m g 1))))
+             (set (-> e goals) (coco_k_push e g (coco_tab_word e g) k))
+             (return 2))
+            ;; a goal a read hands on, before its answer (5.3.1, `coco_tx_after')
+            ((== op 8)
+             (set g (coco_tx_after))
              (set (-> e goals) (coco_k_push e g (coco_tab_word e g) k))
              (return 2))
             (#t (return (coco_tab_walk e g k))))

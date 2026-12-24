@@ -29,7 +29,7 @@
 main :-
     scratch(D),
     shapes(D), long_and_deep(D), entries(D), errors(D), caught(D),
-    questions, arithmetic(D), walks(D), shared_halves(D), c_stack(D), c_stack_read(D), c_stack_reserved,
+    questions, arithmetic(D), walks(D), shared_halves(D), other_machines(D), c_stack(D), c_stack_read(D), c_stack_reserved,
     arith_depth(D),
     shl(['rm -rf ', D]),
     checks_done.
@@ -1120,6 +1120,34 @@ arith_depth(D) :-
     fixture(Q, [Q1]),
     sh_join(['< ', Q, ' 2>/dev/null'], A3), child(A3, O3, _),
     check('the REPL evaluates a query of a chain 100000 long', O3, 'X = 100000.').
+
+%% A CYCLE AND A TERM OF SHARED HALVES ARE KEPT WITH THE STORE, AND READ BY ANOTHER MACHINE OVER IT
+%% (5.3.1): a green task reads what the host set and the host what a task set, a ball keeps its
+%% cycle and what its variable waits for, a clause of a million parts in a thousand cells is stored
+%% as its cells, a record is the cycle it was; and a program's own terms with the names the store
+%% gives its factors come back as they went. Through 5.3.0 another machine was handed the factors.
+other_machines(D) :-
+    section('a cycle, or shared halves, read by another machine, thrown, stored and recorded'),
+    sh_join([D, '/om.pl'], F),
+    fixture(F, [ ':- dynamic m/1.', 'dag(0, a) :- !.', 'dag(N, f(X, X)) :- N1 is N-1, dag(N1, X).',
+      'kind(T) :- functor(T, F, N), write(F/N), nl.',
+      'main :- X1 = f(X1), nb_setval(e, X1), async_run((nb_getval(e, E), kind(E))),',
+      '    async_run((X2 = f(X2), nb_setval(e2, X2))), nb_getval(e2, E2), kind(E2),',
+      '    dag(20, D), nb_setval(d, D), async_run((nb_getval(d, Z), kind(Z))),',
+      '    X4 = f(X4, A), freeze(A, true), catch(throw(X4), Y, true), kind(Y), Y = f(_, A5), frozen(A5, G5), ( G5 = freeze(_, _) -> write(waits) ; write(G5) ), nl,',
+      '    length(Row, 1000), maplist(=(0), Row), length(M, 1000), maplist(=(Row), M), assertz(m(M)), m(M7), length(M7, L7), write(L7), nl,',
+      '    recordz(mm, M), recorded(mm, M8), length(M8, L8), write(L8), nl,',
+      '    X9 = f(X9), recordz(c, X9), recorded(c, Y9), print(Y9), nl,',
+      '    X10 = f(X10, V10), freeze(V10, (write(woke), nl)), recordz(c2, X10), recorded(c2, Y10), Y10 = f(_, 1),',
+      '    forall(member(T, [''$attv''(a, b), ''$attv''(a, []), ''$cyclic''(a, b)]), ( recordz(k, T, R), instance(R, T1), print(T1), nb_setval(z, T), nb_getval(z, T2), ( T2 == T -> write(same) ; write(other) ), nl )),',
+      '    dif(V, a), async_run(\\+ V = a), write(ok), nl.' ]),
+    sh_join(['run ', F, ' main'], A), child(A, Out, _), atomic_list_concat(Got, '\n', Out),
+    each_line([ 'a task reads the cycle the host set' - 'f/1', 'the host the one a task set' - 'f/1',
+                'a task a term of shared halves' - 'f/2', 'a ball keeps its cycle' - 'f/2', '  and what waits for its variable' - waits,
+                'a clause of a million parts in a thousand cells' - '1000', '  a record of it' - '1000',
+                'a record that is a cycle' - '@(S_1,[S_1=f(S_1)])', '  with what waits for its variable' - woke,
+                'the program''s own ''$attv''/2' - '''$attv''(a,b)same', '  of none' - '''$attv''(a,[])same', '  and ''$cyclic''/2' - '''$cyclic''(a,b)same',
+                'a hook first asked for inside a world' - ok ], Got).
 
 %% one part of the fixture, a child of its own, PRE before the binary (a
 %% ulimit) and ARGS before -s (a store)

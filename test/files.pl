@@ -351,7 +351,32 @@ fixtures(ssu_read, Sandbox) :- !,
 %% each file of rules and the version the case renames in its place (`sr/2')
 fixtures(ssu_reread, Sandbox) :- !,
     forall(sr(F, Lines), ( atomic_list_concat([Sandbox, '/', F], P), fixture(P, Lines) )).
+%% the modules whose operators the case asks, and the plain files two of them
+%% load (`mo/2')
+fixtures(module_file_ops, Sandbox) :- !,
+    forall(mo(F, Lines), ( atomic_list_concat([Sandbox, '/', F], P), fixture(P, Lines) )).
+%% what the case's term_expansion/2 is asked, in a file of its own
+fixtures(expand_lists, Sandbox) :- !,
+    atom_concat(Sandbox, '/xl.pl', P),
+    fixture(P, [ 'term_expansion(a1, [b1|foo]).', 'term_expansion(a2, [b2, [c2|foo]]).',
+                 'term_expansion(a3, [b3|foo(1)]).', 'term_expansion(a4, [b4, [c4|x]]).',
+                 'term_expansion(a5, [b5, [c5], [[d5]]]).', 'term_expansion(a6, [b6, []]).',
+                 'a1.', 'a2.', 'a3.', 'a4.', 'a5.', 'a6.' ]).
 fixtures(_, _).
+
+mo('g1_m.pl', [':- module(g1_m, [g/1]).', ':- op(800, xfx, =>).', ':- op(800, xfx, =>).', 'g(1).']).
+mo('g2_m.pl', [':- module(g2_m, [g2/1]).', ':- op(500, yfx, [mod, rdiv, mod]).', ':- op(0, xfx, is).',
+               ':- op(500, xfx, is).', ':- op(200, fy, dynamic), true.',
+               ':- forall(member(X, [(discontiguous), (initialization)]), op(300, fy, X)).',
+               'g2(X) :- X = (a is b).']).
+mo('c2_m.pl', [':- module(c2_m, [mt/1]).', ':- ensure_loaded(c2_o).', 'mt(X) :- X = (a => b * c).']).
+mo('c2_o.pl', [':- op(500, xfx, =>).', ':- op(500, xfx, is).']).
+mo('c3_m.pl', [':- module(c3_m, [mt3/1]).', ':- op(500, xfx, =>).', ':- ensure_loaded(c3_p).', 'mt3(X) :- pp3(X).']).
+mo('c3_p.pl', ['pp3(X) :- X = (a => b is c).']).
+mo('d1_m.pl', [':- module(d1_m, [mtd/1]).', ':- op(300, xfx, =>).',
+               ':- X = (a=>b*c), writeq(X), nl, print(X), nl.', ':- writeq(f((a=>b))), nl.',
+               ':- term_to_atom(X, \'a=>b*c\'), write_canonical(X), nl, term_to_atom((a=>b*c), A), writeq(A), nl.',
+               'mtd(X) :- X = (a=>b*c).']).
 
 ow('ld.pl', ['select(mine, x, y).']).
 ow('v1.pl', ['append(own, own, [k]).', 'last(_, own).', 'nextto(own, _, _).', 'q(1).']).

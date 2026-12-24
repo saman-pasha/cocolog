@@ -1674,7 +1674,7 @@ ceiling :-
 %% (`setup')
 fx_text(Path) :-
     fixture(Path,
-            [ 'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+            [ 'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'tx_atom(0, A, A) :- !.',
               'tx_atom(D, A0, A) :- atom_concat(A0, A0, A1), D1 is D - 1, tx_atom(D1, A1, A).',
@@ -1712,7 +1712,7 @@ fx_text(Path) :-
 %% anything but memory was handed a wrong one
 fx_tasks(Path) :-
     fixture(Path,
-            [ 'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+            [ 'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'tk_task(N, C) :- numlist(1, N, L), channel_recv(C, _), length(L, _).',
               'tk_spawn(0, _, _, []) :- !.',
@@ -1746,7 +1746,7 @@ fx_tasks(Path) :-
 %% that says it succeeded and bound nothing is `lost', not ok
 fx_rounds(Path) :-
     fixture(Path,
-            [ 'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+            [ 'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'lk_fill(0, _) :- !.',
               'lk_fill(K, C) :- channel_send(C, m(K)), channel_recv(C, m(K)), K1 is K - 1, lk_fill(K1, C).',
@@ -1884,6 +1884,8 @@ refusals :-
         shl(['rm -rf ', D])
     ).
 
+%% Each fixture's mark loads library(attvar) first (5.3.1): a first async_run/1 does, before
+%% its world, and those some thousands of requests are the loader's and no world's.
 refusal_rows(D, Shim) :-
     atom_concat(D, '/refusals.sh', Sweep), fx_sweep(Sweep),
     atom_concat(D, '/tasks.pl', Tasks), fx_tasks(Tasks),
@@ -2008,7 +2010,7 @@ refusal_rows(D, Shim) :-
 fx_host(Path) :-
     fixture(Path,
             [ ':- dynamic wf/2.',
-              'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+              'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'hw_list(0, []) :- !.',
               'hw_list(N, [N|T]) :- N1 is N - 1, hw_list(N1, T).',
@@ -2052,7 +2054,7 @@ fx_host(Path) :-
 fx_chan(Path) :-
     fixture(Path,
             [ ':- use_module(library(thread)).',
-              'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+              'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'tc_round(C) :-',
               '    channel_send(C, m(a_name_long_enough_to_pass_the_first_sixty_four_characters_of_a_token_buffer,',
@@ -2107,7 +2109,7 @@ fx_chan(Path) :-
 fx_first(Path) :-
     fixture(Path,
             [ 'ff(a1, a2, a3, a4, a5, a6, a7, a8).',
-              'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+              'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'ff_deep(0, z) :- !.',
               'ff_deep(K, s(T)) :- K1 is K - 1, ff_deep(K1, T).',
@@ -2158,7 +2160,7 @@ refusal_chan_rows(Sweep, Shim, Chan) :-
 %% that no clause of library(async) could read.
 fx_resume(Path) :-
     fixture(Path,
-            [ 'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+            [ 'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'rr_task(N, L) :- numlist(1, N, L).',
               'rr_whole([], K, N) :- K =:= N + 1.',
@@ -2237,7 +2239,7 @@ fx_sweep(Path) :-
 fx_store(Path) :-
     fixture(Path,
             [ ':- dynamic sf/3.',
-              'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+              'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'st_task(I) :- (   I mod 2 =:= 0',
               '              ->  assertz(sf(I, X, X)), nb_setval(st_g, g(Y, Y, I))',
@@ -2281,7 +2283,7 @@ fx_store(Path) :-
 
 fx_mix(Path) :-
     fixture(Path,
-            [ 'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+            [ 'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'mx_recv(_, 0) :- !.',
               'mx_recv(C, N) :- channel_recv(C, _), N1 is N - 1, mx_recv(C, N1).',
@@ -2320,7 +2322,7 @@ fx_mix(Path) :-
 fx_walks(Path) :-
     fixture(Path,
             [ ':- dynamic wf/2.',
-              'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+              'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'wk_list(0, []) :- !.',
               'wk_list(N, [N|T]) :- N1 is N - 1, wk_list(N1, T).',
@@ -2374,7 +2376,7 @@ fx_walks(Path) :-
 
 fx_texts(Path) :-
     fixture(Path,
-            [ 'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+            [ 'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'tx_names(0) :- !.',
               'tx_names(J) :-',
@@ -2409,7 +2411,7 @@ fx_texts(Path) :-
 
 fx_reads(Path) :-
     fixture(Path,
-            [ 'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+            [ 'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'rd_terms(0) :- !.',
               'rd_terms(J) :-',
@@ -2444,7 +2446,7 @@ fx_reads(Path) :-
 
 fx_big(Path) :-
     fixture(Path,
-            [ 'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+            [ 'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               'bg_codes(0, []) :- !.',
               'bg_codes(N, [0''a|T]) :- N1 is N - 1, bg_codes(N1, T).',
@@ -2520,7 +2522,7 @@ fx_consult(Path) :-
     atomic_list_concat(['cf_stray :- current_predicate(P/3), P \\== ', Long, ', sub_atom(P, 0, 4, _, caaa).'],
                        Stray),
     fixture(Path,
-            [ 'rf_mark(N) :- catch(( getenv(N, _) -> true ; true ), _, true).',
+            [ 'rf_mark(N) :- ''$wakeup''([]), catch(( getenv(N, _) -> true ; true ), _, true).',
               'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
               ':- dynamic cf/2.',
               ':- rf_mark(''REFUSE_ON'').',

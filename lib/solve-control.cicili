@@ -2970,8 +2970,16 @@
   ;;; past twice the heap's length; a ball is small, and asking first
   ;;; costs its quick walk. A ball the heap cannot hold the factors of is
   ;;; thrown as `'$cyclic'', which is no hang.
+  ;;; THE ATTRIBUTES GO BESIDE IT FIRST, and the factors are of the two
+  ;;; (5.3.1), the order a read undoes them in: the other way about, a caught
+  ;;; `X = f(X, V)' with a goal on V was the pair of its factors. BST is told
+  ;;; that its cell holds more than a term (`attvs')
   (static)
-  (func coco_ball_storable ((coco_machine * m) (size_t ball)) (out size_t)
+  (func coco_ball_storable ((coco_machine * m) (size_t ball) (coco_store * bst)) (out size_t)
+        (if (-> m natt)
+            (let ((size_t w . #'(coco_att_wrap m ball)))
+              (if (!= w ball) (set (-> bst attvs) 1))
+              (set ball w)))
         ;; an atom, a number, a variable: nothing to ask
         (if (not (coco-tag-is FUN (nth (coco_deref m ball) (-> m heap)))) (return ball))
         (if (!= 0 (coco_acyclic m ball)) (return ball))
@@ -2980,6 +2988,7 @@
           (free vars)
           (if (== f 0) (return (coco_new_atom m "$cyclic")))
           (set (-> m cyc_puts) (+ (-> m cyc_puts) 1))
+          (set (-> bst attvs) 1)
           (return f)))
 
   ;; defined with the engine's private stores, below `coco_engine_free'
@@ -3060,7 +3069,7 @@
                (set bst (coco_engine_bstore catcher))
                (set pmark (-> bst len))))
 
-          (set cell (coco_store_put_att bst m (coco_ball_storable m ball)))
+          (set cell (coco_store_put bst m (coco_ball_storable m ball bst)))
           ;; A BALL THE STORE HAD NO ROOM FOR IS NOT THROWN (3.62.3): the
           ;; put wrote nothing and stopped the run (`coco_store_put_short'),
           ;; which ends `out of memory' with nothing unwound. Through

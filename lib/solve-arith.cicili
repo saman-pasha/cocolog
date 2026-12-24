@@ -450,6 +450,30 @@
         (set (-> e frees) (+ (-> e frees) 1))
         (return (? (coco_unify (-> e m) (coco_arg (-> e m) g 0) (coco_arg (-> e m) g 1)) 1 0)))
 
+  ;;; '$ssu'(X, T, Fresh) (5.3.1): X MATCHES T, as a single-sided rule's head
+  ;;; matches the call -- the unify may bind the variables of T the rule met
+  ;;; nowhere before, Fresh's arguments, and no other: every binding is on the
+  ;;; trail, so the ones made say which. `Fresh' is an atom where there is none
+  (func coco_bi_ssu_match ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t f . 0) (size_t tmark . 0) (size_t nf . 0)
+              (size_t few [32]) (size_t * vs . nil) (int ok . 1))
+          (set tmark (-> m trail_len))
+          (set f (coco_deref m (coco_arg m g 2)))
+          (if (coco-tag-is FUN (nth f (-> m heap))) (set nf (cast size_t (coco_arity m f))))
+          (set vs few)
+          (if (> nf 32)
+              (block (set vs (cast (size_t *) (malloc (* nf (sizeof size_t)))))
+                     (if (== vs nil) (return (coco_mem_error e)))))
+          (for ((size_t i . 0)) (< i nf) ((++ i))
+            (set (nth i vs) (coco_deref m (coco_arg m f (cast u32 i)))))
+          (set ok (coco_unify m (coco_arg m g 0) (coco_arg m g 1)))
+          (for ((size_t p . tmark)) (and ok (< p (-> m trail_len))) ((++ p))
+            (let ((int is . 0) (size_t c . #'(cast size_t (nth p (-> m trail)))))
+              (for ((size_t i . 0)) (and (not is) (< i nf)) ((++ i)) (set is (== (nth i vs) c)))
+              (if (not is) (set ok 0))))
+          (if (!= vs few) (free vs))
+          (return (? ok 1 0))))
+
   ;;; `\=' must leave nothing behind: it unifies to find out, then unbinds
   ;;; whatever that did. The trail mark is the whole implementation. ONE THAT
   ;;; BOUND AN ATTRIBUTED VARIABLE asks its hooks too, as swipl's (5.2.0:

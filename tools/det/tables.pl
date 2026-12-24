@@ -43,10 +43,13 @@
 :- use_module(library(gensym)).
 :- use_module(library(debug)).
 :- use_module(library(strings)).
+:- use_module(library(dif)).
+:- use_module(library(when)).
+:- use_module(library(clpfd)).
 
 modules([system, lists, apply, assoc, pairs, ordsets, yall, aggregate, ugraphs,
          dcg_basics, dcg_high_order, error, sort, random, swi_option, dicts, gensym,
-         prolog_debug, strings]).
+         prolog_debug, strings, dif, when, clpfd]).
 
 main :-
     findall(N-A, transparent_pred(N, A), T0),

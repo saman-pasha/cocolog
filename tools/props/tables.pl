@@ -33,11 +33,14 @@
 :- use_module(library(gensym)).
 :- use_module(library(debug)).
 :- use_module(library(strings)).
+:- use_module(library(dif)).
+:- use_module(library(when)).
+:- use_module(library(clpfd)).
 
 library_module(M) :-
     member(M, [lists, apply, aggregate, assoc, pairs, ordsets, yall, ugraphs,
                dcg_basics, dcg_high_order, error, prolog_listing, sort, random,
-               swi_option, dicts, gensym, prolog_debug, strings]).
+               swi_option, dicts, gensym, prolog_debug, strings, dif, when, clpfd]).
 
 %% WHAT COCOLOG DEFINES THAT swipl's AUTOLOADER BRINGS FROM A LIBRARY
 %% COCOLOG DOES NOT CARRY (3.48.0): their rows say where swipl's come from,
@@ -82,6 +85,7 @@ pred(N, A) :-
 pred(N, A) :-
     current_predicate(user:N/A),
     \+ sub_atom(N, 0, _, _, $),
+    N \== prolog_predicate_name,        % library(clpfd)'s load brings it, no start does
     functor(H, N, A),
     predicate_property(user:H, multifile),
     \+ predicate_property(user:H, imported_from(_)).
@@ -189,7 +193,10 @@ header(Count, NH) :-
     format("  '(~n").
 
 %% a Lisp string's body: a backslash and a double quote each escaped
+%% -- the last one as C writes it by its number, as no string of Cicili's may
+%% end in a backslash (library(clpfd)'s `#\')
 lisp_text([], []).
+lisp_text([0'\\], [0'\\, 0'1, 0'3, 0'4]) :- !.
 lisp_text([C|Cs], Out) :-
     (   ( C =:= 0'\\ ; C =:= 0'" )
     ->  Out = [0'\\, C|Rest]

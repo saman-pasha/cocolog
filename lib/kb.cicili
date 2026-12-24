@@ -1890,7 +1890,9 @@
     ;; is read (`coco_sys_library'); and what is due before the next goal
     ;; runs (`coco_own_settle'), in bits: 1 a library's clause may still
     ;; call one by its own name, the walk that renames the call; 2 the
-    ;; names the knowledge base keeps (OWNED) are not asked for yet.
+    ;; names the knowledge base keeps (OWNED) are not asked for yet; 4 what is
+    ;; tabled is; 8 the clauses of the predicates in SYSPI, which a library
+    ;; read since the last walk, may call one (5.3.1).
     ;; Appended.
     (member size_t       nown)
     (member u64          ownbits [4])
@@ -1960,15 +1962,23 @@
     ;; call found it out in the middle (HTTP, `coco_pred_ready')
     (member int       tabdue)
     (member size_t    tabcall)
-    ;; A TERM WAS PUT WITH ITS ATTRIBUTES BESIDE IT (5.2.0, `coco_store_put_att'),
-    ;; so a read makes it whole (`coco_store_read'), another machine's of the
-    ;; same store as well. Appended
+    ;; A TERM WAS PUT WITH SOMETHING BESIDE IT: its attributes (5.2.0,
+    ;; `coco_store_put_att') or its factors (`coco_store_put_over'), so a read
+    ;; makes it whole (`coco_store_read'), another machine's of the same store
+    ;; as well: a green task's, or its host's (5.3.1; through 5.3.0 the factors
+    ;; were known to the machine that put them alone, and any other's
+    ;; nb_getval/2 answered `$cyclic'/2). Appended
     (member int       attvs)
     ;; THE MODULE OF THE SWIPL LIBRARY WHOSE CLAUSE IS BEING WALKED for the
     ;; names the program took (5.2.0, `coco_sys_library'), plus one; and the
     ;; name `call'
     (member u64       sysmod)
-    (member u64       syscall))
+    (member u64       syscall)
+    ;; the predicates a library's read gave a clause that names one the program
+    ;; took (5.3.1, `coco_sys_library'). Appended
+    (member size_t *  syspi)
+    (member size_t    nsyspi)
+    (member size_t    syspicap))
 
   ;; (`with-load-paused')
   (decl) (func coco_load_pause ((coco_store * st)) (out coco_store *))
@@ -2020,8 +2030,9 @@
   (decl) (func coco_g_calls ((int on)))
   (decl) (func coco_store_get ((coco_machine * m) (coco_store * st) (size_t t)) (out size_t))
   ;;; WHAT A PROGRAM PUT, READ BACK (1.10.19): `coco_store_get', and -- once
-  ;;; a cyclic term has been put as its factors (`cyc_puts' on the machine)
-  ;;; -- those factors made cyclic again (`coco_unfactor'). The readers of
+  ;;; a term has been put as its factors, or with its attributes beside it
+  ;;; (`attvs' on the store) -- made whole again (`coco_unfactor',
+  ;;; `coco_att_unwrap'). The readers of
   ;;; a program's terms use it: findall/3's results, nb_getval/2, a thrown
   ;;; ball. A clause is read with `coco_store_get', assert refusing a
   ;;; cyclic one, and so is the compaction, which moves the factors as
@@ -2416,6 +2427,7 @@
   (decl) (func coco_own_tell ((coco_store * st) (coco_machine * m) (size_t pi)) (out int))
   (decl) (func coco_pred_kb ((coco_pred * p)) (out int))
   (decl) (func coco_sys_library ((coco_store * st) (coco_machine * m)))
+  (decl) (func coco_sys_directive ((coco_store * st) (coco_machine * m) (size_t g)) (out size_t))
   (decl) (func coco_own_learn ((coco_store * st) (coco_machine * m) (u64 nid) (u32 n)))
   (decl) (func coco_own_names ((coco_store * st) (coco_machine * m) (const char * names)))
   (decl) (func coco_own_say ((coco_store * st) (coco_machine * m)))
@@ -3779,6 +3791,7 @@
         (free (cast (void *) (-> st pchunk)))
         (free (cast (void *) (-> st predp)))
         (free (-> st tpreds))
+        (free (-> st syspi))
         (free (-> st pred_buckets))
         (coco_code_table_clear st)
         (coco_code_retired_free st)
@@ -4066,6 +4079,11 @@
                              (size_t base)) (out size_t)
         (set (-> st len) base)
         (set (-> m wceil) (cast size_t -1))
+        ;; A CLAUSE IS A TREE (5.3.1, `pwhole'): one that is no cycle goes in
+        ;; whole while it is no longer than the stacks may be (stack_limit: a
+        ;; machine with none waits for the memory), as swipl's does. Through
+        ;; 5.3.0 the ceiling below was a clause's too, and `m([R, R, ...])', a
+        ;; thousand names of one row of a thousand, was refused
         ;; A DAG IS COPIED WHOLE WHILE IT IS NO GREAT DEAL MORE THAN THE HEAP
         ;; (5.3.0), and past that goes in with its sharing, every compound met
         ;; twice a factor: `f(X, X)' sixty deep is a hundred and eighty cells
@@ -4073,7 +4091,12 @@
         ;; took all the memory there was
         (if (== 1 (coco_acyclic m t))
             (let ((size_t w . 0))
-              (set (-> m wceil) (+ base (+ (* (-> m heap_len) 4) 1048576)))
+              (let ((size_t room . #'(+ (* (-> m heap_len) 4) 1048576)))
+                (if (-> m pwhole)
+                    (let ((size_t lim . #'(? (> (-> m slimit) 0) (cast size_t (/ (-> m slimit) 8))
+                                             (- (cast size_t -2) base))))
+                      (if (> lim room) (set room lim))))
+                (set (-> m wceil) (+ base room)))
               (set w (coco_store_put_walk st m t))
               (if (!= (-> m wceil) 0) (return w))
               (set (-> st len) base)
@@ -4087,6 +4110,7 @@
           (set r (coco_store_put_walk st m f))
           (set (-> m heap_len) mark)
           (set (-> m cyc_puts) (+ (-> m cyc_puts) 1))
+          (set (-> st attvs) 1)
           (return r)))
 
   ;;; THE END OF A PUT THE STORE WAS SHORT OF MEMORY FOR. Given less than it
@@ -4232,7 +4256,7 @@
 
   (func coco_store_read ((coco_machine * m) (coco_store * st) (size_t t)) (out size_t)
         (let ((size_t r . #'(coco_store_get m st t)))
-          (if (and (== (-> m cyc_puts) 0) (not (-> st attvs))) (return r))
+          (if (not (-> st attvs)) (return r))
           (return (coco_att_unwrap m (coco_unfactor m r)))))
 
   (func coco_store_put_att ((coco_store * st) (coco_machine * m) (size_t t)) (out size_t)
@@ -4258,7 +4282,7 @@
                   (set (nth i (-> m heap))
                        (coco-cell REF (+ (- (cast size_t (coco-payload c)) t) h))))))
           (set (-> m heap_len) (+ h size))
-          (if (and (== (-> m cyc_puts) 0) (not (-> st attvs))) (return h))
+          (if (not (-> st attvs)) (return h))
           (return (coco_att_unwrap m (coco_unfactor m h)))))
 
   ;;; THE STORE'S SPAN IS THE COPY'S LENGTH PLUS ONE CELL PER DISTINCT

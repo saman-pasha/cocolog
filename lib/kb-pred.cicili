@@ -1628,8 +1628,9 @@
           ;; term, reported as every raising directive's is.
           (if (and (== n 3) (== 0 (strcmp name "op")))
               ;; one of a module's file that says otherwise of an operator that
-              ;; stands is that file's alone (5.2.0, `coco_op_local')
-              (let ((int r . #'(coco_op_apply_in m g (? (!= (-> m ssu_mod) 0) 1 0) err errlen)))
+              ;; stands is that file's alone (5.2.0, `coco_op_local'); of a
+              ;; plain file's that it loads, the module's file's (5.3.1)
+              (let ((int r . #'(coco_op_apply_in m g (? (or (!= (-> m ssu_mod) 0) (coco_op_joined)) 1 0) err errlen)))
                 (if (!= r -1) (return r))
                 (if (== coco_goal_hook nil) (return 0))))
 
@@ -1667,6 +1668,7 @@
               (let ((size_t mn . #'(coco_deref m (coco_arg m g 0))))
                 (if (coco-tag-is ATOM (nth mn (-> m heap)))
                     (block
+                      (coco_op_read_module)
                       (set (-> m ssu_mod) (+ (coco_name_of m mn) 1))
                       ;; the module the source file defines (3.78.0,
                       ;; current_module/1)
@@ -1863,7 +1865,7 @@
                            (snprintf place (sizeof place) "%s:%d: " (-> m sloc_file) line))
                        (coco_consult_ssu_settle st m)
                        (set (-> m dgc) vouch)
-                       (set r (coco_goal_hook st m (coco_arg m g 0) 1 err errlen))
+                       (set r (coco_goal_hook st m (coco_sys_directive st m (coco_arg m g 0)) 1 err errlen))
                        (set (-> m dgc) 0)
                        (if (== r -2) (return 4))
                        (if (== r 1) (return 1))
@@ -1925,7 +1927,7 @@
             ;; clause where the goal runs (3.78.13, `coco_consult_ssu_settle')
             (coco_consult_ssu_settle st m)
             (set (-> m dgc) (? held vouch 0))
-            (set r (coco_goal_hook st m g 0 err errlen))
+            (set r (coco_goal_hook st m (coco_sys_directive st m g) 0 err errlen))
             (set (-> m dgc) 0)
             (if held (coco_heap_root_pop m))
             (if (== r 1) (return 1))

@@ -233,10 +233,10 @@
         (> (cast u64 ,n) (/ (cast u64 (-> ,m slimit)) 24))))
 
 ;;; THE NOTE OF A WRITE TO F (S, N bytes; `coco_out_note' below), written
-;;; once and emitted twice (3.64.1): CAP is whether this thread writes into
-;;; a capture -- 0 in the note every write takes while no capture runs
-;;; anywhere, where clang folds the capture's branches away, and the
-;;; thread's own `coco_out_cap' in the one out of line. Asked in the one
+;;; once and emitted twice (3.64.1): CAP is whether stdout is no console's for
+;;; this thread, a write there noted elsewhere (`coco_out_at') and stderr's line
+;;; its own -- 0 in the note every write takes while no capture runs
+;;; anywhere, where clang folds the question away. Asked in the one
 ;;; note, the thread-locals' reads -- calls to __tls_get_addr as clang sees
 ;;; them under -fPIC -- made it save five registers at every write, 17
 ;;; instructions a write more.
@@ -246,13 +246,10 @@
          (int cap . ,CAP))
      ;; and its last character, where partial(true) begins (3.56.0)
      (cond
-       ((== f stdout) (set coco_out_mid mid) (if (not cap) (set coco_err_mid mid))
-        (if cap (set coco_cap_lc lc) (set coco_out_lc lc)))
+       ((== f stdout) (set coco_out_mid mid) (set coco_err_mid mid) (set coco_out_lc lc))
        ((== f stderr) (set coco_err_mid mid) (if (not cap) (set coco_out_mid mid))
         (set coco_err_lc lc)))
-     (if (and (== f stdout) cap)
-         (set coco_cap_lp (coco_col_walk s 0 n coco_cap_lp 1)))
-     (if (or (== f stderr) (and (== f stdout) (not cap)))
+     (if (or (== f stderr) (== f stdout))
          (block
            (set coco_con_nb (+ coco_con_nb (cast i64 n)))
            (for ((size_t i . 0)) (< i n) ((++ i))
@@ -991,9 +988,9 @@
     ;; store's put may reach -- an index of the heap or of the store, set by
     ;; the walk's entry from the heap's length -- past which its term cannot
     ;; be a tree: the walk stops there, sets it 0, and its caller asks why.
-    ;; CYC_PUTS counts the cyclic terms a store took as their factors,
-    ;; `'$cyclic'(Template, [V1=T1, ...])': while it is 0 no reader looks
-    ;; for one (`coco_store_read', lib/kb.cicili)
+    ;; CYC_PUTS counts the terms this machine's puts gave a store as their
+    ;; factors, `'$cyclic'(Template, [V1=T1, ...])', which an assert refuses;
+    ;; what a reader asks is the store's (`attvs', lib/kb.cicili)
     (member size_t     wceil)
     (member size_t     cyc_puts)
     ;; `coco_compare''s countdown of the pairs of compounds it may meet
@@ -1427,7 +1424,10 @@
     ;; portray_attvar/1, 3 `{...}'; and the write's mode, for 1. The write names
     ;; its variables then (`coco_write_named_var'), so no other write asks
     (member int        wattr)
-    (member int        wattrm))
+    (member int        wattrm)
+    ;; the put in hand is a clause's, a tree that goes in whole (5.3.1,
+    ;; `coco_store_put_over'). Appended
+    (member int        pwhole))
 
   ;;; A growable character buffer. The writer builds text in one, the state
   ;;; serialiser builds an encoded machine in one, and the Zigurat backends
@@ -1435,6 +1435,22 @@
   ;;; are `non-copy' and own their storage through `letin', which is the right
   ;;; arrangement for a value and the wrong one for a scratch buffer passed
   ;;; down a recursion by pointer.
+  ;;; WHERE A TEXT STANDS (5.3.1): characters, the line, the column, bytes and
+  ;;; the last character, -1 none; and what a capture puts aside as it begins
+  (struct coco_outpos
+    (member i64 nc)
+    (member i64 nl)
+    (member i64 lp)
+    (member i64 nb)
+    (member i64 lc))
+  (struct coco_capst
+    (member coco_outpos pos)
+    (member coco_outpos red)
+    (member int redon)
+    (member int mid)
+    (member int cap)
+    (member int mem))
+
   (struct coco_strbuf
     (member char *  s)
     (member size_t  len)
@@ -1499,8 +1515,11 @@
   (decl) (func coco_out_away ((FILE * f) (int on)) (out int))
   (decl) (func coco_out_lastc ((FILE * f)) (out i64))
   (decl) (func coco_out_lastc_set ((FILE * f) (i64 c)))
-  (decl) (func coco_out_capture_begin () (out i64))
-  (decl) (func coco_out_capture_end ((i64 saved)))
+  (decl) (func coco_out_capture_begin ((coco_capst * s) (int mem)))
+  (decl) (func coco_out_capture_end ((coco_capst * s)))
+  (decl) (func coco_out_redirect ((int what) (coco_outpos * p)))
+  (decl) (func coco_out_note_console ((const char * s) (size_t n)))
+  (decl) (func coco_out_console_lastc () (out i64))
   (decl) (func coco_col_walk ((const char * s) (size_t from) (size_t to) (i64 col) (int mode)) (out i64))
   (decl) (func coco_utf8_get ((const char * s) (size_t n) (size_t * i)) (out i64))
   (decl) (func coco_utf8_enc ((char * u) (i64 cp)) (out int))
@@ -2658,10 +2677,17 @@
   ;;; a line is open on stdout is still the process's (`coco_out_mid'):
   ;;; nothing asks it of a capture.
   (thread-local) (var int coco_out_cap . 0)
-  ;;; and a capture's column, counted as the console's is (3.33.0): format's
-  ;;; column stops begin where with_output_to/2's text stands, as swipl's
-  ;;; begin where its memory stream's linepos stands
-  (thread-local) (var i64 coco_cap_lp . 0)
+  ;;; and where a capture's text stands, counted as the console's is (its column
+  ;;; 3.33.0, the rest 5.3.1): format's column stops begin where
+  ;;; with_output_to/2's text stands, as swipl's begin where its memory stream's
+  ;;; linepos stands, and line_position/2 of the current output says it
+  (thread-local) (var coco_outpos coco_cap_pos)
+  ;;; AND WHERE THE FILE STANDS THAT set_output/1 MADE STDOUT (5.3.1), which
+  ;;; library(stream) says as it moves fd 1 there and asks as it moves it back
+  ;;; (`coco_out_redirect'): what write/1 puts in it is counted there, and not
+  ;;; on the console, whose own count goes on for stderr
+  (static) (var int coco_red_on . 0)
+  (static) (var coco_outpos coco_red_pos)
 
   ;;; AND THE CONSOLE'S POSITION (3.19.0), what character_count/2,
   ;;; line_count/2 and line_position/2 answer for user_output and
@@ -2681,7 +2707,6 @@
   ;;; at its start as swipl's memory stream begins. -1 is none written yet.
   (static) (var i64 coco_out_lc . -1)
   (static) (var i64 coco_err_lc . -1)
-  (thread-local) (var i64 coco_cap_lc . -1)
 
   ;;; AND THIS THREAD'S OWN OUTPUT (3.64.1): a portray goal's capture in
   ;;; memory, where the thread's writes to stdout go while the goal runs --
@@ -2710,6 +2735,31 @@
   (func coco_cap_any () (out int)
         (return (code "__atomic_load_n(&coco_cap_live, __ATOMIC_RELAXED)")))
 
+  ;;; WHERE THIS THREAD'S STDOUT STANDS, or nil for the console's: its own
+  ;;; output's in memory, else the file's that set_output/1 made it, else a
+  ;;; capture's of fd 1 -- in which the file is one its goal set, as the capture
+  ;;; put the one before aside
+  (static)
+  (func coco_out_at () (out coco_outpos *)
+        (if (not (coco_cap_any)) (return nil))
+        (if (!= coco_out_tl nil) (return (aof coco_cap_pos)))
+        (if coco_red_on (return (aof coco_red_pos)))
+        (return (? coco_out_cap (aof coco_cap_pos) nil)))
+
+  (static)
+  (func coco_outpos_walk ((coco_outpos * p) (const char * s) (size_t n))
+        (set (-> p nb) (+ (-> p nb) (cast i64 n)))
+        (for ((size_t i . 0)) (< i n) ((++ i))
+          (let ((int c . #'(bitand (cast int (nth i s)) 255)))
+            (if (!= (bitand c 192) 128)
+                (block
+                  (set (-> p nc) (+ (-> p nc) 1))
+                  (cond ((== c 10) (set (-> p nl) (+ (-> p nl) 1)) (set (-> p lp) 0))
+                        ((== c 13) (set (-> p lp) 0))
+                        ((== c 9) (set (-> p lp) (+ (bitor (-> p lp) 7) 1)))
+                        ((== c 8) (if (> (-> p lp) 0) (set (-> p lp) (- (-> p lp) 1))))
+                        (#t (set (-> p lp) (+ (-> p lp) 1)))))))))
+
   ;;; F's last character, the code that ends S[0..N), N > 0, whose last byte
   ;;; is past ASCII (3.56.0): a byte that ends no UTF-8 character is U+DC00
   ;;; plus it, as the reader takes one. Out of line and cold, the note's
@@ -2725,19 +2775,43 @@
           (if (!= j n) (set c (+ 56320 (bitand (cast int (nth (- n 1) s)) 255))))
           (coco_out_lastc_set f c)))
 
-  ;;; the note while a capture runs somewhere: this thread's flag asked,
-  ;;; out of line (3.64.1, `coco-out-note-body' above)
+  ;;; the note while a capture runs somewhere, or a file is stdout: where
+  ;;; this thread's stands, out of line (3.64.1, `coco-out-note-body' above)
   (weak) (cold)
   (func coco_out_note_cap ((FILE * f) (const char * s) (size_t n))
-        (coco-out-note-body coco_out_cap))
+        (let ((coco_outpos * at . #'(coco_out_at)) (int other . 1))
+          (if (== at nil) (set other 0))
+          (if (and (== f stdout) (!= at nil))
+              (block
+                (set coco_out_mid (? (== (nth (- n 1) s) (cast char 10)) 0 1))
+                (coco_outpos_walk at s n)
+                (set (-> at lc) (bitand (cast i64 (nth (- n 1) s)) 255))
+                (if (< (nth (- n 1) s) 0) (coco_out_note_wide f s n))
+                (return)))
+          (coco-out-note-body other)))
 
   (func coco_out_note ((FILE * f) (const char * s) (size_t n))
         (if (or (== s nil) (== n 0)) (return))
         (if (coco_cap_any) (block (coco_out_note_cap f s n) (return)))
         (coco-out-note-body 0))
 
-  ;;; the console's position: characters, the line, the column and bytes
+  ;;; what user_output was given while a file is stdout (5.3.1): counted on the
+  ;;; console as stderr's is, its last character its own
+  (func coco_out_note_console ((const char * s) (size_t n))
+        (let ((i64 was . coco_err_lc))
+          (coco_out_note stderr s n)
+          (set coco_out_lc coco_err_lc)
+          (set coco_err_lc was)))
+  (func coco_out_console_lastc () (out i64) (return coco_out_lc))
+
+  ;;; the console's position: characters, the line, the column and bytes; or
+  ;;; the capture's this thread writes into (5.3.1)
   (func coco_out_where ((i64 * nc) (i64 * nl) (i64 * lp) (i64 * nb))
+        (let ((coco_outpos * at . #'(coco_out_at)))
+          (if (and (!= at nil) (== at (aof coco_cap_pos)))
+              (block (set (cof nc) (-> at nc)) (set (cof nl) (-> at nl))
+                     (set (cof lp) (-> at lp)) (set (cof nb) (-> at nb))
+                     (return))))
         (set (cof nc) coco_con_nc)
         (set (cof nl) coco_con_nl)
         (set (cof lp) coco_con_lp)
@@ -2746,7 +2820,27 @@
   ;;; and its column set, set_stream/2's line_position(N) of a standard
   ;;; stream (3.19.0, swipl's three share it)
   (func coco_out_set_column ((i64 lp))
-        (set coco_con_lp lp))
+        (let ((coco_outpos * at . #'(coco_out_at)))
+          (if (and (!= at nil) (== at (aof coco_cap_pos)))
+              (set (-> at lp) lp)
+            (set coco_con_lp lp))))
+
+  ;;; STDOUT IS A FILE NOW, which stands at P (WHAT 1), the console again, P where
+  ;;; the file stood (0), or P is asked where it stands (2): library(stream)'s
+  ;;; set_output/1 (5.3.1). Counted among the captures, so that a note asks
+  (func coco_out_redirect ((int what) (coco_outpos * p))
+        (cond
+          ((== what 1)
+           (set coco_red_pos (cof p))
+           (if (not coco_red_on) (coco_cap_count 1))
+           (set coco_red_on 1)
+           (set coco_out_mid (? (== (-> p lp) 0) 0 1)))
+          (coco_red_on
+           (set (cof p) coco_red_pos)
+           (if (== what 0)
+               (block (set coco_red_on 0)
+                      (set coco_out_mid coco_err_mid)
+                      (coco_cap_count -1))))))
 
   ;;; A WRITE OF THE CONSOLE THAT MAY WAIT IS A FOREIGN CALL (3.92.0). A
   ;;; pipe whose reader falls behind, a socket, a terminal held by ^S keep
@@ -2868,8 +2962,8 @@
   ;;; the column F stands at, where format's column stops begin (3.33.0):
   ;;; the console's, or stdout's in a capture
   (func coco_out_column ((FILE * f)) (out i64)
-        (if (and (== f stdout) (and (coco_cap_any) coco_out_cap)) (return coco_cap_lp))
-        (return coco_con_lp))
+        (let ((coco_outpos * at . #'(? (== f stdout) (coco_out_at) nil)))
+          (return (? (!= at nil) (-> at lp) coco_con_lp))))
 
   ;;; `~N' on F: a newline only when a line is open there
   (func coco_out_fresh ((FILE * f))
@@ -2879,57 +2973,63 @@
   ;;; or stderr), -1 none, and set: library(stream)'s write_term/3 begins
   ;;; its capture where its stream stands (3.56.0)
   (func coco_out_lastc ((FILE * f)) (out i64)
-        (if (and (== f stdout) (and (coco_cap_any) coco_out_cap)) (return coco_cap_lc))
+        (let ((coco_outpos * at . #'(? (== f stdout) (coco_out_at) nil)))
+          (if (!= at nil) (return (-> at lc))))
         (if (== f stdout) (return coco_out_lc))
         (if (== f stderr) (return coco_err_lc))
         (return -1))
 
   (func coco_out_lastc_set ((FILE * f) (i64 c))
-        (cond ((and (== f stdout) (and (coco_cap_any) coco_out_cap)) (set coco_cap_lc c))
-              ((== f stdout) (set coco_out_lc c))
-              ((== f stderr) (set coco_err_lc c))))
+        (let ((coco_outpos * at . #'(? (== f stdout) (coco_out_at) nil)))
+          (cond ((!= at nil) (set (-> at lc) c))
+                ((== f stdout) (set coco_out_lc c))
+                ((== f stderr) (set coco_err_lc c)))))
 
   ;;; a capture's start on this thread (with_output_to/2's of fd 1, a
-  ;;; portray goal's in memory): stdout's column starts at 0 and is its own
-  ;;; until the end, which gives back what the capture's start saved -- an
-  ;;; outer capture's column, or the console's as stderr left it -- and its
-  ;;; last character starts at none (3.56.0): bit 0 the line open, bit 1 an
-  ;;; outer capture, bits 2 to 23 the outer last character plus one, from
-  ;;; bit 24 the column
-  (func coco_out_capture_begin () (out i64)
-        (let ((i64 saved . #'(bitor (cast i64 (bitor coco_out_mid (<< coco_out_cap 1)))
-                                    (bitor (<< (bitand (+ coco_cap_lc 1) 4194303) 2)
-                                           (<< coco_cap_lp 24)))))
-          ;; counted in before the thread's state is set (3.64.1)
-          (coco_cap_count 1)
-          (set coco_out_cap 1)
-          (set coco_out_mid 0)
-          (set coco_cap_lp 0)
-          (set coco_cap_lc -1)
-          (return saved)))
+  ;;; portray goal's in memory, MEM): stdout stands at a text's beginning, its
+  ;;; first line, until the end, which gives back what S kept -- an
+  ;;; outer capture's place, or the console's as stderr left it, and the file
+  ;;; that set_output/1 had made stdout, where the capture is fd 1's (5.3.1)
+  (func coco_out_capture_begin ((coco_capst * s) (int mem))
+        (set (-> s pos) coco_cap_pos)
+        (set (-> s mid) coco_out_mid)
+        (set (-> s cap) coco_out_cap)
+        (set (-> s mem) mem)
+        (set (-> s redon) (? mem 0 coco_red_on))
+        ;; counted in before the thread's state is set (3.64.1)
+        (coco_cap_count 1)
+        (if (-> s redon)
+            (block (set (-> s red) coco_red_pos) (set coco_red_on 0)))
+        (set coco_out_cap 1)
+        (set coco_out_mid 0)
+        (set ($ coco_cap_pos nc) 0)
+        (set ($ coco_cap_pos nl) 1)
+        (set ($ coco_cap_pos lp) 0)
+        (set ($ coco_cap_pos nb) 0)
+        (set ($ coco_cap_pos lc) -1))
 
-  (func coco_out_capture_end ((i64 saved))
-        (set coco_out_cap (cast int (bitand (>> saved 1) 1)))
-        (set coco_out_mid (? coco_out_cap (cast int (bitand saved 1)) coco_err_mid))
-        (set coco_cap_lc (- (bitand (>> saved 2) 4194303) 1))
-        (set coco_cap_lp (>> saved 24))
+  (func coco_out_capture_end ((coco_capst * s))
+        (set coco_out_cap (-> s cap))
+        (set coco_cap_pos (-> s pos))
+        (if (-> s redon)
+            (block (set coco_red_pos (-> s red)) (set coco_red_on 1)))
+        (set coco_out_mid (? (or coco_out_cap (-> s redon)) (-> s mid) coco_err_mid))
         ;; and out once it is put back (3.64.1)
         (coco_cap_count -1))
 
   ;;; THIS THREAD'S CAPTURE PUT ASIDE (3.64.1) for a run that is no part of
   ;;; it -- a green task a nested wait runs on the waiter's thread, which
   ;;; writes to the console or to a capture of its own -- the FILE in *F
-  ;;; and the column in the answer, and given back after it
-  (func coco_out_own_take ((FILE ** f)) (out i64)
-        (let ((i64 saved . #'(coco_out_capture_begin)))
-          (set (cof f) coco_out_tl)
-          (set coco_out_tl nil)
-          (set coco_out_cap 0)
-          (return saved)))
+  ;;; and the place in S, and given back after it
+  (func coco_out_own_take ((FILE ** f) (coco_capst * s))
+        (coco_out_capture_begin s 1)
+        (set (cof f) coco_out_tl)
+        (set coco_out_tl nil)
+        (set coco_out_cap 0))
 
-  (func coco_out_own_give ((FILE * f) (i64 saved))
+  (func coco_out_own_give ((FILE * f) (coco_capst * s))
         (set coco_out_tl f)
-        (coco_out_capture_end saved))
+        (coco_out_capture_end s))
 
   ;;; THE COLUMN AFTER TEXT (3.33.0): S[FROM..TO) walked from COL, swipl's
   ;;; rules -- a character a column and a byte that continues one none, a

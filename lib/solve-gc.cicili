@@ -587,15 +587,40 @@
           ;; THE OLD VALUES `setarg/3' SAVED (1.12.0): a value entry's first
           ;; word names a cell only the trail knows, put back where it came
           ;; from if backtracking comes back past the entry. A global's
-          ;; sentinel (1.12.1) names none
-          (for ((size_t p . 0)) (and ok (< p (-> m trail_len))) ((++ p))
-            (let ((u64 v . #'(nth p (-> m trail))))
-              (if (!= (bitand v (coco-trail-pair)) 0)
-                  (block
-                   (if (and (== (coco-trail-tag v) 0) (< (coco-trail-cell v) n))
-                       (set ok (coco_gc_mark m bits (aof stk) (aof slen) (aof scap) texit
-                                             (aof nmarkers) (coco-trail-cell v))))
-                   (set p (+ p 1))))))
+          ;; sentinel (1.12.1) names none.
+          ;; OF SEVERAL WRITES TO ONE CELL BETWEEN TWO BARRIERS ONLY THE FIRST
+          ;; IS KEPT (5.3.1), as swipl's collector keeps it: backtracking
+          ;; comes back to a barrier and never between two, and puts the
+          ;; first one's value back last. The rest become a pair that says
+          ;; nothing -- a sentinel of no global, which an undo passes and the
+          ;; trail pass below drops -- and what they saved is no root. Kept
+          ;; whole, a loop of put_attr/3 or setarg/3 on one term under one
+          ;; choice point held every value it ever wrote
+          (let ((coco_varmap vm . '{ nil nil 0 0 0 }) (int vin . 0)
+                (size_t f . 0) (size_t seg . 0) (size_t was . 0))
+            (for ((size_t p . 0)) (and ok (< p (-> m trail_len))) ((++ p))
+              (let ((u64 v . #'(nth p (-> m trail))))
+                (if (!= (bitand v (coco-trail-pair)) 0)
+                    (block
+                     (if (and (== (coco-trail-tag v) 0) (== (coco-trail-tag (nth (+ p 1) (-> m trail))) 0))
+                         (let ((size_t a . #'(coco-trail-cell (nth (+ p 1) (-> m trail)))))
+                           (while (and (< f nbar) (<= (cof (nth f tmp)) p)) (set f (+ f 1)))
+                           (if (or (not vin) (!= seg f))
+                               (block (if vin (coco_varmap_give m (aof vm)))
+                                      (coco_varmap_take m (aof vm))
+                                      (set vin 1) (set seg f)))
+                           (if (coco_varmap_get (aof vm) a (aof was))
+                               (block (set (nth p (-> m trail)) (coco-trail-pair))
+                                      (set (nth (+ p 1) (-> m trail))
+                                           (bitor (<< (cast u64 1) 40) (coco-trail-pair))))
+                             (block
+                               (coco_varmap_put (aof vm) a a)
+                               (set ($ vm lost) 0)
+                               (if (< (coco-trail-cell v) n)
+                                   (set ok (coco_gc_mark m bits (aof stk) (aof slen) (aof scap) texit
+                                                         (aof nmarkers) (coco-trail-cell v))))))))
+                     (set p (+ p 1))))))
+            (if vin (coco_varmap_give m (aof vm))))
           (if (and ok (> nmarkers 0))
               (block (set fixed (cast (u64 *) (calloc (+ nw 1) (sizeof u64))))
                      (if (== fixed nil) (set ok 0))))

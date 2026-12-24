@@ -39,7 +39,7 @@
   (func coco_b_writeq ((coco_engine * e) (size_t g)) (out int)
         (let ((coco_strbuf b))
           (coco_sb_init (aof b))
-          (coco_write_mode (coco_m_machine e) (aof b) (coco_m_arg e g 0) 25 1)
+          (coco_write_mode (coco_m_machine e) (aof b) (coco_m_arg e g 0) (coco_write_bq (coco_m_machine e) 25) 1)
           (if (!= ($ b s) nil) (coco_out_puts stdout ($ b s)))
           (coco_sb_free (aof b))
           ;; a write that ran short of C stack (3.59.0), nothing of it out
@@ -3088,7 +3088,7 @@
   ;;; never `,' and `|' only as an infix of priority 0 or past 1000; of any
   ;;; length (3.34.1), so the table refuses one only when memory is refused.
   (static)
-  (func coco_b_op_name ((coco_engine * e) (size_t n) (i64 prec) (int type) (int kind))
+  (func coco_b_op_name ((coco_engine * e) (size_t n) (i64 prec) (int type) (int kind) (int local))
         (out int)
         (let ((const char * one . nil))
           (if (coco_m_is_var e n) (return (coco_m_instantiation_error e)))
@@ -3099,7 +3099,7 @@
           (if (and (== 0 (strcmp one "|"))
                    (or (!= kind 0) (and (!= prec 0) (< prec 1001))))
               (return (coco_m_permission_error e "create" "operator" n)))
-          (if (not (coco_op_define one (cast int prec) type kind))
+          (if (not (coco_op_define_as one (cast int prec) type kind local))
               (return (coco_m_resource_error e "memory")))
           (return 1)))
 
@@ -3115,8 +3115,13 @@
               (i64 prec . 0) (int type . 0) (int kind . 0) (int rc . 0)
               (const char * ts . nil)
               (size_t p . #'(coco_m_arg e g 0)) (size_t ty . #'(coco_m_arg e g 1))
-              (size_t nm . #'(coco_deref m (coco_m_arg e g 2)))
+              ;; Name's qualifiers off (5.3.1); a goal of a module's file, while
+              ;; the file is read, says what its directive op/3 says: an
+              ;; operator that stands is the file's own
+              (u64 mod . 0) (size_t nm . #'(coco_op_unqualify m (coco_m_arg e g 2) (aof mod)))
+              (int local . #'(? (and (> (-> m lreads) 0) (or (!= (-> m ssu_mod) 0) (coco_op_joined))) 1 0))
               (size_t budget . #'(-> m heap_len)))
+          (if (and (!= mod 0) (!= mod (-> m ssu_mod))) (set local 0))
 
           (if (coco_m_is_var e ty) (return (coco_m_instantiation_error e)))
           (set ts (coco_m_atom e ty))
@@ -3131,9 +3136,9 @@
 
           (if (coco_m_is_var e nm) (return (coco_m_instantiation_error e)))
           (if (and (coco_m_is_atom e nm) (not (coco_is_nil m nm)))
-              (return (coco_b_op_name e nm prec type kind)))
+              (return (coco_b_op_name e nm prec type kind local)))
           (while (and (coco_is_cons m nm) (> budget 0))
-            (set rc (coco_b_op_name e (coco_deref m (coco_arg m nm 0)) prec type kind))
+            (set rc (coco_b_op_name e (coco_deref m (coco_arg m nm 0)) prec type kind local))
             (if (!= rc 1) (return rc))
             (set budget (- budget 1))
             (set nm (coco_deref m (coco_arg m nm 1))))
@@ -3228,7 +3233,8 @@
                 (set t (coco_deref m (coco_arg m t 1))))))
           (return (? (coco_unify m c h) 1 0))))
 
-  ;;; '$op_spec'(P, T, N), current_op/3's checks, swipl's in its order
+  ;;; '$op_spec'(P, T, N0, N), current_op/3's checks, swipl's in its order;
+  ;;; N is N0 less its qualifiers (5.3.1)
   ;;; (3.0.0): N unbound or an atom (type_error(atom, N)), P unbound or an
   ;;; integer (type_error(integer, P)) of 1 to 1200 (0 since 3.47.0: an
   ;;; operator a priority of 0 removes is no operator)
@@ -3238,7 +3244,8 @@
   ;;; a wrong one failed.
   (func coco_b_op_spec ((coco_engine * e) (size_t g)) (out int)
         (let ((size_t p . #'(coco_m_arg e g 0)) (size_t t . #'(coco_m_arg e g 1))
-              (size_t n . #'(coco_m_arg e g 2)) (i64 v . 0) (const char * ts . nil))
+              (u64 mod . 0) (size_t n . #'(coco_op_unqualify (coco_m_machine e) (coco_m_arg e g 2) (aof mod)))
+              (i64 v . 0) (const char * ts . nil))
           (if (and (not (coco_m_is_var e n)) (not (coco_m_is_atom e n)))
               (return (coco_m_type_error e "atom" n)))
           (if (not (coco_m_is_var e p))
@@ -3256,7 +3263,7 @@
                                                   (or (== 0 (strcmp ts "xf"))
                                                       (== 0 (strcmp ts "yf")))))))))
                          (return (coco_m_domain_error e "operator_specifier" t)))))
-          (return 1)))
+          (return (coco_m_unify e (coco_m_arg e g 3) n))))
 
   ;;; '$cp_spec'(Spec, PI), current_predicate/1's checks, swipl's (3.0.0):
   ;;; Spec unbound, or Name/Arity with Name unbound or an atom and Arity
