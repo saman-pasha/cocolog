@@ -451,12 +451,17 @@
         (return (? (coco_unify (-> e m) (coco_arg (-> e m) g 0) (coco_arg (-> e m) g 1)) 1 0)))
 
   ;;; `\=' must leave nothing behind: it unifies to find out, then unbinds
-  ;;; whatever that did. The trail mark is the whole implementation.
+  ;;; whatever that did. The trail mark is the whole implementation. ONE THAT
+  ;;; BOUND AN ATTRIBUTED VARIABLE asks its hooks too, as swipl's (5.2.0:
+  ;;; `dif(X, a), X \= a' holds): that is `\+ A = B', which the walk's road
+  ;;; calls (`coco_tab_step', `wop' 7).
   (func coco_bi_not_unify ((coco_engine * e) (size_t g)) (out int)
         (let ((coco_machine * m . #'(-> e m))
               (size_t tmark . #'($ (cof (-> e m)) trail_len))
               (int r))
           (set r (coco_unify m (coco_arg m g 0) (coco_arg m g 1)))
+          (if (and r (-> m natt) (coco_att_bound m tmark))
+              (block (coco_undo_to m tmark) (set (-> m wop) 7) (return -2)))
           (coco_undo_to m tmark)
           (return (? r 0 1))))
 

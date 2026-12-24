@@ -36,6 +36,7 @@ flow_test(compound, 1).
 flow_test(callable, 1).
 flow_test(is_list, 1).
 flow_test(ground, 1).
+flow_test(attvar, 1).
 flow_test(is_dict, 1).
 flow_test(is_dict, 2).
 flow_test(acyclic_term, 1).
@@ -91,6 +92,16 @@ flow_mode('=..', 2, ['+', '-'], det).
 flow_mode('=..', 2, ['-', '+'], det).
 flow_mode(copy_term, 2, ['+', '-'], det).
 flow_mode(term_variables, 2, ['+', '-'], det).
+%% attributed variables (5.2.0); attvar/1 is a test, above
+flow_mode(copy_term_nat, 2, ['+', '-'], det).
+flow_mode(term_attvars, 2, ['+', '-'], det).
+flow_mode(put_attr, 3, ['-', '+', '?'], det).
+flow_mode(get_attr, 3, ['?', '+', '?'], semidet).
+flow_mode(del_attr, 2, ['?', '+'], det).
+flow_mode(get_attrs, 2, ['?', '?'], semidet).
+flow_mode(put_attrs, 2, ['-', '+'], det).
+flow_mode(del_attrs, 1, ['?'], det).
+flow_mode(nonground, 2, ['+', '?'], semidet).
 %% swipl's (3.68.0): the list's tail given, and the variables met once
 flow_mode(term_variables, 3, ['+', '-', '?'], det).
 flow_mode(term_singletons, 2, ['+', '-'], det).

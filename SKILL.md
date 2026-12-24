@@ -119,7 +119,8 @@ SWI-Prolog programmer expects. The first four are the ones that bite a port.
 | `K == dynamic -> A ; B`, `X = table, G`, `Op = - ^ Y` | a syntax error, as in swipl: a prefix operator's atom before an infix operator | brackets: `(dynamic)`, `(table)`, `(-)`. The atoms: `dynamic discontiguous initialization meta_predicate module_transparent multifile public table thread_initialization thread_local volatile`, `\+`, `-`, `+`, `\` |
 | `open/3`, `read/1`, `write/2`, `nl/1`, `tab/2`, `read_term/2` | library(stream)'s, which a first call loads (3.66.0), as swipl's autoloader would; not in a green task or a thread while it is not loaded: there the call is an unknown procedure | nothing, in a program with no threads. With threads or green tasks: `:- use_module(library(stream)).` at the file's head, before they start. Without the library: `format/3` with a sink (`atom(A)`, `codes(Cs)`, `string(S)`), `with_output_to/2`, `read_file_to_codes/2`, `write_file_from_codes/2`, `term_to_atom/2`, `read_term_from_atom/3` |
 | `tcp_connect/2`, `proc_run/4` | unknown until its module is loaded: a first call loads library(stream), library(thread), library(signal), library(sort) and, since 4.10.0, library(option), library(gensym), library(strings), library(debug) and, since 5.0.0, library(dicts) alone (`thread_create/2`, `predsort/3` and `option/2` among them), and `shell/1,2` is built in | `:- use_module(library(tcp)).`, `library(process)` (`sh/1`, `proc_run/4`) (§4) |
-| `freeze/2`, `dif/2`, `when/2`, attributed variables, `recorda/2`, a postfix operator | not there, on purpose: an existence error stops a port where a near-copy would differ in silence. `op(200, xf, f)` is a domain error | write it out: `msort/2` or `sort/4`, `must_be/2`, `X is random(N)` |
+| `freeze/2`, `dif/2`, `when/2`, `put_attr/3`, `library(clpfd)` | swipl's, since 5.2.0: a first call of the first three loads them, `library(clpfd)` is `use_module`d. An integer past 64 bits raises where swipl's constraint goes on with a bignum. Attributes do not go through a channel, a thread's goal or an assert | put the constraints before the search, and `label/1` last. A goal that still waits at a query's end is said by the toplevel, `copy_term/3` or `frozen/2`, not by `print/1` |
+| `recorda/2`, `recorded/2` | not there: an existence error stops a port where a near-copy would differ in silence | facts under `assertz/1` |
 | `X = P.name`, `P.put(age, 42)`, `person{name: ann}` | swipl's dicts, since 5.0.0. A dot is a call made BEFORE the goal it stands in, so one of a variable no goal has bound yet is an instantiation error, and one in findall/3's template is called before the search | write the dot after the goal that binds the dict: `findall(T, ( order(O), T = O.total ), Ts)`. For data from outside, `get_dict/3` fails where the dot raises |
 | `call_with_inference_limit/3` | swipl's since 3.73.0: raises inside the goal, once, and keeps its choice points; what it counts is cocolog's count (an `is/2` and a meta-called control construct are inferences here) | give the limit room. `call_limited(G, Limit, R)` stops the goal's own search instead and commits to the first solution, R `true` or `inference_limit_exceeded`; `call_metered(G, Limit, Used, R)` also says what G spent |
 | `current_prolog_flag(F, V)` of any flag | twenty of swipl's answer, and `exit_status` once a halt has begun; any other of swipl's own fails, and `set_prolog_flag/2` of one is `existence_error(prolog_flag, F)`. A flag of the program's own is made by `set_prolog_flag/2` or `create_prolog_flag/3`, as in swipl (4.10.0) | do not branch on swipl's flags; state that changes is `nb_setval/2`'s, or `flag/3`'s |
@@ -731,7 +732,7 @@ make lint FILES=FILE.pl
 ```
 port.pl:3:1 HARD N1 `json_parse/2' is library(json)'s, whose file has no module/2: your clauses JOIN the library's in one predicate ...
     fix: prefix it ...
-port.pl:5:9 HARD S1 [X3] Deliberately absent so ported code errors instead of silently differing ...
+port.pl:5:9 HARD S1 [P1] a flag of swipl's that does not answer ...
 cocolint: 2 HARD, 1 WARN over 1 file(s)
 ```
 
@@ -739,7 +740,7 @@ cocolint: 2 HARD, 1 WARN over 1 file(s)
 |---|---|
 | N1, N3 | a head that joins the clauses of a library file with no `module/2`; a head that is a control construct |
 | N5 | a library's name defined in a file with `module/2` that does not export it (`append/3`): the module's own in swipl, every file's here |
-| S1 | a banned form of the dialect card: `error(T, context(_, _))`, `'[\|]'`, `freeze/2` and its kin, a flag that does not answer |
+| S1 | a banned form of the dialect card: `error(T, context(_, _))`, `'[\|]'`, a flag that does not answer |
 | T1, Z1 | `use_module` of a tier-1 library; a clause too long for a page |
 | U1 | an acknowledgement that excuses nothing |
 

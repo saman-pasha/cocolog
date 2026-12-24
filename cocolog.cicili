@@ -266,6 +266,7 @@
   (import "./lib/builtins-time.cicili")
   (import "./lib/builtins-dict.cicili")
   (import "./lib/builtins-table.cicili")
+  (import "./lib/builtins-attv.cicili")
   (import "./lib/builtins-db.cicili")
   ;; the names cocolog's own modules are loaded for on a first call, a
   ;; table library.cicili's autoload reads (3.66.0)
@@ -294,7 +295,7 @@
   (decl-lists)  (impl-lists)
   (decl-apply)  (impl-apply)
   (decl-builtins) (impl-builtins) (impl-builtins-format) (impl-builtins-time)
-                  (impl-builtins-dict) (impl-builtins-table) (impl-builtins-db)
+                  (impl-builtins-dict) (impl-builtins-table) (impl-builtins-attv) (impl-builtins-db)
   ;; the library loader sits above the module layer it registers into
   (decl-library) (impl-library)
   ;; ...and the half that needs an engine comes after there is one
@@ -507,7 +508,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "5.1.0"))
+  (func coco_version_text () (out const char *) (return "5.2.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -1641,6 +1642,43 @@
                  (set printed (+ printed 1))))))
           (return printed)))
 
+  ;;; WHAT WAITS ON THE QUERY'S VARIABLES (5.2.0), after the bindings, as swipl's
+  ;;; toplevel says it: `dif(X, a)', each goal in the query's names. Found by
+  ;;; library(attvar)'s '$residual_goals'/2 in a search of its own, which is undone;
+  ;;; nothing is asked of a machine that has had no attributed variable. PRINTED is
+  ;;; how many bindings were said; answers that and the goals
+  (func repl_residuals ((coco_engine * e) (coco_reader * r) (int printed)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t l . 0) (size_t * vs . nil) (size_t n . 0) (size_t gs . 0)
+              (size_t tm . #'(-> (-> e m) trail_len)) (size_t hm . #'(-> (-> e m) heap_len)) (coco_engine sub))
+          (if (not (-> m natt)) (return printed))
+          (set l (coco_new_nil m))
+          (for ((size_t i . #'(-> r nvars))) (> i 0) ((-- i))
+            (if (!= 0 (strcmp (nth (- i 1) (-> r var_names)) "_"))
+                (set l (coco_cons m (nth (- i 1) (-> r var_cells)) l))))
+          (coco_attvars m l (aof vs) (aof n))
+          (free vs)
+          (if (> n 0)
+              (block
+                (set gs (coco_new_var m))
+                (coco_engine_init (aof sub) m (-> e st))
+                (coco_engine_ask (aof sub) (coco_make2 m "$residual_goals" l gs))
+                (if (== 1 (coco_engine_next (aof sub)))
+                    (let ((size_t c . #'(coco_deref m gs)))
+                      (while (coco_is_cons m c)
+                        (let ((coco_strbuf vb))
+                          (coco_sb_init (aof vb))
+                          (coco_write_term m (aof vb) (coco_arg m c 0) 1 0)
+                          (if (> printed 0) (printf ",\n"))
+                          (if (!= ($ vb s) nil) (repl_print_value r m ($ vb s)))
+                          (coco_sb_free (aof vb)))
+                        (set printed (+ printed 1))
+                        (set c (coco_deref m (coco_arg m c 1))))))
+                (coco_engine_cut (aof sub))
+                (coco_engine_free (aof sub))))
+          (coco_undo_to m tm)
+          (set (-> m heap_len) hm)
+          (return printed)))
+
   ;;; T into B, each of the reader's variables under the name the query
   ;;; gave it, as the writer's `variable_names' options do (lib/kb-consult's
   ;;; `coco_cwc_say' sets it the same way).
@@ -1931,7 +1969,7 @@
                                    (printf "false.\n"))
                                  (set stop 1))
                                 (#t
-                                 (if (== (repl_bindings (aof e) (aof r)) 0)
+                                 (if (== (repl_residuals (aof e) (aof r) (repl_bindings (aof e) (aof r))) 0)
                                      (printf "true"))
                                  (if (== ($ e nchoices) 0)
                                      ;; determinate: nothing to go back to

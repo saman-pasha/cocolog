@@ -15,7 +15,8 @@
 %% library(thread) (thread_create/2, the mutexes) and library(signal)
 %% (on_signal/3). Every public name of each, its helpers too: a call of one
 %% loads the module, as a use_module/1 of it at the file's top would have.
-%% `$' names are left out, as a program calls none of them.
+%% `$' names are left out, as a program calls none of them -- but for a
+%% library's export, `$wakeup'/1, which the engine calls (5.2.0, library(attvar)).
 %%
 %% AND swipl's LIBRARIES IN PROLOG THAT COCOLOG KEEPS IN lib/swipl AND
 %% READS WHEN A PROGRAM ASKS (3.76.0): library(sort) is swipl's own file,
@@ -30,7 +31,7 @@
 %% table to what this writes.
 
 at_modules([signal, stream, thread]).
-at_libraries([sort, random, option, dicts, gensym, debug, strings, tabling]).
+at_libraries([sort, random, option, dicts, gensym, debug, strings, tabling, attvar, dif, when]).
 
 at_main :-
     at_modules(Mods),
@@ -44,7 +45,7 @@ at_main :-
               ),
               member(K, Keys),
               at_key(K, N, A),
-              \+ sub_atom(N, 0, _, _, '$')
+              \+ ( memberchk(M, Mods), sub_atom(N, 0, _, _, '$') )
             ),
             Rows0),
     sort(Rows0, Rows),

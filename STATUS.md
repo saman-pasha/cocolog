@@ -5,8 +5,8 @@ again rather than to look finished.
 
 ## Done and tested
 
-`make test` ends `red: 0` over **84 case lines** — seven `.cicili` binaries
-and seventy-seven Prolog scripts, each line with its seconds. The database
+`make test` ends `red: 0` over **85 case lines** — seven `.cicili` binaries
+and seventy-eight Prolog scripts, each line with its seconds. The database
 suites **skip** rather than fail when there is no server, because "no server
 here" and "the backend is wrong" are different findings, so **count the
 SKIPs**: `red: 0` is printed over a run where nothing happened just as
@@ -28632,6 +28632,54 @@ promoted, and that stops the old primary. One that does not answer stops the com
 
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
+
+## Attributed variables, and library(clpfd) (5.2.0)
+
+**A GOAL THAT WAITS FOR A VARIABLE.** `freeze/2`, `dif/2`, `when/2`, `frozen/2`, `copy_term/3` and `call_residue_vars/2`
+are swipl's, over attributed variables: `put_attr/3`, `get_attr/3`, `del_attr/2`, `attvar/1`, `term_attvars/2`,
+`copy_term_nat/2` and the rest, with a module's four hooks, `attr_unify_hook/2`, `attribute_goals//1`,
+`attr_portray_hook/2` and `project_attributes/2`. dif.pl and when.pl are swipl's files; a first call loads them. The
+toplevel says what still waits after an answer, and `write_term/2`'s `attributes(A)` does what A says.
+
+**CONSTRAINTS OVER INTEGERS.** `library(clpfd)`, swipl's file of 7 903 lines, unmodified, in 0.09 s. SEND+MORE=MONEY, a
+sudoku, queens, `all_distinct/1`, `automaton/3`, `cumulative/2`, reification and labelling answer as in swipl 9.0.4, to
+the letter, the goals that are left included. An integer here has 64 bits: a constraint that passes them raises
+`evaluation_error(int_overflow)` where swipl goes on with a bignum.
+
+**HOW** (lib/term-walk.cicili, lib/builtins-attv.cicili, library/attvar.pl). An attributed variable is the first argument
+of a compound `'$att'(V, Atts)` on the heap, the variable's own cell, unbound, right after the header. Nothing else says
+that it is one, so backtracking, the collector and a frozen machine need no table beside the heap. A machine that has
+made one watches its trail: each push goes the slow way and stops the engine at its next step, which reads what was bound
+since it last looked and calls the hooks ahead of the goal it would take. **A program that has none runs 5.1.0's
+instructions.**
+
+What library(clpfd) asked for besides, each swipl's:
+
+- **An operator in a module's export list** is declared where the module is loaded. Through 5.1.0 the list was not read.
+- **An operator that stood already and that a module's file declares otherwise is that file's alone.** The table is the
+  process's, and clpfd's own `=>` at 800 made the rules of every library read after it conjunctions.
+- **`exception/3`**, asked where a global is read that nobody set; **`module_property/2`**; `Name//Arity` in
+  current_predicate/1; a list in the list that term_expansion/2 gives.
+- **A closure of the library's own is its own** though the program has a predicate of the name: `call(What, X)`,
+  `maplist(maplist(clear_parent), Ls)`, `maplist(call, Goals)`. A program that defines all 450 of clpfd's helper names
+  gets the answers it gets without them.
+
+**A FROZEN MACHINE CARRIES ITS GLOBALS**, b_setval/2's and those of nb_setval/2 that a goal of the query set. Through 5.1.0
+neither came with it, and nb_getval/2 raised after a turn's end. library(clpfd) keeps what is still to be asked in one,
+and makes it empty where there is none: six queens, a turn every 5 000 inferences, had 228 answers before this. There are 4.
+
+FOUND ON THE WAY, in the first builds of this release: a turn that ended between a binding and its hooks collected the
+heap, and the hooks were never called (test/attvar.pl, a turn every 7 inferences).
+
+What is not swipl's is in COMPAT.md; what is left, in NOTDONE.md. cocolint's rule X3 is gone: the card has 19 rows.
+
+CHECKED. test/files/attvar.pl (179 lines), clpfd.pl (122), clpfd_names.pl and module_ops.pl, by both systems, byte for
+byte. test/attvar.pl (new), 31 checks: 85 sets of random constraints against every value tried; the same programs under a
+collection every 2000 cells, through a freeze at each, going on from its form, without environments, traced; machines
+stopped every 7, 60 and 2000 inferences; threads, tasks, a second process, the toplevel. Lessons 66 and 67. The times
+beside swipl 9.0.4, one run each: a hundred SEND+MORE 0.09 s (0.06), all 92 of eight queens 0.07 (0.03), forty queens 0.08
+(0.05), twenty sudokus 0.41 (0.29). The untraced engine runs 5.1.0's instructions (`tools/flow/zero.sh`: naive reverse
+0.000 %, queens +0.001 %, lookup +0.015 %); a start runs 0.8 % more, 40.2 million.
 
 ## Tabling, and delimited continuations (5.1.0)
 

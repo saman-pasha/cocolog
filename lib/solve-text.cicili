@@ -512,7 +512,7 @@
             ;; a copy refused its memory writes nothing into T: the run ends
             ;; `out of memory', as every growth refused outright ends it
             (if (and (not linked) (coco-tag-is FUN (nth v (-> m heap))))
-                (block (set v (coco_copy m v))
+                (block (set v (coco_copy_att m v))
                        (if (-> m oom) (return 0))))
             (let ((u64 nw . #'(coco_setarg_word m v)))
               (if (-> m oom) (return 0))
@@ -632,7 +632,7 @@
 
   (func coco_bi_copy_term ((coco_engine * e) (size_t g)) (out int)
         (let ((coco_machine * m . #'(-> e m))
-              (size_t c . #'(coco_copy (-> e m) (coco_arg (-> e m) g 0))))
+              (size_t c . #'(coco_copy_att (-> e m) (coco_arg (-> e m) g 0))))
           (return (? (coco_unify m (coco_arg m g 1) c) 1 0))))
 
   ;;; ---- atoms and text ----

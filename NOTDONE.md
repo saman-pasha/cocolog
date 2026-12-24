@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 5.1.0, 2026-12-24.
+As of cocolog 5.2.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -60,8 +60,20 @@ that entry has the detail.
   - A machine that is filling a table gives no part of its search away to a split,
     and an evaluation holds its tables in memory: nothing puts them on a disk but a
     turn's end.
-- **Attributed variables**, and `freeze/2`, `dif/2` and `when/2` with them; and the
-  recorded database (`recorda/2,3`, `recorded/2,3`, `erase/1`).
+- **What attributed variables do not do yet** (5.2.0).
+  - An attribute stops at a text: a channel, a green task's or a thread's goal and answer.
+    swipl's message queue and `thread_create/2` carry them. Send what waits as goals
+    (`copy_term/3`).
+  - `subsumes_term/2` answers without the hooks of what it would bind.
+  - `library(clpfd)` works on 64 bits, and `library(clpb)`, `library(chr)` and `library(clpr)`
+    are not carried. swipl's clpb.pl shares six names with clpfd.pl, and here a
+    program that loads both would have the clauses of each in one predicate.
+  - A closure that library(clpfd) builds at run time (`G =.. [F, X], call(G)`) is the
+    program's predicate where the program has one of the name.
+- **The recorded database** (`recorda/2,3`, `recorded/2,3`, `erase/1`).
+- **An operator that a module's file declares and does not export** (5.2.0) is everybody's, as
+  through 5.1.0, unless it stood already. swipl's is gone when the file's text is read. A
+  program's module that a cocolog of today reads may count on it.
 - **Options of read_term/2 that are taken and have no effect**: `back_quotes(B)`,
   `cycles(B)`, `dotlists(B)`.
 - **What libcocolog does not do** (4.9.0; libswipl does).

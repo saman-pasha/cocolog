@@ -1397,7 +1397,24 @@
     ;; the walks of before; and the machine's tables, a `coco_tables *', null
     ;; until a tabled predicate is called. Appended.
     (member int        wop)
-    (member void *     tbl))
+    (member void *     tbl)
+    ;; ATTRIBUTED VARIABLES (5.2.0, `coco_attvar' in lib/term-walk.cicili).
+    ;; NATT 1 once the machine has had one: the trail is WATCHED from then on --
+    ;; `trail_cap' 0 and its room in TCAP, so that each push takes the growth's
+    ;; road (`coco_trail_watched') -- and no push asks anything before it. TSEEN
+    ;; is the trail's length when the engine last looked for attributed variables
+    ;; bound since, WPEND 1 while there is something to look for, and ATTF the
+    ;; functor of `'$att'(Var, Attributes)' plus one. Appended.
+    (member int        natt)
+    (member int        wpend)
+    (member size_t     tcap)
+    (member size_t     tseen)
+    (member u64        attf)
+    ;; how write_term/2 says a variable's attributes, 0 not: 1 written, 2 by
+    ;; portray_attvar/1, 3 `{...}'; and the write's mode, for 1. The write names
+    ;; its variables then (`coco_write_named_var'), so no other write asks
+    (member int        wattr)
+    (member int        wattrm))
 
   ;;; A growable character buffer. The writer builds text in one, the state
   ;;; serialiser builds an encoded machine in one, and the Zigurat backends
@@ -1799,6 +1816,21 @@
 
   ;; a fresh copy of T with fresh variables, pushed on the heap
   (decl) (func coco_copy ((coco_machine * m) (size_t t)) (out size_t))
+  ;; attributed variables (5.2.0, lib/term-walk.cicili): the watch begun; whether
+  ;; the cell V is the variable of an `'$att'(Var, Attributes)'; whether T is
+  ;; an unbound one that has attributes, and what they are; attributes given to
+  ;; the plain unbound V; those a term holds, through their attributes too; a term
+  ;; with its attributes beside it and that term's copy made whole again; and the
+  ;; copy of both
+  (decl) (func coco_att_watch ((coco_machine * m)))
+  (decl) (func coco_att_at ((coco_machine * m) (size_t v)) (out int))
+  (decl) (func coco_attvar ((coco_machine * m) (size_t t)) (out int))
+  (decl) (func coco_att_value ((coco_machine * m) (size_t v)) (out size_t))
+  (decl) (func coco_att_new ((coco_machine * m) (size_t v) (size_t atts) (int trailed)) (out int))
+  (decl) (func coco_attvars ((coco_machine * m) (size_t t) (size_t ** vs) (size_t * n)) (out int))
+  (decl) (func coco_att_wrap ((coco_machine * m) (size_t t)) (out size_t))
+  (decl) (func coco_att_unwrap ((coco_machine * m) (size_t t)) (out size_t))
+  (decl) (func coco_copy_att ((coco_machine * m) (size_t t)) (out size_t))
   ;; is T free of cycles? 1 yes, 0 no (`X = f(X)'), -1 no memory to say
   (decl) (func coco_acyclic ((coco_machine * m) (size_t t)) (out int))
   ;; cyclic T in factors, NAME(Template, [V1=T1, ...]) on the heap, the
@@ -1906,9 +1938,28 @@
           (coco-room-cap lc need ncap (cof over))
           (return ncap)))
 
+  (decl) (func coco_grow_slow ((coco_machine * m) (void ** buf) (size_t * cap) (size_t need) (size_t esize)) (out int))
+  ;;; A PUSH ON A WATCHED TRAIL (5.2.0): the machine has attributed variables, and
+  ;;; its trail says it has no room so that every push comes here. What is pushed
+  ;;; may be the binding of one: the engine running on the machine looks at its
+  ;;; next step (`halted' 130, `coco_halted_step'), from the lowest the trail has
+  ;;; stood at since it last looked. The room is TCAP's.
+  (weak) (cold)
+  (func coco_trail_watched ((coco_machine * m) (size_t need)) (out int)
+        (if (< (-> m trail_len) (-> m tseen)) (set (-> m tseen) (-> m trail_len)))
+        (set (-> m wpend) 1)
+        (if (> need (-> m tcap))
+            (if (not (coco_grow_slow m (cast (void **) (aof (-> m trail))) (aof (-> m tcap)) need (sizeof u64)))
+                (return 0)))
+        ;; a stop asked for already is the stop; it looks for itself (`wpend')
+        (if (!= (-> m haltp) nil)
+            (if (== (cof (-> m haltp)) 0) (set (cof (-> m haltp)) 130)))
+        (return 1))
+
   (weak) (cold)
   (func coco_grow_slow ((coco_machine * m) (void ** buf) (size_t * cap) (size_t need) (size_t esize))
         (out int)
+        (if (and (-> m natt) (== cap (aof (-> m trail_cap)))) (return (coco_trail_watched m need)))
         (let ((size_t ncap . #'(? (== (cof cap) 0) 64 (cof cap)))
               (void * nbuf) (int over . 0))
           (while (< ncap need) (set ncap (* ncap 2)))

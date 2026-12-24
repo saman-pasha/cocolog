@@ -650,6 +650,14 @@ ix_capability('a recursion that ends, and answers kept',
               [table, tabling, memo, memoize, 'left recursion', 'cached answers', 'dynamic programming',
                'shortest path', 'transitive closure', 'fixed point', continuation, 'effect handler', reset, shift],
               [tabling], ['tier-2 library'], local).
+ix_capability('a goal that waits for a variable',
+              [freeze, dif, when, coroutine, 'delayed goal', suspend, 'attributed variable', put_attr, attr_unify_hook,
+               lazy, 'constraint solver'],
+              [attvar, dif, when], ['tier-2 library'], local).
+ix_capability('constraints over integers',
+              [clpfd, 'finite domain', constraint, puzzle, sudoku, queens, schedule, scheduling, timetable, optimize,
+               'integer equation', labeling, all_different, knapsack],
+              [clpfd], ['tier-2 library'], local).
 ix_capability('a file as a stream', [stream, 'read a file', 'write a file', bytes, binary,
                                      'line by line', stdin, stdout, 'read term', 'write term', seek],
               [stream], ['self-checking program'], local).

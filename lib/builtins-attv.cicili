@@ -1,0 +1,296 @@
+;;;; cocolog -- attributed variables: the predicates
+;;;
+;;; A PIECE OF THE BUILTINS MODULE (5.2.0), emitted by cocolog.cicili after
+;;; builtins-table and before builtins-db; the rows are lib/builtins.cicili's.
+;;; What an attributed variable is on the heap is lib/term-walk.cicili's
+;;; (`coco_att_new'), and who calls the hooks lib/solve-loop.cicili's
+;;; (`coco_att_settle'). swipl 9.0.4's pl-attvar.c; its Prolog half
+;;; (boot/attvar.pl) is library/attvar.pl.
+;;;
+;;;     attvar(@T)
+;;;     put_attr(-V, +Name, +Value), get_attr(-V, +Name, -Value), del_attr(-V, +Name)
+;;;     get_attrs(-V, -Atts), put_attrs(-V, +Atts), del_attrs(-V)    att(Name, Value, Rest)
+;;;     term_attvars(@T, -Vars)            through the attributes too
+;;;     nonground(@T, -V), copy_term_nat(@T, -C)
+;;;     '$freeze'(-V, +Goal), '$suspend'(-V, +Name, +Goal)     library(attvar)'s, library(when)'s
+;;;     '$eval_when_condition'(+C, -Simpler)
+;;;     '$att_beside'(@T, -W)              T and its attributes as one term of plain variables
+;;;     '$attvars_since'(+Mark, -Vars)     those made or given attributes above Mark
+
+(generic impl-builtins-attv
+  ()
+
+  ;;; the attributes ATTS written for the attributed or plain V, undone by
+  ;;; backtracking: 1, or 0 where there was no memory
+  (static)
+  (func coco_ab_put ((coco_machine * m) (size_t v) (size_t atts)) (out int)
+        (set v (coco_deref m v))
+        (if (not (coco_att_at m v)) (return (coco_att_new m v atts 1)))
+        (let ((size_t a . #'(+ v 1)) (size_t s . 0) (u64 w . 0))
+          (set atts (coco_deref m atts))
+          (set w (nth atts (-> m heap)))
+          (if (not (or (coco-tag-is REF w) (coco-tag-is FUN w))) (set atts (coco_push m w)))
+          (set s (coco_push m (nth a (-> m heap))))
+          (if (or (-> m oom) (not (coco_trail_pair m s a))) (return 0))
+          (set (nth a (-> m heap)) (coco-cell REF atts))
+          (return 1)))
+
+  ;;; the attributes of V as they stand, or `[]'
+  (static)
+  (func coco_ab_atts ((coco_machine * m) (size_t v)) (out size_t)
+        (set v (coco_deref m v))
+        (return (? (coco_attvar m v) (coco_att_value m v) (coco_new_nil m))))
+
+  ;;; the cell of ATTS, a chain of att(Name, Value, Rest), that is NAME's, or 0 for
+  ;;; none: the heap's first cell is the goal's, older than any attribute
+  (static)
+  (func coco_ab_find ((coco_machine * m) (size_t atts) (u64 name)) (out size_t)
+        (set atts (coco_deref m atts))
+        (while (and (coco-tag-is FUN (nth atts (-> m heap))) (== (coco_arity m atts) 3))
+          (let ((size_t n . #'(coco_deref m (coco_arg m atts 0))))
+            (if (and (coco-tag-is ATOM (nth n (-> m heap))) (== (coco_name_of m n) name)) (return atts)))
+          (set atts (coco_deref m (coco_arg m atts 2))))
+        (return 0))
+
+  (static)
+  (func coco_ab_att ((coco_machine * m) (size_t name) (size_t value) (size_t rest)) (out size_t)
+        (let ((size_t xs [3]))
+          (set (nth 0 xs) name) (set (nth 1 xs) value) (set (nth 2 xs) rest)
+          (return (coco_make m "att" 3 xs))))
+
+  ;;; ATTS with NAME's value VALUE, in its place or at the end; or, with VALUE the
+  ;;; cell -1, without NAME. The chain up to there is made again and what follows
+  ;;; it shared
+  (static)
+  (func coco_ab_with ((coco_machine * m) (size_t atts) (size_t name) (size_t value)) (out size_t)
+        (let ((size_t * ns . nil) (size_t n . 0) (size_t c . 0) (int ok . 1)
+              (u64 id . #'(coco_name_of m (coco_deref m name))) (size_t r . 0) (int found . 0))
+          (set atts (coco_deref m atts))
+          (while (and ok (and (not found) (coco-tag-is FUN (nth atts (-> m heap)))))
+            (let ((size_t k . #'(coco_deref m (coco_arg m atts 0))))
+              (if (and (coco-tag-is ATOM (nth k (-> m heap))) (== (coco_name_of m k) id))
+                  (set found 1)
+                (set ok (coco_cells_push (aof ns) (aof n) (aof c) atts))))
+            (set atts (coco_deref m (coco_arg m atts 2))))
+          (if (not ok) (block (free ns) (coco_oom m) (return atts)))
+          (set r atts)
+          (if (!= value (cast size_t -1)) (set r (coco_ab_att m name value r)))
+          (while (> n 0)
+            (set n (- n 1))
+            (set r (coco_ab_att m (coco_arg m (nth n ns) 0) (coco_arg m (nth n ns) 1) r)))
+          (free ns)
+          (return r)))
+
+  ;;; argument 1, an attribute's name: 1, or the raise's answer in RC
+  (static)
+  (func coco_ab_name ((coco_engine * e) (size_t n) (int * rc)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)))
+          (set n (coco_deref m n))
+          (if (coco-tag-is REF (nth n (-> m heap))) (block (set (cof rc) (coco_m_instantiation_error e)) (return 0)))
+          (if (not (coco-tag-is ATOM (nth n (-> m heap)))) (block (set (cof rc) (coco_m_type_error e "atom" n)) (return 0)))
+          (return 1)))
+
+  (func coco_b_attvar ((coco_engine * e) (size_t g)) (out int)
+        (return (coco_attvar (coco_m_machine e) (coco_m_arg e g 0))))
+
+  (static)
+  (func coco_ab_unbound ((coco_engine * e) (size_t v)) (out int)
+        (return (coco-tag-is REF (nth (coco_deref (coco_m_machine e) v) (-> (coco_m_machine e) heap)))))
+
+  (func coco_b_put_attr ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (int rc . 0) (size_t v . #'(coco_m_arg e g 0)))
+          (if (not (coco_ab_name e (coco_m_arg e g 1) (aof rc))) (return rc))
+          (if (not (coco_ab_unbound e v))
+              (return (coco_m_uninstantiation_error e v "put_attr" 3 "1-st argument")))
+          (if (not (coco_ab_put m v (coco_ab_with m (coco_ab_atts m v) (coco_m_arg e g 1) (coco_m_arg e g 2))))
+              (return (coco_m_resource_error e "memory")))
+          (return 1)))
+
+  (func coco_b_get_attr ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (int rc . 0) (size_t v . #'(coco_m_arg e g 0)) (size_t a . 0))
+          (if (not (coco_attvar m v)) (return 0))
+          (if (not (coco_ab_name e (coco_m_arg e g 1) (aof rc))) (return rc))
+          (set a (coco_ab_find m (coco_ab_atts m v) (coco_name_of m (coco_deref m (coco_m_arg e g 1)))))
+          (if (== a 0) (return 0))
+          (return (coco_m_unify e (coco_m_arg e g 2) (coco_arg m a 1)))))
+
+  (func coco_b_del_attr ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (int rc . 0) (size_t v . #'(coco_m_arg e g 0)))
+          (if (not (coco_ab_name e (coco_m_arg e g 1) (aof rc))) (return rc))
+          (if (not (coco_attvar m v)) (return 1))
+          (if (== 0 (coco_ab_find m (coco_ab_atts m v) (coco_name_of m (coco_deref m (coco_m_arg e g 1))))) (return 1))
+          (if (not (coco_ab_put m v (coco_ab_with m (coco_ab_atts m v) (coco_m_arg e g 1) (cast size_t -1))))
+              (return (coco_m_resource_error e "memory")))
+          (return 1)))
+
+  (func coco_b_get_attrs ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t v . #'(coco_m_arg e g 0)))
+          (if (not (coco_attvar m v)) (return 0))
+          (return (coco_m_unify e (coco_m_arg e g 1) (coco_ab_atts m v)))))
+
+  (func coco_b_put_attrs ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t v . #'(coco_m_arg e g 0)) (size_t a . 0))
+          (set a (coco_deref m (coco_m_arg e g 1)))
+          (if (not (coco_ab_unbound e v))
+              (return (coco_m_uninstantiation_error e v "put_attrs" 2 "1-st argument")))
+          (if (coco-tag-is REF (nth a (-> m heap))) (return (coco_m_instantiation_error e)))
+          (if (not (coco_ab_put m v a)) (return (coco_m_resource_error e "memory")))
+          (return 1)))
+
+  (func coco_b_del_attrs ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t v . #'(coco_m_arg e g 0)))
+          (if (not (coco_attvar m v)) (return 1))
+          (if (not (coco_ab_put m v (coco_new_nil m))) (return (coco_m_resource_error e "memory")))
+          (return 1)))
+
+  (func coco_b_term_attvars ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t * vs . nil) (size_t n . 0) (size_t l . 0))
+          (if (< (coco_attvars m (coco_m_arg e g 0) (aof vs) (aof n)) 0) (return (coco_m_resource_error e "memory")))
+          (set l (coco_m_nil e))
+          (while (> n 0) (set n (- n 1)) (set l (coco_cons m (nth n vs) l)))
+          (free vs)
+          (return (coco_m_unify e (coco_m_arg e g 1) l))))
+
+  ;;; copy_term_nat/2: a copy whose variables have no attributes
+  (func coco_b_copy_term_nat ((coco_engine * e) (size_t g)) (out int)
+        (return (coco_m_unify e (coco_m_arg e g 1) (coco_copy (coco_m_machine e) (coco_m_arg e g 0)))))
+
+  (func coco_b_att_beside ((coco_engine * e) (size_t g)) (out int)
+        (return (coco_m_unify e (coco_m_arg e g 1) (coco_att_wrap (coco_m_machine e) (coco_m_arg e g 0)))))
+
+  ;;; the variables with attributes whose compounds the heap holds above Mark, a
+  ;;; compound made as the search for them began: what moves in a collection keeps
+  ;;; its order. One that had attributes before and was given others is among
+  ;;; them where its attributes' own cells are above it
+  (func coco_b_attvars_since ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t at . #'(coco_deref (coco_m_machine e) (coco_m_arg e g 0)))
+              (size_t n . 0) (size_t l . 0) (u64 h . 0))
+          (set l (coco_m_nil e))
+          (if (not (-> m natt)) (return (coco_m_unify e (coco_m_arg e g 1) l)))
+          (set n (-> m heap_len))
+          (set h (coco-cell FUN (- (-> m attf) 1)))
+          (while (> n 2)
+            (set n (- n 1))
+            (if (== (nth (- n 1) (-> m heap)) h)
+                (if (and (== (nth n (-> m heap)) (coco-cell REF n)) (coco_attvar m n)
+                         (or (> n at) (> (coco_att_value m n) at)))
+                    (set l (coco_cons m n l)))))
+          (return (coco_m_unify e (coco_m_arg e g 1) l))))
+
+  ;;; nonground(T, V): the first variable of T, from the left
+  (func coco_b_nonground ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (coco_varmap vm . '{ nil nil 0 0 0 }) (size_t st . 0)
+              (size_t * wl . nil) (size_t wn . 0) (size_t wc . 0) (int ok . 1) (size_t got . #'(cast size_t -1)))
+          (coco_varmap_take m (aof vm))
+          (set ok (coco_cells_push (aof wl) (aof wn) (aof wc) (coco_m_arg e g 0)))
+          (while (and ok (and (> wn 0) (== got (cast size_t -1))))
+            (set wn (- wn 1))
+            (let ((size_t a . #'(coco_deref m (nth wn wl))))
+              (cond
+                ((coco-tag-is REF (nth a (-> m heap))) (set got a))
+                ((coco-tag-is FUN (nth a (-> m heap)))
+                 (if (not (coco_varmap_get (aof vm) a (aof st)))
+                     (let ((u32 k . #'(coco_arity m a)))
+                       (if (not (coco_varmap_put (aof vm) a 1)) (set ok 0))
+                       (while (and ok (> k 0))
+                         (set k (- k 1))
+                         (set ok (coco_cells_push (aof wl) (aof wn) (aof wc) (coco_arg m a k)))))))
+                (#t (block)))))
+          (free wl)
+          (coco_varmap_give m (aof vm))
+          (if (not ok) (return (coco_m_resource_error e "memory")))
+          (if (== got (cast size_t -1)) (return 0))
+          (return (coco_m_unify e (coco_m_arg e g 1) got))))
+
+  ;;; '$freeze'(V, Goal): Goal after what is frozen on V already; no for a bound V
+  (func coco_b_dfreeze ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t v . #'(coco_m_arg e g 0)) (size_t a . 0)
+              (size_t goal . #'(coco_m_arg e g 1)) (size_t name . 0))
+          (if (not (coco_ab_unbound e v)) (return 0))
+          (set name (coco_new_atom m "freeze"))
+          (set a (coco_ab_find m (coco_ab_atts m v) (coco_name_of m name)))
+          (if (!= a 0) (set goal (coco_make2 m "$and" (coco_arg m a 1) goal)))
+          (if (not (coco_ab_put m v (coco_ab_with m (coco_ab_atts m v) name goal))) (return (coco_m_resource_error e "memory")))
+          (return 1)))
+
+  ;;; '$suspend'(V, Name, Goal): attribute Name's call(G), G what it held and then
+  ;;; Name:Goal
+  (func coco_b_dsuspend ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t v . #'(coco_m_arg e g 0)) (size_t a . 0) (int rc . 0)
+              (size_t name . #'(coco_m_arg e g 1)) (size_t goal . 0))
+          (if (not (coco_ab_name e name (aof rc))) (return rc))
+          (if (not (coco_ab_unbound e v)) (return (coco_m_uninstantiation_error e v "$suspend" 3 "1-st argument")))
+          (set goal (coco_make2 m ":" name (coco_m_arg e g 2)))
+          (set a (coco_ab_find m (coco_ab_atts m v) (coco_name_of m (coco_deref m name))))
+          (if (!= a 0)
+              (let ((size_t old . #'(coco_deref m (coco_arg m a 1))))
+                (if (and (coco-tag-is FUN (nth old (-> m heap))) (== (coco_arity m old) 1))
+                    (set goal (coco_make2 m "," (coco_arg m old 0) goal)))))
+          (set goal (coco_make1 m "call" goal))
+          (if (not (coco_ab_put m v (coco_ab_with m (coco_ab_atts m v) name goal))) (return (coco_m_resource_error e "memory")))
+          (return 1)))
+
+  ;;; ---- library(when)'s condition --------------------------------------
+  ;;;
+  ;;; A condition with what holds already taken out of it: `true' where all of it
+  ;;; does, a `;' as or(List). In OUT; 1, 0 for what is no condition, -1 unbound
+  (static)
+  (func coco_ab_append ((coco_machine * m) (size_t a) (size_t b)) (out size_t)
+        (set a (coco_deref m a))
+        (if (not (coco_is_cons m a)) (return b))
+        (return (coco_cons m (coco_arg m a 0) (coco_ab_append m (coco_arg m a 1) b))))
+
+  (static)
+  (func coco_ab_or ((coco_machine * m) (size_t c) (size_t * l)) (out int)
+        (if (coco_is_compound1 m c "or") (block (set (cof l) (coco_arg m c 0)) (return 1)))
+        (set (cof l) (coco_cons m c (coco_new_nil m)))
+        (return 0))
+
+  (static)
+  (func coco_ab_true ((coco_machine * m) (size_t c)) (out int)
+        (set c (coco_deref m c))
+        (return (and (coco-tag-is ATOM (nth c (-> m heap))) (== 0 (strcmp (coco_atom_name m (coco_name_of m c)) "true")))))
+
+  (static)
+  (func coco_ab_when ((coco_engine * e) (size_t c) (size_t * out)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (const char * n . nil) (u32 k . 0)
+              (size_t a . 0) (size_t b . 0) (int r . 0) (int disj . 0))
+          (set c (coco_deref m c))
+          (if (coco-tag-is REF (nth c (-> m heap))) (return -1))
+          (if (not (coco-tag-is FUN (nth c (-> m heap)))) (return 0))
+          (set n (coco_atom_name m (coco_name_of m c)))
+          (set k (coco_arity m c))
+          (if (and (== k 2) (== 0 (strcmp n "?="))) (block (set (cof out) c) (return 1)))
+          (if (and (== k 1) (== 0 (strcmp n "nonvar")))
+              (block (set (cof out) (? (coco_ab_unbound e (coco_arg m c 0)) c (coco_new_atom m "true")))
+                     (return 1)))
+          (if (and (== k 1) (== 0 (strcmp n "ground")))
+              (block (set (cof out) (? (coco_b_is_ground m (coco_arg m c 0)) (coco_new_atom m "true") c))
+                     (return 1)))
+          (set disj (== 0 (strcmp n ";")))
+          (if (not (and (== k 2) (or disj (== 0 (strcmp n ","))))) (return 0))
+          (set r (coco_ab_when e (coco_arg m c 0) (aof a)))
+          (if (!= r 1) (return r))
+          (if (and disj (coco_ab_true m a)) (block (set (cof out) a) (return 1)))
+          (set r (coco_ab_when e (coco_arg m c 1) (aof b)))
+          (if (!= r 1) (return r))
+          (if disj
+              (let ((size_t la . 0) (size_t lb . 0) (int oa . 0) (int ob . 0))
+                (if (coco_ab_true m b) (block (set (cof out) b) (return 1)))
+                (set oa (coco_ab_or m a (aof la)))
+                (set ob (coco_ab_or m b (aof lb)))
+                (set (cof out) (coco_make1 m "or" (? (and ob (not oa)) (coco_ab_append m lb la) (coco_ab_append m la lb))))
+                (return 1)))
+          (cond
+            ((coco_ab_true m a) (set (cof out) b))
+            ((coco_ab_true m b) (set (cof out) a))
+            (#t (set (cof out) (coco_make2 m "," a b))))
+          (return 1)))
+
+  (func coco_b_eval_when ((coco_engine * e) (size_t g)) (out int)
+        (let ((size_t out . 0) (int r . #'(coco_ab_when e (coco_m_arg e g 0) (aof out))))
+          (if (== r -1) (return (coco_m_instantiation_error e)))
+          (if (== r 0) (return (coco_m_domain_error e "when_condition" (coco_m_arg e g 0))))
+          (return (coco_m_unify e (coco_m_arg e g 1) out))))
+
+  ) ; impl-builtins-attv

@@ -37,7 +37,7 @@ builtin in cocolog is deterministic. Writing `library/` found that
 is the one that takes a file name, and that `curl_get/2` was never the
 API. Three fixes and a dozen corrections, from documentation that runs.
 
-`cocolog -s test/tutorials.pl` runs all 140 of them, as one case of the suite.
+`cocolog -s test/tutorials.pl` runs all 142 of them, as one case of the suite.
 
 ## THE CONVENTION, for whatever is added next
 

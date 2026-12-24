@@ -955,6 +955,11 @@
             ((== op 3) (return (coco_cont_go e g k)))
             ((== op 4) (return (coco_tabled_go e g k)))
             ((== op 5) (return (coco_tab_run e g k)))
+            ;; `A \= B' that bound an attributed variable: `\+ A = B' (5.2.0)
+            ((== op 7)
+             (set g (coco_make1 m "\\+" (coco_make2 m "=" (coco_arg m g 0) (coco_arg m g 1))))
+             (set (-> e goals) (coco_k_push e g (coco_tab_word e g) k))
+             (return 2))
             (#t (return (coco_tab_walk e g k))))
           (return 0)))
 

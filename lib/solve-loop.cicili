@@ -52,11 +52,13 @@
 ;;; the guard below it (`coco_det_push')
 (DEFMACRO coco-det-none () `(cast size_t -1))
 ;;; DGK SET, and with it DSLOW (3.74.0): the one word a clause's entry asks
-;;; (`coco_det_code'), 1 while a guard is on or a depth limit is
+;;; (`coco_det_code'), 1 while a guard is on or a depth limit is -- or while
+;;; the machine has attributed variables (5.2.0), whose hooks run between a
+;;; clause's head and its body, so that no guard is run with the head
 (DEFMACRO coco-dgk-set (e v)
   `(block (set (-> ,e dgk) ,v)
           (set (-> ,e dslow) (bitor (? (!= (-> ,e dgk) (coco-det-none)) 1 0)
-                                    (? (bitand (-> ,e tclock) 2) 1 0)))))
+                                    (? (or (bitand (-> ,e tclock) 2) (-> (-> ,e m) natt)) 1 0)))))
 ;;; THE NAMES THE DEPTH LIMIT'S ROWS ASK (3.74.0, `coco_depth_row'),
 ;;; builtins of the builtins module's table, which has no dispatch id:
 ;;; interned once a machine into `dlids' (`coco-dl-ids-fill')
@@ -420,7 +422,7 @@
             ;; into THIS ENGINE'S store, because the heap under us is about
             ;; to be wound back past this point -- the template where the
             ;; collector left it
-            (set (nth n kept) (coco_store_put fst m (nth 0 hold)))
+            (set (nth n kept) (coco_store_put_att fst m (nth 0 hold)))
             ;; AN ANSWER THE STORE HAD NO ROOM FOR ENDS THE SEARCH (3.62.3):
             ;; the put wrote nothing and stopped the run, which ends `out
             ;; of memory' (`coco_store_put_short'). Through 3.62.2 the
@@ -981,6 +983,31 @@
           (set home (coco_libhome_hook (coco_atom_name (-> e m) nid) n nil (aof imp)))
           (return (and (!= home nil) (== 0 (strcmp home (coco_atom_name (-> e m) mid)))))))
 
+  ;;; A CLOSURE OF A SWIPL LIBRARY'S OWN, called by a clause of that library
+  ;;; (5.2.0): T is the goal call/N made, B its word. swipl calls an unqualified
+  ;;; closure in the module of the clause that calls it, so library(clpfd)'s
+  ;;; `scc(Vs, g0_successors)', whose name goes through a grammar's state to the
+  ;;; call/3 that adds the arguments, is clpfd's g0_successors/2 whatever the
+  ;;; program defines. Asked only where the program has a name of a library's
+  ;;; (`nown') and of the files in lib/swipl: a library of cocolog's that takes a
+  ;;; program's closure has not always said so by meta_predicate/1
+  (weak) (cold)
+  (func coco_own_closure ((coco_engine * e) (size_t t) (size_t b)) (out size_t)
+        (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
+              (size_t pi . #'(coco_pred_find (-> e st) (coco_name_of (-> e m) t) (coco_arity (-> e m) t)))
+              (size_t kp . 0) (size_t op . 0) (u64 own . #'(coco-bar-pred b)))
+          (if (or (>= pi (-> st npreds)) (!= ($ (coco-pred-at (-> st predp) pi) taken) 2) (== own 0)) (return t))
+          (set kp (coco_pred_kept st m (coco_name_of m t) (coco_arity m t)))
+          (if (>= kp (-> st npreds)) (return t))
+          (let ((coco_functor * f . #'(aof (nth (- own 1) (-> m functors)))))
+            (set op (coco_pred_find st (-> f name) (-> f arity))))
+          (if (>= op (-> st npreds)) (return t))
+          (let ((coco_pred * k . #'(aof (coco-pred-at (-> st predp) kp))) (coco_pred * o . #'(aof (coco-pred-at (-> st predp) op)))
+                (size_t h . 0))
+            (if (or (!= (-> o pmod) (-> k pmod)) (not (coco_pred_swipl m o))) (return t))
+            (set h (coco_kept_head m t))
+            (return (? (== h 0) t h)))))
+
   ;;; the constructs, below: `system:not(G)' runs one (`coco_colon')
   (static) (decl) (func coco_construct ((coco_engine * e) (u64 nid) (u32 n) (size_t g) (size_t k)
                                         (size_t b) (int * ok) (int * ret)) (out int))
@@ -1134,7 +1161,8 @@
           ;; prolog:error_message/3 run the hook `coco_hook_head' files their
           ;; clauses as -- through 3.78.0 user's message/3, so
           ;; phrase(prolog:message(T), L) found none of the program's rules
-          (if (== (coco_arity m gl) 3) (set gl (coco_hook_head m mo gl)))
+          ;; -- and a module's hooks of attributed variables (5.2.0)
+          (if (and (>= (coco_arity m gl) 2) (<= (coco_arity m gl) 3)) (set gl (coco_hook_head m mo gl)))
           (let ((u64 mid . #'(coco_name_of m mo))
                 (u64 nid . #'(coco_name_of m gl))
                 (u32 n . #'(coco_arity m gl))
@@ -2487,7 +2515,9 @@
                               (if (coco_calln_nopred m built)
                                   (return (coco_calln_unknown e g built b k hasq cq ok ret)))
                               (set built (coco_calln_ctl e built hasq cq)))
-                             (if hasq (set built (coco_user_plain e (coco_make2_f m (coco-fid m ":" 2) cq built)))))
+                             (if hasq (set built (coco_user_plain e (coco_make2_f m (coco-fid m ":" 2) cq built)))
+                               ;; one a library of swipl's names as its own
+                               (if (!= ($ (cof (-> e st)) nown) 0) (set built (coco_own_closure e built b)))))
                          ;; opaque to cut, exactly as call/1 is, and run in
                          ;; the frame call/1's would be (3.1.0), no last call
                          ;; of a guarded frame (3.21.0)
@@ -2588,7 +2618,7 @@
              (set (-> e tclock) (bitand (-> e tclock) 1))
              (if (not (bitand (-> e tclock) 1))
                  (block (set (-> e max_steps) (-> e rmax)) (set (-> e rmax) 0)))
-             (set (-> e dslow) (? (!= (-> e dgk) (coco-det-none)) 1 0)))))
+             (set (-> e dslow) (? (or (!= (-> e dgk) (coco-det-none)) (-> (-> e m) natt)) 1 0)))))
 
   ;;; WHETHER THE GOAL AT G, its qualifiers off, is a control structure
   ;;; swipl compiles into a frame of its own when it is called (pl-funct.c's
@@ -3795,6 +3825,63 @@
               (size_t b . #'(coco_new_int m signo)))
           (return (coco_raise e (coco_make2 m "signal" a b)))))
 
+  (func coco_att_bound ((coco_machine * m) (size_t from)) (out int)
+        (while (< from (-> m trail_len))
+          (let ((u64 v . #'(nth from (-> m trail))))
+            (if (!= (bitand v (coco-trail-pair)) 0)
+                (set from (+ from 1))
+              (if (and (coco_att_at m (cast size_t v)) (!= (coco_deref m (cast size_t v)) (cast size_t v))
+                       (not (coco_is_nil m (coco_att_value m (cast size_t v)))))
+                  (return 1))))
+          (set from (+ from 1)))
+        (return 0))
+
+  ;;; WHAT WAS BOUND SINCE THE LAST LOOK, ATTRIBUTED VARIABLES AMONG IT (5.2.0;
+  ;;; the trail is watched, `coco_trail_watched'). For each, in the order they
+  ;;; were bound, `wakeup(Attributes, Value, Rest)' is put in the list that
+  ;;; `'$wakeup'(List)' is then called with, ahead of the continuation: swipl's
+  ;;; wakeup, whose clauses call each attribute's module's attr_unify_hook/2. ONE
+  ;;; BOUND TO A PLAIN VARIABLE is turned round, the plain one bound to it, and
+  ;;; wakes nobody: the unify binds the younger of two to the older whichever it
+  ;;; is. What backtracking has undone since is no longer on the trail. 0 where
+  ;;; there was no memory
+  (weak) (cold)
+  (func coco_att_settle ((coco_engine * e)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t len . #'(-> (-> e m) trail_len))
+              (size_t p . #'(-> (-> e m) tseen))
+              (size_t * ws . nil) (size_t wn . 0) (size_t wc . 0) (int ok . 1))
+          (set (-> m wpend) 0)
+          (while (and ok (< p len))
+            (let ((u64 v . #'(nth p (-> m trail))))
+              (if (!= (bitand v (coco-trail-pair)) 0)
+                  (set p (+ p 1))
+                (if (coco_att_at m (cast size_t v))
+                    (let ((size_t d . #'(coco_deref m (cast size_t v))))
+                      (if (and (!= d (cast size_t v)) (not (coco_is_nil m (coco_att_value m (cast size_t v)))))
+                          (if (and (coco-tag-is REF (nth d (-> m heap))) (not (coco_attvar m d)))
+                              (block
+                               (set (nth (cast size_t v) (-> m heap)) (coco-cell REF v))
+                               (coco_bind m d (cast size_t v)))
+                            (set ok (coco_cells_push (aof ws) (aof wn) (aof wc) (cast size_t v)))))))))
+            (set p (+ p 1)))
+          (if (and ok (> wn 0) (coco_k_flush e))
+              (let ((size_t l . #'(coco_new_nil m)) (size_t g . 0))
+                (while (> wn 0)
+                  (set wn (- wn 1))
+                  (let ((size_t xs [3]))
+                    (set (nth 0 xs) (coco_att_value m (nth wn ws)))
+                    (set (nth 1 xs) (nth wn ws))
+                    (set (nth 2 xs) l)
+                    (set l (coco_make m "wakeup" 3 xs))))
+                (set g (coco_make1 m "$wakeup" l))
+                (set (-> e goals) (coco_k_push e g (coco-sys-bar 0 g) (-> e goals)))))
+          (free ws)
+          (set (-> m tseen) (-> m trail_len))
+          (set (-> m wpend) 0)
+          (if (== (-> e halted) 130) (set (-> e halted) 0))
+          (if (not ok) (coco_oom m))
+          (return (? (-> m oom) 0 1))))
+
   ;;; THE RUN STOPPED AT A STEP'S TOP (`halted'): 1 is a halt, 2 memory,
   ;;; 3 + SIGNO a POSIX signal (2.6.0).
   ;;;
@@ -3825,6 +3912,14 @@
               (block (set (-> e halted) 0)
                      (coco_k_flush e)
                      (return 0)))
+          ;; ATTRIBUTED VARIABLES MAY HAVE BEEN BOUND (5.2.0): their hooks go
+          ;; before the goal this step would take, and the step is given back
+          (if (== (-> e halted) 130)
+              (block (set (-> e halted) 0)
+                     (if (not (coco_att_settle e))
+                         (block (if (== (-> e halted) 0) (set (-> e halted) 2)) (return 0)))
+                     (set (-> e steps) (- (-> e steps) 1))
+                     (return 2)))
           ;; THE RAISE LIMIT PASSED (3.73.0, `coco_ilim_hit'): disarmed, so
           ;; that it raises once, as swipl's, and inference_limit_exceeded
           ;; thrown -- 2 where a catch took it, and the loop goes round; a
@@ -3868,7 +3963,8 @@
                 (if (== (-> e halted) 3) (set (-> e halted) 0))
                 (set (-> m sover) 0)
                 (if (not (coco_stack_over e))
-                    (block (set (-> e steps) (- (-> e steps) 1)) (return 2)))
+                    (block (if (-> m wpend) (set (-> e halted) 130))
+                           (set (-> e steps) (- (-> e steps) 1)) (return 2)))
                 (if (coco_k_flush e)
                     (let ((size_t f . #'(coco_make1 m "resource_error" (coco_new_atom m "stack"))))
                       (if (not (-> m oom))
@@ -4639,6 +4735,11 @@
           (set (-> e outer) (-> m eng))
           (set (-> m eng) (cast (void *) e))
           (set (-> m haltp) (aof (-> e halted)))
+          ;; attributed variables (5.2.0): no guard runs with a head, and what
+          ;; was bound since a step last looked is looked at in this one's first
+          (if (-> m natt)
+              (block (set (-> e dslow) 1)
+                     (if (and (-> m wpend) (== (-> e halted) 0)) (set (-> e halted) 130))))
           ;; a ceiling a host or a scheduler set passes no raise limit's
           ;; point (3.73.0): a green quantum, a turn's, a thawed machine's
           (if (!= (-> e ilim) 0) (coco_ilim_clamp e))
@@ -4663,6 +4764,9 @@
           (if (== (-> e halted) 2)
               (block (set (-> e halted) 0)
                      (if (-> m oom) (set rc (coco_fail_err e "out of memory")))))
+          ;; a look that no step was left to make: a failure's undid the
+          ;; bindings, and a stop at a limit goes on with it (`wpend')
+          (if (== (-> e halted) 130) (set (-> e halted) 0))
           (return rc)))
 
   ) ; impl-solve-loop

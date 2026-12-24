@@ -295,6 +295,66 @@
                       (coco_freeze_words b ($ (nth k (-> t sus)) w) ($ (nth k (-> t sus)) len)))))
               (coco_sb_putc b (cast char 10))))))
 
+  ;;; whether the machine holds a copy of the ground global I that stands
+  ;;; (1.12.1): what a setarg/3 on it wrote is in the copy, on the heap, and
+  ;;; the store has the value it was set to
+  (static)
+  (func coco_freeze_shared ((coco_machine * m) (coco_store * st) (size_t i)) (out int)
+        (if (or (!= (-> m gcache_ss) (-> st serial)) (>= i (-> m gcache_cap))) (return 0))
+        (if (!= ($ (nth i (-> m gcache)) ver) ($ (nth i (-> st globals)) ver)) (return 0))
+        (return (coco_gcache_ok m i)))
+
+  ;;; ITS GLOBALS (5.2.0): b_setval/2's, each a box of the heap that came with
+  ;;; it, and those of nb_setval/2 that a goal of the query set, not a load --
+  ;;; a library's own are there again when it is read -- as the text of the
+  ;;; term the store holds, with where the machine's own copy of it lies, if it
+  ;;; has one. Through 5.1.0 neither came with the machine:
+  ;;; nb_getval/2 raised after a turn's end, and library(clpfd), whose exception/3
+  ;;; makes its queue again where there is none, lost the constraints that were
+  ;;; in it and answered what they forbid
+  (static)
+  (func coco_freeze_globals ((coco_machine * m) (coco_store * st) (coco_strbuf * b))
+        (let ((size_t nb . 0) (size_t ng . 0))
+          (for ((size_t i . 0)) (< i (-> m gvb_len)) ((++ i))
+            (let ((coco_gvbox * x . #'(aof (nth i (-> m gvb)))))
+              (if (and (coco-gvb-live m x) (!= 0 (strcmp (coco_atom_name m (-> x name)) "$tbl_comp"))) (set nb (+ nb 1)))))
+          (if (!= st nil)
+              (for ((size_t i . 0)) (< i (-> st nglobals)) ((++ i))
+                (if (or (!= ($ (nth i (-> st globals)) run) 0) (coco_freeze_shared m st i)) (set ng (+ ng 1)))))
+          (if (== (+ nb ng) 0) (return))
+          (coco_sb_put b "G ")
+          (coco_sb_put_sz b nb) (coco_sb_putc b (cast char 32)) (coco_sb_put_sz b ng) (coco_sb_putc b (cast char 32))
+          (coco_sb_put_sz b (cast size_t (-> m gvb_clock))) (coco_sb_putc b (cast char 32))
+          (coco_sb_put_sz b (cast size_t (-> m gfills))) (coco_sb_putc b (cast char 10))
+          (for ((size_t i . 0)) (< i (-> m gvb_len)) ((++ i))
+            (let ((coco_gvbox * x . #'(aof (nth i (-> m gvb)))) (const char * s . #'(coco_atom_name m (-> x name))))
+              (if (and (coco-gvb-live m x) (!= 0 (strcmp s "$tbl_comp")))
+                  (block
+                    (coco_sb_put_name b s (strlen s)) (coco_sb_putc b (cast char 32))
+                    (coco_sb_put_sz b (cast size_t (-> x box))) (coco_sb_putc b (cast char 32))
+                    (coco_sb_put_sz b (cast size_t (-> x serial))) (coco_sb_putc b (cast char 10))))))
+          (for ((size_t i . 0)) (and (> ng 0) (< i (-> st nglobals))) ((++ i))
+            (if (or (!= ($ (nth i (-> st globals)) run) 0) (coco_freeze_shared m st i))
+                (let ((const char * s . #'(coco_atom_name m ($ (nth i (-> st globals)) name))) (size_t mark . #'(-> m heap_len))
+                      (coco_strbuf tx))
+                  (coco_sb_init (aof tx))
+                  (coco_write_canonical m (aof tx) (coco_store_get m st ($ (nth i (-> st globals)) cell)))
+                  (coco_sb_put_name b s (strlen s)) (coco_sb_putc b (cast char 32))
+                  (coco_sb_put_name b (? (== ($ tx s) nil) "" ($ tx s)) ($ tx len))
+                  (if (coco_freeze_shared m st i)
+                      (let ((coco_gcache * g . #'(aof (nth i (-> m gcache)))))
+                        (coco_sb_put b " 1 ")
+                        (coco_sb_put_sz b i) (coco_sb_putc b (cast char 32))
+                        (coco_sb_put_sz b (-> g root)) (coco_sb_putc b (cast char 32))
+                        (coco_sb_put_sz b (cast size_t (-> g serial))) (coco_sb_putc b (cast char 32))
+                        (coco_sb_put_sz b (+ (-> g tpos) 1)) (coco_sb_putc b (cast char 32))
+                        (coco_sb_put_sz b (-> g lo)) (coco_sb_putc b (cast char 32))
+                        (coco_sb_put_sz b (-> g hi)) (coco_sb_putc b (cast char 32))
+                        (coco_sb_put_sz b (cast size_t (? (-> g pinned) 1 0))) (coco_sb_putc b (cast char 10)))
+                    (block (coco_sb_put b " 0") (coco_sb_putc b (cast char 10))))
+                  (coco_sb_free (aof tx))
+                  (set (-> m heap_len) mark))))))
+
   (static)
   (func coco_freeze_strings ((coco_machine * m) (coco_strbuf * b))
         (let ((size_t ns . #'(-> m strings_len)) (char * live . nil))
@@ -539,6 +599,7 @@
           (coco_sb_put_sz b (cast size_t (-> m double_quotes))) (coco_sb_putc b (cast char 10))
 
           (coco_freeze_tables m b)
+          (coco_freeze_globals m (-> e st) b)
           (coco_freeze_places e b)
           (return (? (== ($ (cof b) s) nil) 0 1))))
 
@@ -550,6 +611,9 @@
   ;;; what environments the heap still holds are cells nothing names.
   (func coco_freeze ((coco_engine * e) (coco_strbuf * b)) (out int)
         (let ((coco_kmat sv) (int rc . 0) (size_t r0 . #'(coco_refusals)))
+          ;; the hooks of what was bound at the turn's last step go into the
+          ;; continuation, which is all a frozen machine has of them (5.2.0)
+          (if (-> (-> e m) wpend) (if (not (coco_att_settle e)) (return 0)))
           (if (not (coco_engine_materialize e (aof sv))) (return 0))
           (set rc (coco_freeze_image e b))
           (coco_engine_materialize_undo e (aof sv))
@@ -755,6 +819,75 @@
               (if (or (< hi 0) (< lo 0)) (block (set (-> z bad) 1) (return 0)))
               (coco_sb_putc b (cast char (+ (* hi 16) lo)))
               (set (-> z pos) (+ (-> z pos) 2))))
+          (return 1)))
+
+  ;;; the machine's copy of global J again, where it lies in the heap; the trail's
+  ;;; sentinel of its making names the global by its place in the store, which is
+  ;;; another now
+  (static)
+  (func coco_thaw_shared ((coco_machine * m) (coco_store * st) (coco_scan * z) (size_t j)) (out int)
+        (let ((size_t i . #'(cast size_t (coco_scan_u64 z 10))) (size_t root . #'(cast size_t (coco_scan_u64 z 10)))
+              (u64 serial . #'(coco_scan_u64 z 10)) (size_t tpos . #'(- (cast size_t (coco_scan_u64 z 10)) 1))
+              (size_t lo . #'(cast size_t (coco_scan_u64 z 10))) (size_t hi . #'(cast size_t (coco_scan_u64 z 10)))
+              (int pinned . #'(cast int (coco_scan_u64 z 10))))
+          (if (or (-> z bad) (>= root (-> m heap_len)) (> hi (-> m heap_len)) (> lo hi)) (return 0))
+          (if (or (>= (+ j 1) (- (<< (cast size_t 1) 23) 1)) (not (coco_gcache_room m j))) (return 0))
+          (if (!= tpos (cast size_t -1))
+              (block
+                (if (>= (+ tpos 1) (-> m trail_len)) (return 0))
+                (if (== (nth tpos (-> m trail)) (bitor (<< (cast u64 (+ i 1)) 40) (coco-trail-pair)))
+                    (set (nth tpos (-> m trail)) (bitor (<< (cast u64 (+ j 1)) 40) (coco-trail-pair)))
+                  (if (not pinned) (return 0)))))
+          (set (-> m gcache_ss) (-> st serial))
+          (let ((coco_gcache * g . #'(aof (nth j (-> m gcache)))))
+            (set (-> g ver) ($ (nth j (-> st globals)) ver)) (set (-> g root) root) (set (-> g serial) serial)
+            (set (-> g tpos) tpos) (set (-> g lo) lo) (set (-> g hi) hi) (set (-> g pinned) pinned))
+          (if (or (< lo (-> m gspan_lo)) (>= (-> m gspan_lo) (-> m gspan_hi))) (set (-> m gspan_lo) lo))
+          (if (> hi (-> m gspan_hi)) (set (-> m gspan_hi) hi))
+          (return 1)))
+
+  ;;; its globals again (`coco_freeze_globals'): the boxes by where they lie in
+  ;;; the heap that came back, the store's each read and put
+  (static)
+  (func coco_thaw_globals ((coco_machine * m) (coco_store * st) (coco_scan * z) (coco_strbuf * nm)) (out int)
+        (let ((size_t nb . #'(cast size_t (coco_scan_u64 z 10))) (size_t ng . #'(cast size_t (coco_scan_u64 z 10)))
+              (u64 clock . #'(coco_scan_u64 z 10)) (u64 fills . #'(coco_scan_u64 z 10)) (u64 fid . 0))
+          (if (or (-> z bad) (> nb (-> z len)) (> ng (-> z len))) (return 0))
+          (if (> nb 0)
+              (let ((coco_gvbox * v . #'(cast (coco_gvbox *) (realloc (cast (void *) (-> m gvb)) (* (+ (-> m gvb_len) nb 8) (sizeof coco_gvbox))))))
+                (if (== v nil) (return 0))
+                (set (-> m gvb) v)
+                (set (-> m gvb_cap) (+ (-> m gvb_len) nb 8))
+                (set fid (coco_functor_id m (coco_intern m "$gv") 2))
+                (set (-> m gvb_fid) (+ fid 1))))
+          (if (> clock (-> m gvb_clock)) (set (-> m gvb_clock) clock))
+          (if (> fills (-> m gfills)) (set (-> m gfills) fills))
+          (for ((size_t i . 0)) (< i nb) ((++ i))
+            (if (not (coco_scan_name z nm)) (return 0))
+            (let ((u64 name . #'(coco_intern m (? (== (-> nm s) nil) "" (-> nm s)))) (size_t at . #'(cast size_t (coco_scan_u64 z 10)))
+                  (u64 serial . #'(coco_scan_u64 z 10)) (coco_gvbox * x . #'(aof (nth (-> m gvb_len) (-> m gvb)))))
+              (if (or (-> z bad) (>= (+ at 2) (-> m heap_len))) (return 0))
+              (if (!= (nth at (-> m heap)) (coco-cell FUN fid)) (return 0))
+              (set (-> x name) name) (set (-> x box) (cast i64 at)) (set (-> x serial) serial) (set (-> x wclock) serial)
+              (set (-> m gvb_len) (+ (-> m gvb_len) 1))))
+          (for ((size_t i . 0)) (< i ng) ((++ i))
+            (if (not (coco_scan_name z nm)) (return 0))
+            (let ((u64 name . #'(coco_intern m (? (== (-> nm s) nil) "" (-> nm s)))) (size_t mark . #'(-> m heap_len)) (size_t t . 0)
+                  (size_t cell . 0) (const char * fn . ""))
+              (if (not (coco_scan_name z nm)) (return 0))
+              (if (not (coco_read_canonical m (? (== (-> nm s) nil) "" (-> nm s)) (aof t))) (return 0))
+              (set t (coco_deref m t))
+              ;; what was put as its factors, or with its attributes beside it,
+              ;; is read back so by whoever asks (`coco_store_read')
+              (if (coco-tag-is FUN (nth t (-> m heap))) (set fn (coco_atom_name m (coco_name_of m t))))
+              (if (== 0 (strcmp fn "$attv")) (set (-> st attvs) 1))
+              (if (== 0 (strcmp fn "$cyclic")) (set (-> m cyc_puts) (+ (-> m cyc_puts) 1)))
+              (set cell (coco_store_put st m t))
+              (if (coco_store_put_refused m) (return 0))
+              (if (not (coco_global_put st name cell (== (-> st put_vars) 0) 2)) (return 0))
+              (set (-> m heap_len) mark)
+              (if (!= (coco_scan_u64 z 10) 0)
+                  (if (not (coco_thaw_shared m st z (cast size_t (coco_global_find st name)))) (return 0)))))
           (return 1)))
 
   ;;; THE HEAP OF A THREE-BIT-TAG MACHINE, UPGRADED IN PLACE (2.5.0). A
@@ -1079,6 +1212,11 @@
               (if (coco_scan_section (aof z) 84)           ; `T'
                   (if (not (coco_thaw_tables m (aof z))) (set ok 0))))
 
+          ;; ---- its globals (5.2.0), if it has any ----
+          (if (and ok (not ($ z bad)))
+              (if (coco_scan_section (aof z) 71)           ; `G'
+                  (if (not (coco_thaw_globals m st (aof z) (aof nm))) (set ok 0))))
+
           ;; ---- the rows its open calls stand at (4.8.1), if it says them:
           ;; read below, once the frames are back ----
           (if (and ok (not ($ z bad)))
@@ -1164,6 +1302,12 @@
           (if (not (-> m ids_ready)) (coco_ids_fill m))
           (set (-> e dgh) (-> e nchoices))
           (coco_det_unwound e)
+          ;; ONE THAT HAD ATTRIBUTED VARIABLES watches its trail again (5.2.0):
+          ;; they are compounds of the heap that came back with it
+          (for ((size_t i . 0)) (< i (-> m functors_len)) ((++ i))
+            (if (and (== ($ (nth i (-> m functors)) arity) 2)
+                     (== 0 (strcmp (coco_atom_name m ($ (nth i (-> m functors)) name)) "$att")))
+                (block (coco_att_watch m) break)))
           (return 1)))
 
   ;;; ---- splitting a machine's search (3.79.0) ------------------------------

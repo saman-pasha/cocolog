@@ -169,7 +169,7 @@ sh tools/cloud/docker-build.sh  # the same two images on a Claude Code session's
 * **A heavy lib file is pieces of one translation unit** (2.16.1):
   lib/solve.cicili is nine files (the journal went into solve-journal in
   3.0.0, when the head had grown back to 3 154 lines; solve-table since 5.1.0), lib/kb.cicili four,
-  lib/builtins.cicili five (the clock's since 3.77.0, the tables' since 5.1.0) and lib/term.cicili
+  lib/builtins.cicili six (the clock's since 3.77.0, the tables' since 5.1.0, the attributed variables' since 5.2.0) and lib/term.cicili
   two, each piece an `impl-`
   generic of its own,
   emitted right after the one before it by cocolog.cicili and by every test
@@ -996,8 +996,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 77 `.pl` cases in `pl_names/1`
--- **84 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 78 `.pl` cases in `pl_names/1`
+-- **85 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -1941,9 +1941,9 @@ it; a new such library goes into `at_libraries/1`, and into the `modules`
 and `library_module` lists of tools/det/tables.pl and tools/props/tables.pl
 (run both again under the reference swipl), never into `lb_always` or
 cocolint's tier-1 list (`cl_tier1/1`): a use_module/1 of it loads it.
-Since 3.84.0 library(random) is one, and since 4.10.0 library(option),
-and three in `library/` that are cocolog's files of swipl's clauses,
-gensym, strings and debug: a swipl file that keeps its state in facts is
+Since 3.84.0 library(random) is one, since 4.10.0 library(option), and since
+5.2.0 dif and when, and four in `library/` that are cocolog's files of swipl's
+clauses, gensym, strings, debug and attvar (5.2.0): a swipl file that keeps its state in facts is
 no candidate for lib/swipl, as a knowledge base would keep the facts too
 (library(debug)'s topics are a global of the store). What
 a session must keep:
@@ -2332,6 +2332,33 @@ a session must keep:
   - **A store that is not the program's drops `initialization(G, main)`**
     (`isolated` 1: a thread's, run_isolated/2's); libcocolog's is `isolated` 2 and
     runs it. Through 5.0.0 a `-s` program's main ran again in every thread.
+* **An attributed variable is the first argument of a compound `'$att'(V, Atts)`** (5.2.0; the
+  section of lib/term-walk.cicili, `coco_att_settle` in lib/solve-loop.cicili,
+  lib/builtins-attv.cicili, library/attvar.pl; test/attvar.pl, test/files/attvar.pl, clpfd.pl):
+  V's own cell, unbound, the header right before it, its attributes the cell after. So no table
+  says what is one, and backtracking, a setarg/3-style trail pair and the collector (which keeps
+  the compound of any marked cell with that header before it) need nothing more. What a session
+  must keep:
+  - **A machine that has made one has its trail WATCHED** (`natt`): `trail_cap` is 0, its room is
+    `tcap`, so each push goes to `coco_grow_slow` and from there to `coco_trail_watched`, which
+    stops the engine at its next step (`halted` 130). There `coco_att_settle` reads the trail from
+    `tseen` on and puts `'$wakeup'(List)` ahead of the continuation. A machine that has none pays
+    nothing, and nobody else may read `trail_cap` as the trail's room.
+  - **What compacts, freezes or hands on the trail settles first** (`wpend`): a turn stopped
+    between a binding and its hooks collected, `tseen` said all was seen, and the constraint was
+    lost -- a wrong answer, found by test/attvar.pl's turns of 7 inferences.
+  - **A C row that tries one unification after another declines where one bound such a variable**
+    (`coco_att_bound`; memberchk/2, `\=`): the hook that may refuse runs only after the row.
+  - **What puts a term in a store carries the attributes by `coco_store_put_att`** (findall/3, a
+    global, a ball), as `'$attv'(T, [V-Atts...])` beside it; `coco_store_put` drops them (an
+    assert, as swipl's).
+  - **A module's hooks are predicates `'M:attr_unify_hook'`/2** and so on (`coco_att_hook`,
+    `coco_hook_nid`), mapped wherever `prolog:message//1` is: one namespace would join them.
+  - **lib/swipl/clpfd.pl is swipl's, unmodified**: what it needs is built here. Its closures are
+    its own though the program has the name (`coco_sys_adds`, `coco_own_closure`,
+    test/files/clpfd_names.pl), and **an operator that a module's file declares and that stood
+    already is that read's alone** (`coco_lops`, thread-local, `coco_op_local`): its `=>` at 800
+    broke every library read after it.
 * **Every builtin is deterministic** (repeat/0, and arg/3, char_type/2 and
   code_type/2 with an argument unbound, aside, below), so a failure-driven loop written
   from habit over one runs it ONCE -- wrong, not slow (`retract(H), fail`
@@ -4020,7 +4047,10 @@ a session must keep:
   heap the consult gave back. **A new goal a load runs goes through
   `lb_goal_hook`, or its b_setval/2s outlive it.** A machine of its own
   has its own table (a thread, a green task, run_isolated/2); a frozen
-  machine keeps none. **nb_delete/1 takes a key from both** (3.68.0,
+  machine carries it, and the store's globals that a goal set, not a load
+  (5.2.0, section `G` of lib/state.cicili, `coco_global_put`'s RUN: through
+  5.1.0 neither, and library(clpfd) over turns answered what its constraints
+  forbid). **nb_delete/1 takes a key from both** (3.68.0,
   `coco_b_nb_delete`): this machine's box dead and the store's entry gone,
   the entries after it moved down one and the hash put back
   (`coco_global_delete`), so the rest keep the order they were made in. A
@@ -6529,7 +6559,7 @@ SPKI's contents; `der_wrap(48, K, S)` puts the header back.
 
 ## Tutorials are documentation that runs
 
-`tutorials/` holds 140 files -- `basics/` 13, `library/` 62, `opencv/` 23,
+`tutorials/` holds 142 files -- `basics/` 13, `library/` 64, `opencv/` 23,
 `tensor/` 42 -- and `test/tutorials.pl` runs them all (300 s a lesson, 600 s
 for opencv). **Every claim is a `must/3`**,
 repeated at the bottom of each file so a lesson can be copied anywhere; a
@@ -6608,6 +6638,7 @@ than its cause:
 | `lib/term.cicili`, `term-walk` | cells, the machine, text, names and the heap; `term-walk` binding, the trail, unification, copying, cycles and the standard order |
 | `lib/syntax.cicili` | the reader and the writer, one operator table plus `op/3`'s |
 | `lib/kb.cicili`, `kb-compile`, `kb-pred`, `kb-consult` | the clause store and its five backend hooks (`fetch`, `on_assert`, `on_retract`, `on_dynamic`, `warm`); `kb-compile` compiled clauses, the guards and the environments; `kb-pred` compaction, predicates, the indexes and the update view; `kb-consult` a re-read's order, assert, consult and retract |
+| `lib/builtins-attv.cicili`, `library/attvar.pl`, `lib/swipl/dif.pl`, `when.pl`, `clpfd.pl` | attributed variables, freeze/2 and its kin, constraints (5.2.0) |
 | `lib/solve-table.cicili`, `lib/builtins-table.cicili`, `library/tabling.pl` | `reset/3` and `shift/1`; the machine's tables; what the library asks of them; the declarations and the evaluation (5.1.0) |
 | `lib/solve.cicili`, `solve-journal`, `solve-control`, `solve-gc`, `solve-loop`, `solve-arith`, `solve-text`, `solve-db` | the engine: the builtin table, its vocabulary, every declaration, the recorder and the clocks; `solve-journal` the journal; `solve-control` the continuation, choice points, clause selection, throwing and error text; `solve-gc` the heap collector; `solve-loop` the loop; `solve-arith` unification, type tests and arithmetic; `solve-text` terms built and taken apart and text; `solve-db` output, the database, listing and the dispatcher |
 | `lib/module.cicili`, `lib/sdk.cicili` | the module seam and the SDK an out-of-tree module is written against |

@@ -637,6 +637,7 @@
     ("$btree_find_node" 5)
     ("copy_term" 2) ("compare" 3) ("term_variables" 2) ("subsumes_term" 2)
     ("reset" 3) ("shift" 1) ("shift_for_copy" 1) ("call_continuation" 1)
+    ("put_attr" 3) ("get_attr" 3) ("del_attr" 2) ("$eval_when_condition" 2)
     ("unify_with_occurs_check" 2) ("numbervars" 4)
     ("term_variables" 3) ("term_singletons" 2) ("unifiable" 3) ("?=" 2) ("same_term" 2)
     ("abolish" 1) ("abolish" 2) ("assert" 1) ("asserta" 1) ("assertz" 1) ("retract" 1)
@@ -838,6 +839,9 @@
 ;;; read defines carries its module (`pmod', 3.26.0), which no row names
 (DEFPARAMETER *frame-contexts*
   '(("call_dcg" 3 "$dcg")
+    ;; library(attvar)'s (5.2.0), swipl's boot/attvar.pl
+    ("$att_uhook" 3 "$attvar" "uhook") ("$att_unfreeze" 1 "$attvar" "unfreeze")
+    ("freeze" 2 "$attvar") ("frozen" 2 "$attvar")
     ("$member_" 3 "lists" "member_") ("$select3_" 4 "lists" "select3_")
     ("$nth_gen" 5 "lists" "nth_gen")
     ("$select4_" 4 "lists" "select4_") ("$generate_nth" 5 "lists" "generate_nth")
@@ -2195,6 +2199,11 @@
   ;;; -- and whether that is more than the limit, 0 or less none
   (decl) (func coco_stack_used ((coco_engine * e)) (out u64))
   (decl) (func coco_stack_over ((coco_engine * e)) (out int))
+  ;; what attributed variables were bound since the engine last looked, their hooks
+  ;; put ahead of the continuation (5.2.0); and whether one was, from the trail's
+  ;; length FROM on
+  (decl) (func coco_att_settle ((coco_engine * e)) (out int))
+  (decl) (func coco_att_bound ((coco_machine * m) (size_t from)) (out int))
 
   ) ; decl-solve
 

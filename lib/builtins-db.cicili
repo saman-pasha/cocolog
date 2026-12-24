@@ -811,7 +811,7 @@
             ;; dynamic took that file for its own, where swipl's has none
             (if (!= 0 (strcmp (? (!= (coco_hook_nid m md (coco_name_of m h) (coco_arity m h))
                                      (coco_name_of m h))
-                                 "prolog"
+                                 (coco_atom_name m (coco_name_of m md))
                                  (? (== (-> p pmod) 0) "user" (coco_atom_name m (- (-> p pmod) 1))))
                               (coco_atom_name m (coco_name_of m md))))
                 (return 0))
@@ -1315,7 +1315,7 @@
                 (if (== grown nil) (return (coco_m_resource_error e "memory")))
                 (set (-> b kept) grown)
                 (set (-> b cap) ncap)))
-          (set cell (coco_store_put st m (coco_m_arg e g 1)))
+          (set cell (coco_store_put_att st m (coco_m_arg e g 1)))
           ;; an answer the store had no room for: the put wrote nothing and
           ;; finished the machine, whose run ends `out of memory' (3.62.3)
           (if (coco_store_put_refused m) (return 0))
@@ -2631,54 +2631,6 @@
         (coco_store_unmute (-> e st))
         (return 1))
 
-  ;;; A GLOBAL BY NAME (1.9.4), through the store's hash of them
-  ;;; (`gbuckets'): an open table of an entry's index plus one, kept under
-  ;;; half full and probed in a line from the name's hash. Through 1.9.3
-  ;;; every read and every write scanned from the first global made, and
-  ;;; the program keeps one per word it has looked up -- its lesson made
-  ;;; 1 710 and read them 3.7 million times. Answers the index, or -1.
-  (static)
-  (func coco_global_find ((coco_store * st) (u64 name)) (out i64)
-        (if (== (-> st gbucket_cap) 0) (return -1))
-        (let ((size_t mask . #'(- (-> st gbucket_cap) 1))
-              (size_t j . #'(cast size_t (bitand (coco_name_arity_hash name 0) (cast u64 mask)))))
-          (while 1
-            (let ((size_t v . #'(nth j (-> st gbuckets))))
-              (if (== v 0) (return -1))
-              (if (== ($ (nth (- v 1) (-> st globals)) name) name) (return (cast i64 (- v 1))))
-              (set j (bitand (+ j 1) mask))))
-          (return -1)))
-
-  ;;; Entry I into the hash: the first empty slot on its name's line
-  (static)
-  (func coco_global_place ((coco_store * st) (size_t i))
-        (let ((size_t mask . #'(- (-> st gbucket_cap) 1))
-              (size_t j . #'(cast size_t (bitand (coco_name_arity_hash ($ (nth i (-> st globals)) name) 0)
-                                                (cast u64 mask)))))
-          (while (!= (nth j (-> st gbuckets)) 0)
-            (set j (bitand (+ j 1) mask)))
-          (set (nth j (-> st gbuckets)) (+ i 1))))
-
-  ;;; A NEW ENTRY I, the table doubled first when one more would put it
-  ;;; over half full: every entry below I is put back from the array
-  ;;; itself, which is the truth -- the table is only how to find it.
-  ;;; 0 when it would not grow.
-  (static)
-  (func coco_global_hash ((coco_store * st) (size_t i)) (out int)
-        (if (> (* (+ i 1) 2) (-> st gbucket_cap))
-            (let ((size_t ncap . #'(? (== (-> st gbucket_cap) 0) 16 (* (-> st gbucket_cap) 2)))
-                  (size_t * nb . nil))
-              (while (> (* (+ i 1) 2) ncap) (set ncap (* ncap 2)))
-              (set nb (cast (size_t *) (calloc ncap (sizeof size_t))))
-              (if (== nb nil) (return 0))
-              (free (-> st gbuckets))
-              (set (-> st gbuckets) nb)
-              (set (-> st gbucket_cap) ncap)
-              (for ((size_t k . 0)) (< k i) ((++ k))
-                (coco_global_place st k))))
-        (coco_global_place st i)
-        (return 1))
-
   ;;; ENTRY I TAKEN AWAY (nb_delete/1, 3.68.0): its value an orphan, the
   ;;; entries after it moved down one, so the rest keep the order they were
   ;;; made in ('$nb_keys'/1's), and the hash put back from the array. A
@@ -2713,7 +2665,8 @@
   ;;; key with no live box reads the store's global, nb_setval/2's, which
   ;;; takes the box away from its key. Each machine has its own: a thread's,
   ;;; a green task's and run_isolated/2's start with none, as each swipl
-  ;;; thread has its own. A frozen machine keeps none (nor the store's).
+  ;;; thread has its own. A frozen machine carries its own (5.2.0, section
+  ;;; `G'), and the store's that its goals set.
 
   ;;; The entry of NAME, or -1
   (func coco_gvb_find ((coco_machine * m) (u64 name)) (out i64)
@@ -2794,51 +2747,27 @@
           (if (-> m gvb_len)
               (let ((i64 bi . #'(coco_gvb_find m (coco_name_of m k))))
                 (if (>= bi 0) (set ($ (nth (cast size_t bi) (-> m gvb)) box) -1))))
+          ;; one that a machine took up again brought with it is not a load's to
+          ;; set (5.2.0): the library's directive ran in the query's first turn
+          (if (> (-> m lreads) (-> m lrun))
+              (let ((i64 bi . #'(coco_global_find (-> e st) (coco_name_of m k))))
+                (if (and (>= bi 0) (== ($ (nth (cast size_t bi) (-> (-> e st) globals)) run) 2)) (return 1))))
           (with-green-write e
           (let ((coco_store * st . #'(-> e st))
                 (u64 name . #'(coco_name_of m k))
-                (size_t cell . #'(coco_store_put (-> e st) m (coco_m_arg e g 1)))
+                (size_t cell . #'(coco_store_put_att (-> e st) m (coco_m_arg e g 1)))
                 ;; whether a machine may keep the value and hand it out
                 ;; shared (1.12.1, `coco_b_global_term'): the put met no
                 ;; variable. A cyclic value goes in as its factors, which
                 ;; have, and is copied at every read.
-                (int ground . #'(== (-> st put_vars) 0))
-                (i64 at . #'(coco_global_find st name)))
+                (int ground . #'(== (-> st put_vars) 0)))
             ;; A VALUE THE STORE HAD NO ROOM FOR IS NOT SET (3.62.3): the
             ;; put wrote nothing (`coco_store_put_short'), and the global
             ;; keeps what it had. Through 3.62.2 it was pointed at the cell
             ;; the put answered all the same -- the store's end, where the
             ;; next term put, anybody's in a green world, became its value
             (if (coco_store_put_refused m) (return 0))
-            (set (-> st gver) (+ (-> st gver) 1))
-            (if (>= at 0)
-                (let ((size_t i . #'(cast size_t at)))
-                  ;; the old value is an orphan now, and its size was kept
-                  (set (-> st dead) (+ (-> st dead) ($ (nth i (-> st globals)) size)))
-                  (set ($ (nth i (-> st globals)) cell) cell)
-                  (set ($ (nth i (-> st globals)) size) (- (-> st len) cell))
-                  (set ($ (nth i (-> st globals)) ver) (-> st gver))
-                  (set ($ (nth i (-> st globals)) ground) ground)
-                  (coco_store_maybe_compact st m)
-                  (return 1)))
-            (if (>= (-> st nglobals) (-> st gcap))
-                (let ((size_t ncap . #'(? (== (-> st gcap) 0) 8 (* (-> st gcap) 2)))
-                      (coco_global * nb))
-                  (set nb (cast (coco_global *)
-                                (realloc (-> st globals) (* ncap (sizeof coco_global)))))
-                  ;; no room for the table is resource_error(memory), not a
-                  ;; failure (3.62.3): nb_setval/2 that failed was a goal
-                  ;; that failed, and a program took its other branch
-                  (if (== nb nil) (return (coco_mem_error e)))
-                  (set (-> st globals) nb)
-                  (set (-> st gcap) ncap)))
-            (set ($ (nth (-> st nglobals) (-> st globals)) name) name)
-            (set ($ (nth (-> st nglobals) (-> st globals)) cell) cell)
-            (set ($ (nth (-> st nglobals) (-> st globals)) size) (- (-> st len) cell))
-            (set ($ (nth (-> st nglobals) (-> st globals)) ver) (-> st gver))
-            (set ($ (nth (-> st nglobals) (-> st globals)) ground) ground)
-            (if (not (coco_global_hash st (-> st nglobals))) (return (coco_mem_error e)))
-            (set (-> st nglobals) (+ (-> st nglobals) 1))
+            (if (not (coco_global_put st name cell ground (? (> (-> m lreads) (-> m lrun)) 0 1))) (return (coco_mem_error e)))
             (coco_store_maybe_compact st m)
             (return 1)))))
 
@@ -2907,7 +2836,7 @@
   ;;; `nb_getval(+Key, -Value)' and `b_getval(+Key, -Value)', swipl's two
   ;;; names of one read: a key's live box first, the term itself
   ;;; (b_setval/2's, 3.52.0), and else the store's global
-  (func coco_b_getval ((coco_engine * e) (size_t g)) (out int)
+  (func coco_b_getval ((coco_engine * e) (size_t g) (int * found)) (out int)
         (let ((coco_machine * m . #'(coco_m_machine e))
               (size_t k . #'(coco_m_arg e g 0)))
           (if (not (coco_m_is_atom e k)) (return (coco_m_type_error e "atom" k)))
@@ -2922,6 +2851,10 @@
             (set at (coco_global_find st name))
             (if (>= at 0)
                 (return (coco_m_unify e (coco_m_arg e g 1) (coco_b_global_term e (cast size_t at)))))
+            ;; the program's exception/3 is asked first, where it has one (5.2.0)
+            (let ((size_t xp . #'(coco_pred_find st (coco_intern m "exception") 3)))
+              (if (and (< xp (-> st npreds)) (> (coco_pred_live (aof (coco-pred-at (-> st predp) xp))) 0))
+                  (block (coco_m_decline e) (set (cof found) 0) (return 0))))
             (return (coco_m_existence_error e "variable" (coco_m_arg e g 0))))))
 
   ;;; `nb_current(?Key, ?Value)' (1.12.0): the global's value, read as
@@ -3324,7 +3257,7 @@
   (func coco_b_cp_spec ((coco_engine * e) (size_t g)) (out int)
         (let ((coco_machine * m . #'(coco_m_machine e))
               (size_t s0 . #'(coco_deref m (coco_m_arg e g 0)))
-              (size_t s . s0) (i64 a . 0))
+              (size_t s . s0) (i64 a . 0) (int dcg . 0))
           (while (coco_is_compound2 m s ":")
             (let ((size_t md . #'(coco_deref m (coco_arg m s 0))))
               (if (and (not (coco_m_is_var e md)) (not (coco_m_is_atom e md)))
@@ -3332,7 +3265,9 @@
               (set s (coco_deref m (coco_arg m s 1)))))
           (if (not (coco_m_is_var e s))
               (block
-                (if (not (coco_is_compound2 m s "/"))
+                ;; Name//Arity is a non-terminal, two arguments wider (5.2.0)
+                (set dcg (coco_is_compound2 m s "//"))
+                (if (not (or dcg (coco_is_compound2 m s "/")))
                     (return (coco_m_type_error e "predicate_indicator" s0)))
                 (let ((size_t n . #'(coco_deref m (coco_arg m s 0)))
                       (size_t ar . #'(coco_deref m (coco_arg m s 1))))
@@ -3353,17 +3288,32 @@
                     (if (not (coco_m_unify e md (coco_new_atom m "user"))) (return 0)))
                 (set inner md)
                 (set s (coco_deref m (coco_arg m s 1)))))
+            ;; a non-terminal's arity unbound is the clause's to walk
+            (if dcg
+                (let ((size_t n . #'(coco_deref m (coco_arg m s 0))) (size_t ar . #'(coco_deref m (coco_arg m s 1))))
+                  (if (coco_m_is_var e ar)
+                      (block
+                        (if (and (!= inner (cast size_t -1)) (coco_m_is_atom e n)
+                                 (== (coco_att_hook (coco_atom_name m (coco_name_of m n))) 3))
+                            (block (if (not (coco_m_unify e ar (coco_new_int m 1))) (return 0)) (set a 1))
+                            (return (coco_m_unify e (coco_m_arg e g 1) s)))))
+                  (set s (coco_make2 m "/" n (coco_new_int m (+ a 2))))))
             ;; prolog:message/3 is the hook (3.78.1), its arity 3 where
             ;; unbound, as swipl's prolog module has it at 3 alone
             (if (and (!= inner (cast size_t -1)) (coco_is_compound2 m s "/")
                      (coco_m_is_atom e (coco_deref m (coco_arg m s 0))))
                 (let ((u64 nid . #'(coco_name_of m (coco_deref m (coco_arg m s 0))))
-                      (u64 hn . #'(coco_hook_nid m inner nid 3))
+                      (u32 hk . #'(coco_att_hook (coco_atom_name m (coco_name_of m (coco_deref m (coco_arg m s 0))))))
+                      (u64 hn . 0)
                       (size_t ar . #'(coco_deref m (coco_arg m s 1))))
+                  ;; ...and a module's hook of attributed variables is at its
+                  ;; own arity (5.2.0)
+                  (if (== hk 0) (set hk 3))
+                  (set hn (coco_hook_nid m inner nid hk))
                   (if (!= hn nid)
                       (block
-                        (if (not (coco_m_unify e ar (coco_new_int m 3))) (return 0))
-                        (set s (coco_make2 m "/" (coco_new_atom_id m hn) (coco_new_int m 3))))))))
+                        (if (not (coco_m_unify e ar (coco_new_int m (cast i64 hk)))) (return 0))
+                        (set s (coco_make2 m "/" (coco_new_atom_id m hn) (coco_new_int m (cast i64 hk)))))))))
           (return (coco_m_unify e (coco_m_arg e g 1) s))))
 
   ;;; '$cp_defined'(Name/Arity), current_predicate/1 named whole (3.31.0),
@@ -3713,6 +3663,20 @@
           (for ((size_t i . 0)) (and (< i cp_nimps) (not r)) ((++ i))
             (if (== 0 (strcmp ($ (nth i cp_imps) mod) name)) (set r 1)))
           (pthread_mutex_unlock (aof cp_imp_mx))
+          (return r)))
+
+  ;;; '$module_exports'(+Module, -File, -List): a file's module, the file and the
+  ;;; list its module/2 gave, operators too (5.2.0)
+  (func coco_b_module_exports ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (char * path . nil) (char * exps . nil) (size_t l . 0) (int r . 0)
+              (size_t mo . #'(coco_m_arg e g 0)))
+          (if (not (coco_m_is_atom e mo)) (return 0))
+          (if (not (coco_srcf_exports (coco_m_atom e mo) (aof path) (aof exps))) (return 0))
+          (set l (coco_m_nil e))
+          (if (!= exps nil) (if (not (coco_read_canonical m exps (aof l))) (set l (coco_m_nil e))))
+          (set r (and (!= path nil) (coco_m_unify e (coco_m_arg e g 1) (coco_new_atom m path))
+                      (coco_m_unify e (coco_m_arg e g 2) l)))
+          (free path) (free exps)
           (return r)))
 
   (func coco_b_modules ((coco_engine * e) (size_t g)) (out int)

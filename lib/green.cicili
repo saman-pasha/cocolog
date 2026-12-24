@@ -1334,8 +1334,11 @@
   (static)
   (func coco_g_run_aside ((green_worker * w) (int ti))
         (let ((FILE * own . nil)
-              (i64 col . #'(coco_out_own_take (aof own))))
+              (i64 col . #'(coco_out_own_take (aof own)))
+              ;; and its load's own operators (5.2.0)
+              (size_t opn . 0) (size_t opb . #'(coco_op_set_aside (aof opn))))
           (coco_g_run w ti)
+          (coco_op_give_back opb opn)
           (coco_out_own_give own col)))
 
   ;; caller holds the world lock; returns with it held, having run one

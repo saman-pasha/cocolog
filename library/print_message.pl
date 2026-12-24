@@ -150,6 +150,9 @@ print_message(Kind, Term) :-
     ).
 
 '$pm_system'(_, silent, _) :- !.
+%% library(clpfd) warns where the flag bounded is true that an answer may be wrong. An
+%% integer past 64 bits is an error here, so none is (5.2.0; COMPAT.md)
+'$pm_system'(clpfd(bounded), warning, _) :- !.
 '$pm_system'(_, informational, _) :-
     current_prolog_flag(verbose, silent),
     !.
@@ -469,6 +472,8 @@ message_to_string(Term, Str) :-
 '$pm_iso_message'(type_error(evaluable, Actual)) -->
     { callable(Actual) },
     [ 'Arithmetic: `~p'' is not a function'-[Actual] ].
+'$pm_iso_message'(type_error(free_of_attvar, Actual)) --> !,
+    [ 'Type error: `~W'' contains attributed variables'-[Actual, [portray(true), attributes(portray)]] ].
 '$pm_iso_message'(type_error(Expected, Actual)) -->
     [ 'Type error: `~w'' expected, found `~p'''-[Expected, Actual] ],
     '$pm_type_comment'(Actual).

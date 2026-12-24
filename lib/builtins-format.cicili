@@ -407,7 +407,7 @@
               (int portray . 0) (size_t pgoal . 0) (int asks . 0)
               (int fullstop . 0) (int nl . 0) (int dotlists . 0) (int nolists . 0)
               (int escapes . 1) (int unicode . 1) (int nonascii . 0) (int braces . 1)
-              (int partial . 0)
+              (int partial . 0) (int attr . 0) (size_t one [1])
               (int spacing . 0) (i64 prio . -1) (i64 maxd . 0) (size_t vno . #'(cast size_t -1))
               (size_t * nv . nil) (size_t nn . 0) (size_t k . 0)
               (size_t * cells . nil) (u64 * names . nil))
@@ -467,6 +467,15 @@
                             (if (and given (not (coco_m_int e ov (aof maxd)))) (set maxd 0))
                             break)
                           (case (coco-wt-opt "variable_names") (if given (set vno ov)) break)
+                          ;; attributes(A) (5.2.0, swipl's; through 5.1.0
+                          ;; checked and read past)
+                          (case (coco-wt-opt "attributes")
+                            (if (and given (coco_m_is_atom e ov))
+                                (let ((const char * an . #'(coco_m_atom e ov)))
+                                  (set attr (? (== 0 (strcmp an "write")) 1
+                                               (? (== 0 (strcmp an "portray")) 2
+                                                  (? (== 0 (strcmp an "dots")) 3 0))))))
+                            break)
                           (default break)))))))
           (free v)
           ;; a write that begins at no character whatever B holds (-2,
@@ -501,6 +510,13 @@
               (block (free cells) (free names) (return 1)))
           (if (and (!= cells nil) (!= names nil))
               (block (set (-> m wcells) cells) (set (-> m wnames) names) (set (-> m nwnames) k)))
+          ;; attributes said: the write names its variables, one of no name if
+          ;; it has none, and the variable's writer adds what it has
+          (if (and attr (-> m natt))
+              (block (set (nth 0 one) (cast size_t -1))
+                     (if (== (-> m nwnames) 0)
+                         (block (set (-> m wcells) one) (set (-> m nwnames) 1)))
+                     (set (-> m wattr) attr)))
           ;; quoted(true) writes a character to escape as swipl's
           ;; write_term/2 does, `\u0001' (64, character_escapes_unicode)
           (if (and (>= prio 0) (<= prio 1200)) (set (-> m wprec) (+ (cast int prio) 1)))
@@ -520,6 +536,7 @@
                                  (bitor (? numbervars 8 0) (bitor (? spacing 512 0)
                                  (bitor (? (!= maxd 0) 1024 0)
                                  (bitor (? dotlists 2048 0) (? nolists 4096 0)))))))))))
+            (set (-> m wattrm) mode)
             ;; a cycle's factors named S_1, ... under numbervars alone;
             ;; partial(true) begins after PREV (3.56.0)
             (if partial
@@ -534,6 +551,7 @@
           (set (-> m wprec) 0)
           (set (-> m wmax) 0)
           (set (-> m wcells) nil) (set (-> m wnames) nil) (set (-> m nwnames) 0)
+          (set (-> m wattr) 0)
           (free cells) (free names)
           (return 1)))
 

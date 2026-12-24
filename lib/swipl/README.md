@@ -19,6 +19,9 @@ the notice, the conditions and the disclaimer travel with it.
 | `random.pl` | `library/random.pl` | BSD-2-Clause |
 | `option.pl` | `library/option.pl` | BSD-2-Clause |
 | `dicts.pl` | `library/dicts.pl` | BSD-2-Clause |
+| `dif.pl` | `library/dif.pl` | BSD-2-Clause |
+| `when.pl` | `library/when.pl` | BSD-2-Clause |
+| `clpfd.pl` | `library/clp/clpfd.pl`, by Markus Triska | BSD-2-Clause |
 
 Copyright (c) Jan Wielemaker, University of Amsterdam, VU University Amsterdam,
 SWI-Prolog Solutions b.v. All rights reserved. cocolog is BSD-2-Clause too, so
@@ -43,6 +46,9 @@ there are no two licences to reconcile — see `../../LICENSE`.
 | `random.pl` | md5 `b5d175acd70051d72a140d5d9fffaa66`, 452 lines (for 3.84.0) |
 | `option.pl` | md5 `94113c19950230061343da9fdbf9af31`, 380 lines (taken on 2026-12-24, for 4.10.0) |
 | `dicts.pl` | md5 `3976e1b5efd8e2695447b806d4586c24`, 319 lines (taken on 2026-12-24, for 5.0.0) |
+| `dif.pl` | md5 `991a8ad1273d03262e22ad4dbd2c8659`, 391 lines (taken on 2026-12-24, for 5.2.0) |
+| `when.pl` | md5 `9406102fd437ba9c574c42c35a423390`, 263 lines (taken on 2026-12-24, for 5.2.0) |
+| `clpfd.pl` | md5 `9a2c00e956a7dd4ec81ed7fca97f335e`, 7903 lines (taken on 2026-12-24, for 5.2.0) |
 
 The checksums are here so a later reader can tell a clean copy from an edited
 one, and diff either against a newer upstream without first having to work out

@@ -1501,4 +1501,136 @@
         (set (cof n) (+ (cof n) 1))
         (return 1))
 
+  ;;; ---- attributed variables (5.2.0) -----------------------------------
+  ;;;
+  ;;; AN ATTRIBUTED VARIABLE IS THE FIRST ARGUMENT OF A COMPOUND
+  ;;; `'$att'(Var, Attributes)' ON THE HEAP: an unbound cell like any other, to
+  ;;; every walk, comparison and unify there is, with that compound's header right
+  ;;; before it. put_attr/3 of a plain variable makes the compound and binds the
+  ;;; variable to its cell, a binding as any, undone as any; what the attributes
+  ;;; are is the second argument, written as setarg/3 writes one. So nothing
+  ;;; outside the heap knows of it, nothing is stale after backtracking, and a
+  ;;; program that has none asks nothing anywhere.
+  ;;;
+  ;;; WHO RUNS THE HOOKS. A binding is trailed, every one, so what an attributed
+  ;;; variable was bound to is read from the trail, at the next step
+  ;;; (`coco_att_settle' in lib/solve-loop.cicili), and the trail says it has no
+  ;;; room once the machine has had one (`coco_trail_watched'), which is what
+  ;;; tells that step to look.
+  (func coco_att_watch ((coco_machine * m))
+        (if (== (-> m attf) 0)
+            (set (-> m attf) (+ (coco_functor_id m (coco_intern m "$att") 2) 1)))
+        (if (not (-> m natt))
+            (block (set (-> m natt) 1)
+                   (set (-> m tcap) (-> m trail_cap))
+                   (set (-> m trail_cap) 0)
+                   (set (-> m tseen) (-> m trail_len)))))
+
+  (func coco_att_at ((coco_machine * m) (size_t v)) (out int)
+        (return (? (and (-> m natt) (> v 0)
+                        (== (nth (- v 1) (-> m heap)) (coco-cell FUN (- (-> m attf) 1)))) 1 0)))
+
+  (func coco_att_value ((coco_machine * m) (size_t v)) (out size_t)
+        (return (coco_deref m (+ v 1))))
+
+  (func coco_attvar ((coco_machine * m) (size_t t)) (out int)
+        (if (not (-> m natt)) (return 0))
+        (set t (coco_deref m t))
+        (if (not (coco-tag-is REF (nth t (-> m heap)))) (return 0))
+        (return (? (and (coco_att_at m t) (not (coco_is_nil m (coco_att_value m t)))) 1 0)))
+
+  ;;; the attributes ATTS given to V, unbound and with none: trailed, or, of a
+  ;;; copy's own variable, not. 0 where there was no memory
+  (func coco_att_new ((coco_machine * m) (size_t v) (size_t atts) (int trailed)) (out int)
+        (coco_att_watch m)
+        (set v (coco_deref m v))
+        (set atts (coco_deref m atts))
+        (if (coco-tag-is REF (nth atts (-> m heap))) (return 0))
+        (let ((size_t h . 0))
+          ;; an atom's value has a cell of its own, as `coco_make' gives one
+          (if (not (coco-tag-is FUN (nth atts (-> m heap))))
+              (set atts (coco_push m (nth atts (-> m heap)))))
+          (if (not (coco_grow m (cast (void **) (aof (-> m heap))) (aof (-> m heap_cap))
+                              (+ (-> m heap_len) 3) (sizeof u64)))
+              (return 0))
+          (if (-> m oom) (return 0))
+          (set h (-> m heap_len))
+          (coco_push m (coco-cell FUN (- (-> m attf) 1)))
+          (coco_push m (coco-cell REF (+ h 1)))
+          (coco_push m (coco-cell REF atts))
+          (if trailed (coco_bind m v (+ h 1))
+              (set (nth v (-> m heap)) (coco-cell REF (+ h 1))))
+          (return (? (-> m oom) 0 1))))
+
+  ;;; THE ATTRIBUTED VARIABLES OF T, those in their attributes too, each once, in
+  ;;; the order a walk from the left meets them, an attribute's before what
+  ;;; follows its variable. VS is malloc'd, the caller's; -1 where there was no
+  ;;; memory, 0 for none, 1
+  (func coco_attvars ((coco_machine * m) (size_t t) (size_t ** vs) (size_t * n)) (out int)
+        (set (cof vs) nil) (set (cof n) 0)
+        (if (not (-> m natt)) (return 0))
+        (let ((coco_varmap vm . '{ nil nil 0 0 0 }) (int ok . 1) (size_t st . 0)
+              (size_t * wl . nil) (size_t wn . 0) (size_t wc . 0) (size_t vc . 0))
+          (coco_varmap_take m (aof vm))
+          (set ok (coco_cells_push (aof wl) (aof wn) (aof wc) t))
+          (while (and ok (> wn 0))
+            (set wn (- wn 1))
+            (let ((size_t a . #'(coco_deref m (nth wn wl))) (u64 c . 0))
+              (set c (nth a (-> m heap)))
+              (cond
+                ((coco-tag-is REF c)
+                 (if (coco_attvar m a)
+                     (if (not (coco_varmap_get (aof vm) a (aof st)))
+                         (set ok (and (coco_varmap_put (aof vm) a 1)
+                                      (and (coco_cells_push vs n (aof vc) a)
+                                           (coco_cells_push (aof wl) (aof wn) (aof wc) (+ a 1))))))))
+                ((coco-tag-is FUN c)
+                 (if (not (coco_varmap_get (aof vm) a (aof st)))
+                     (let ((u32 k . #'(coco_arity m a)))
+                       (if (not (coco_varmap_put (aof vm) a 1)) (set ok 0))
+                       (while (and ok (> k 0))
+                         (set k (- k 1))
+                         (set ok (coco_cells_push (aof wl) (aof wn) (aof wc) (coco_arg m a k)))))))
+                (#t (block)))))
+          (free wl)
+          (coco_varmap_give m (aof vm))
+          (if (not ok) (block (free (cof vs)) (set (cof vs) nil) (set (cof n) 0) (coco_oom m) (return -1)))
+          (return (? (> (cof n) 0) 1 0))))
+
+  ;;; T WITH ITS ATTRIBUTES BESIDE IT, `'$attv'(T, [Var-Attributes, ...])': what a
+  ;;; copy, and a store's put for a reader that keeps them, is made of, as a walk
+  ;;; of T meets each variable and stops there. T itself where it holds none
+  (func coco_att_wrap ((coco_machine * m) (size_t t)) (out size_t)
+        (let ((size_t * vs . nil) (size_t n . 0) (size_t l . 0))
+          (if (!= 1 (coco_attvars m t (aof vs) (aof n))) (return t))
+          (set l (coco_new_nil m))
+          (while (> n 0)
+            (set n (- n 1))
+            (set l (coco_cons m (coco_make2 m "-" (nth n vs) (coco_att_value m (nth n vs))) l)))
+          (free vs)
+          (return (coco_make2 m "$attv" t l))))
+
+  ;;; ... and T again of such a term's copy: each variable of the list, the copy's
+  ;;; own and plain, given its attributes. Any other term is answered as it is
+  (func coco_att_unwrap ((coco_machine * m) (size_t t)) (out size_t)
+        (set t (coco_deref m t))
+        (if (not (and (coco-tag-is FUN (nth t (-> m heap))) (== 2 (coco_arity m t)))) (return t))
+        (if (!= 36 (cast int (nth 0 (coco_atom_name m (coco_name_of m t))))) (return t))
+        (if (!= 0 (strcmp (coco_atom_name m (coco_name_of m t)) "$attv")) (return t))
+        (let ((size_t l . #'(coco_deref m (coco_arg m t 1))))
+          (while (coco_is_cons m l)
+            (let ((size_t p . #'(coco_deref m (coco_arg m l 0))))
+              (if (and (coco-tag-is FUN (nth p (-> m heap))) (== 2 (coco_arity m p)))
+                  (if (coco-tag-is REF (nth (coco_deref m (coco_arg m p 0)) (-> m heap)))
+                      (if (not (coco_att_new m (coco_arg m p 0) (coco_arg m p 1) 0)) (coco_oom m)))))
+            (set l (coco_deref m (coco_arg m l 1))))
+          (return (coco_arg m t 0))))
+
+  ;;; copy_term/2's copy: the attributes copied with their variables
+  (func coco_copy_att ((coco_machine * m) (size_t t)) (out size_t)
+        (if (not (-> m natt)) (return (coco_copy m t)))
+        (let ((size_t w . #'(coco_att_wrap m t)))
+          (if (== w t) (return (coco_copy m t)))
+          (return (coco_att_unwrap m (coco_copy m w)))))
+
   ) ; impl-term-walk

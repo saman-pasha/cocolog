@@ -270,7 +270,7 @@ pl_names([files, trace, backtrace, cyclic, window, journal, vacuum, repl, script
           curl, ray, clay, stream, numpy, opencv, hex, astar, andpar, serialize, flowchart, flowdebug, httpd, 'httpd-tls', websocket, crypto,
           cowork,
           tls, 'zigurat-tls', tutorials, colab, lint, static, argv, string, units, langs, tokens,
-          directives, groups, distribute, replicate, standby, ruler, template, rationals, 'store-lock', 'store-kill', rollback, turns, writers, libcocolog, dicts, tabling]).
+          directives, groups, distribute, replicate, standby, ruler, template, rationals, 'store-lock', 'store-kill', rollback, turns, writers, libcocolog, dicts, tabling, attvar]).
 
 pl_cases(Only, Red0, Red) :-
     pl_names(All),

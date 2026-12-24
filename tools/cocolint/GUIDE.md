@@ -92,9 +92,9 @@ runs only when `DIR` is this checkout.
 ### A finding
 
 ```
-prog.pl:2:5 HARD S1 [X3] Not written yet, and nothing stands in for them: the first call raises existence_error(procedure, PI), so a port meets the gap where it calls rather than as an answer that differs. call_with_inference_limit/3 left this row in 3.73.0, swipl's since, beside cocolog's call_limited/3, which keeps its own contract: it stops the goal's search where swipl's raises inside it, and commits to the first solution.
-    fix: write it out
-    see: lib/solve-control.cicili:3479
+prog.pl:2:16 HARD S1 [L1] A list cell is './2' here, not SWI 7's '[|]'/2.
+    fix: use '.'/2
+    see: lib/term.cicili:4159
 ```
 
 `path:line:col`, the severity, the rule, the card row in brackets when the
@@ -116,19 +116,19 @@ it left alone (`8 vendored and not read`).
 
 ### Acknowledging a finding
 
-Some code trips a rule on purpose — a lesson that shows `dif/2` raising an
-unknown procedure, a case pinning what `write_canonical/2` writes.
+Some code trips a rule on purpose — a lesson that shows a flag of swipl's
+that does not answer, a case pinning what `write_canonical/2` writes.
 Say so where it stands, with a line comment that opens on the marker:
 
 ```prolog
-    catch(dif(a, b), error(E, _), true),   % cocolint: X3 -- the lesson: E is existence_error(procedure, dif/2)
+    \+ current_prolog_flag(occurs_check, _),   % cocolint: P1 -- the lesson: it fails here
 % cocolint: T1 -- swipl runs this file too, and the import is its portable form
 :- use_module(library(aggregate)).
 ```
 
 After code, the comment covers its own line; alone on its line, the next
-one. The IDs are what the finding renders — the card row for S1 (`X3`,
-`P1`), the rule for the rest (`T1`, `N1`, `Z1`) — and several go in one
+one. The IDs are what the finding renders — the card row for S1 (`P1`,
+`L1`), the rule for the rest (`T1`, `N1`, `Z1`) — and several go in one
 comment, apart by blanks or commas. The reason after `--` is required. An
 acknowledged finding is not printed and the count line says how many there
 were (`29 acknowledged`); `COCO_LINT_NO_ACK=1` reads none of them.
@@ -152,14 +152,13 @@ and so is one with no reason.
 | **C2** | HARD | one name defined in two of the files named, when they are declared one program; off by default, see below | one definition |
 | **U1** | WARN | an acknowledgement that excuses nothing: its finding has gone from the line it covers, or it gives no reason | delete it, or say why after `--` |
 
-S1's four forms are rows of the dialect card, `traps.jsonl`, each with
+S1's three forms are rows of the dialect card, `traps.jsonl`, each with
 a `pattern`. `tool.sh card --patterns` prints the terms.
 
 | row | the SWI reflex | cocolog | why |
 |---|---|---|---|
 | C2 | `error(T, context(_,_))` | `error(T, _)` | a refusal (a library found and refused, a module's own failure) is `error(cocolog_error(Text), _)`, a missing file swipl's `existence_error(source_sink, Spec)` since 3.4.0, both with the context unbound, and the house style puts a bare `Name/Arity` second |
 | L1 | `'[|]'` | `'.'/2` or `[_|_]` | a list cell is `'.'/2` |
-| X3 | `freeze/2` `dif/2` `when/2` | write it out | not written yet: the first call is an unknown procedure (`call_with_inference_limit/3` is swipl's since 3.73.0, `predsort/3` since 3.76.0) |
 | P1 | `current_prolog_flag(occurs_check, B)` | do not branch on a flag | twenty-one flags answer — `executable`, `argv`, `os_argv`, `double_quotes`, `text_units`, since 2.0.0 `bounded`, `max_integer`, `min_integer`, `max_tagged_integer`, `min_tagged_integer`, since 2.2.2 the four float flags and `float_min`, `float_max`, `float_max_integer`, since 2.16.0 `verbose`, since 3.15.0 `optimise_unify`, since 3.32.0 `stack_limit` and since 3.71.0 `exit_status` — and, since 4.10.0, whatever the program made (`create_prolog_flag/3`, `set_prolog_flag/2` of a new name); every other one of swipl's FAILS |
 
 The card has sixteen more rows that inform the prompt rather than the
@@ -168,7 +167,8 @@ PROMPT rows on determinism, `**` staying an integer, what a load-time goal
 writes under `-s` (H2), and the like. `tool.sh card --card` prints the card
 whole. (Row H1, a halt inside a `findall` or a `forall`, is retired: since
 3.57.0 that halt ends the process, as swipl's. So is D2, `:- table p/2.`:
-cocolog tables as swipl does since 5.1.0.)
+cocolog tables as swipl does since 5.1.0; and X3, whose last three, `freeze/2`,
+`dif/2` and `when/2`, are swipl's since 5.2.0.)
 
 ### C2 and the manifest
 

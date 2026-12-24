@@ -1143,6 +1143,9 @@
   (func lb_lend_ops ((coco_machine * m) (const char * text)) (out int)
         (if (== text nil) (return 0))
         (let ((coco_reader r) (size_t t . 0) (int rc . 1) (int n . 0)
+              ;; what a module's file makes of an operator that stands is lent
+              ;; to nobody (5.2.0)
+              (int local . 0)
               (size_t mark . 0) (char err [128]))
           (coco_reader_init (aof r) m text)
           (while (== rc 1)
@@ -1160,7 +1163,10 @@
                       (let ((size_t d . #'(coco_deref m (coco_arg m c 0))))
                         (if (and (coco_is_callable m d) (== (coco_arity m d) 3)
                                  (== 0 (strcmp (coco_atom_name m (coco_name_of m d)) "op")))
-                            (if (== (coco_op_apply m d err 128) 1) (set n (+ n 1))))))))
+                            (if (== (coco_op_apply_in m d local err 128) 1) (set n (+ n 1))))
+                        (if (and (coco_is_callable m d) (== (coco_arity m d) 2)
+                                 (== 0 (strcmp (coco_atom_name m (coco_name_of m d)) "module")))
+                            (set local 2))))))
             (set (-> m heap_len) mark))
           (coco_reader_free (aof r))
           (return n)))
@@ -2314,10 +2320,12 @@
   ;;; resource_error/1 are not built in, and a call to one says so by name.
   ;;; Written as the writer writes the spec, which is what is compared.
   ;;; LIBRARY(LISTING) TOO (3.42.0): listing/0,1 and portray_clause/1 are
-  ;;; builtins here, and swipl's file loads it for them.
+  ;;; builtins here, and swipl's file loads it for them. LIBRARY(APPLY_MACROS)
+  ;;; (5.2.0) compiles maplist/N and its kin into clauses of their own and
+  ;;; changes no answer: here the calls stay calls.
   (static) (var const char * lb_carried []
                 . '{"library(error)" "library(dcg/basics)" "library(dcg/high_order)"
-                    "library(listing)"})
+                    "library(listing)" "library(apply_macros)"})
 
   ;;; Whether SPEC is one of those, by the writer's text of it
   (static)
@@ -2326,7 +2334,7 @@
           (coco_sb_init (aof b))
           (coco_write_term m (aof b) (coco_deref m spec) 1 0)
           (if (!= ($ b s) nil)
-              (for ((size_t i . 0)) (< i 4) ((++ i))
+              (for ((size_t i . 0)) (< i 5) ((++ i))
                    (if (== 0 (strcmp ($ b s) (nth i lb_carried))) (set carried 1))))
           (coco_sb_free (aof b))
           (return carried)))

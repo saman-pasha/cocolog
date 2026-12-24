@@ -932,6 +932,7 @@
 
   (decl) (func coco_op_infix  ((const char * s) (int * prec) (int * type)) (out int))
   (decl) (func coco_op_prefix ((const char * s) (int * prec) (int * type)) (out int))
+  (decl) (func coco_op_postfix ((const char * s) (int * prec) (int * type)) (out int))
   (decl) (func coco_op_is_any ((const char * s)) (out int))
 
   ;;; ---- operators a program declared -------------------------------------
@@ -971,6 +972,15 @@
   ;;; FILE being read and not after it.
   (decl) (func coco_op_apply ((coco_machine * m) (size_t t) (char * err) (size_t errlen))
                (out int))
+  ;;; ...and one of a module's file (5.2.0): an operator that stands, declared
+  ;;; otherwise, is the read's alone (LOCAL 1), or passed by (2)
+  (decl) (func coco_op_apply_in ((coco_machine * m) (size_t t) (int local) (char * err) (size_t errlen))
+               (out int))
+  (decl) (func coco_op_read_begin () (out size_t))
+  (decl) (func coco_op_read_drop ())
+  (decl) (func coco_op_read_end ((size_t base)))
+  (decl) (func coco_op_set_aside ((size_t * n)) (out size_t))
+  (decl) (func coco_op_give_back ((size_t base) (size_t n)))
 
   ;;; Whether a name is DECLARED of this kind, and what as: -1 when nothing was
   ;;; declared, 0 when a declaration hid it, 1 with the priority and type filled
@@ -1453,6 +1463,92 @@
   (static) (var size_t coco_ndynops)
   (static) (var pthread_mutex_t coco_op_mx . PTHREAD_MUTEX_INITIALIZER)
 
+  ;;; WHAT A MODULE'S FILE MAKES OF AN OPERATOR THAT STANDS IS ITS OWN (5.2.0).
+  ;;; swipl keeps op/3 in a module to the module; here the table is the
+  ;;; process's, and library(clpfd), whose text has `=>' at 800, left it so for
+  ;;; every file read after it: library(assoc)'s single-sided rules were read as
+  ;;; conjunctions. Such a one stands beside the table while the file is read,
+  ;;; the thread's -- another's read of another file at that moment has the
+  ;;; table's -- and is gone with the read. From COCO_LOPB on are the innermost
+  ;;; read's, the last first; those before are the reads' around it, which it
+  ;;; does not see. A NEW operator is the table's as before (COMPAT.md)
+  (static) (var int coco_lops_live . 0)
+  (thread-local) (var coco_opdef * coco_lops . nil)
+  (thread-local) (var size_t coco_lopn . 0)
+  (thread-local) (var size_t coco_lopc . 0)
+  (thread-local) (var size_t coco_lopb . 0)
+
+  (static) (inline)
+  (func coco_lops_any () (out int)
+        (return (code "__atomic_load_n(&coco_lops_live, __ATOMIC_RELAXED)")))
+
+  ;;; the read's own NAME: -1 none, 0 one that is no operator, 1 with its
+  ;;; priority and type
+  (weak) (cold)
+  (func coco_op_local ((const char * s) (int kind) (int * prec) (int * type)) (out int)
+        (for ((size_t i . coco_lopn)) (> i coco_lopb) ((-- i))
+          (let ((coco_opdef * o . #'(aof (nth (- i 1) coco_lops))))
+            (if (and (== (-> o kind) kind) (== 0 (strcmp (-> o name) s)))
+                (block
+                  (if (== (-> o prec) 0) (return 0))
+                  (set (cof prec) (-> o prec))
+                  (set (cof type) (-> o type))
+                  (return 1)))))
+        (return -1))
+
+  (static)
+  (func coco_op_local_add ((const char * name) (int prec) (int type) (int kind)) (out int)
+        (let ((char * copy . nil))
+          (if (>= coco_lopn coco_lopc)
+              (let ((size_t cap . #'(+ (* coco_lopc 2) 8))
+                    (coco_opdef * v . #'(cast (coco_opdef *) (realloc (cast (void *) coco_lops) (* cap (sizeof coco_opdef))))))
+                (if (== v nil) (return 0))
+                (set coco_lops v)
+                (set coco_lopc cap)))
+          (set copy (strdup name))
+          (if (== copy nil) (return 0))
+          (let ((coco_opdef * o . #'(aof (nth coco_lopn coco_lops))))
+            (set (-> o name) copy)
+            (set (-> o prec) prec)
+            (set (-> o type) type)
+            (set (-> o kind) kind)
+            (set (-> o live) 1))
+          (set coco_lopn (+ coco_lopn 1))
+          (code "__atomic_add_fetch(&coco_lops_live, 1, __ATOMIC_SEQ_CST)")
+          (return 1)))
+
+  ;;; A FILE'S READ BEGINS with none of its own, and ends with none: what it
+  ;;; answers is handed back at its end
+  (func coco_op_read_begin () (out size_t)
+        (let ((size_t base . coco_lopb))
+          (set coco_lopb coco_lopn)
+          (return base)))
+
+  ;;; ...its text is read, before the goals it put off run
+  (func coco_op_read_drop ()
+        (while (> coco_lopn coco_lopb)
+          (set coco_lopn (- coco_lopn 1))
+          (free ($ (nth coco_lopn coco_lops) name))
+          (code "__atomic_sub_fetch(&coco_lops_live, 1, __ATOMIC_SEQ_CST)")))
+
+  (func coco_op_read_end ((size_t base))
+        (coco_op_read_drop)
+        (if (and (== coco_lopn 0) (!= coco_lops nil))
+            (block (free (cast (void *) coco_lops))
+                   (set coco_lops nil)
+                   (set coco_lopc 0)))
+        (set coco_lopb base))
+
+  ;;; ...and another green task run on this thread meanwhile has none of them
+  (func coco_op_set_aside ((size_t * n)) (out size_t)
+        (let ((size_t base . coco_lopb))
+          (set (cof n) coco_lopn)
+          (set coco_lopb coco_lopn)
+          (return base)))
+  (func coco_op_give_back ((size_t base) (size_t n))
+        (if (!= coco_lopn n) (return))
+        (set coco_lopb base))
+
   ;;; An entry for NAME of this kind, live or not, or the count if there is none.
   (static)
   (func coco_op_dyn_any ((const char * name) (int kind)) (out size_t)
@@ -1541,6 +1637,19 @@
   ;;; the rest of the run; 0 when memory is refused for a name (through
   ;;; 3.34.0 also when it was 64 bytes or more).
   (func coco_op_apply ((coco_machine * m) (size_t t) (char * err) (size_t errlen)) (out int)
+        (return (coco_op_apply_in m t 0 err errlen)))
+
+  (static)
+  (func coco_op_define_as ((const char * name) (int prec) (int type) (int kind) (int local)) (out int)
+        (if local
+            (let ((int p . 0) (int ty . 0)
+                  (int r . #'(? (== kind 0) (coco_op_infix name (aof p) (aof ty))
+                                (? (== kind 1) (coco_op_prefix name (aof p) (aof ty)) (coco_op_postfix name (aof p) (aof ty))))))
+              (if (and (== r 1) (or (!= p prec) (!= ty type)))
+                  (return (? (== local 2) 1 (coco_op_local_add name prec type kind))))))
+        (return (coco_op_define name prec type kind)))
+
+  (func coco_op_apply_in ((coco_machine * m) (size_t t) (int local) (char * err) (size_t errlen)) (out int)
         (let ((size_t p . #'(coco_deref m (coco_arg m t 0)))
               (size_t ty . #'(coco_deref m (coco_arg m t 1)))
               (size_t nm . #'(coco_deref m (coco_arg m t 2)))
@@ -1564,8 +1673,8 @@
           (if (and (coco-tag-is ATOM (nth nm (-> m heap))) (not (coco_is_nil m nm)))
               (block (if (not (coco_op_name_ok m nm prec kind))
                          (block (snprintf err errlen "op/3 refuses that name") (return -1)))
-                     (if (not (coco_op_define (coco_atom_name m (coco_name_of m nm))
-                                            (cast int prec) type kind))
+                     (if (not (coco_op_define_as (coco_atom_name m (coco_name_of m nm))
+                                            (cast int prec) type kind local))
                          (block (snprintf err errlen "op/3: out of memory") (return 0)))
                      (return 1)))
           (set l nm)
@@ -1578,16 +1687,28 @@
               (block (snprintf err errlen "op/3 wants an atom or a list of atoms") (return -1)))
           (while (coco_is_cons m nm)
             (let ((size_t h . #'(coco_deref m (coco_arg m nm 0))))
-              (if (not (coco_op_define (coco_atom_name m (coco_name_of m h))
-                                     (cast int prec) type kind))
+              (if (not (coco_op_define_as (coco_atom_name m (coco_name_of m h))
+                                     (cast int prec) type kind local))
                   (block (snprintf err errlen "op/3: out of memory") (return 0))))
             (set nm (coco_deref m (coco_arg m nm 1))))
           (return 1)))
-  (func coco_op_dyn_count () (out size_t) (return coco_ndynops))
+  (func coco_op_dyn_count () (out size_t) (return (+ coco_ndynops (- coco_lopn coco_lopb))))
 
   (func coco_op_dyn_at ((size_t i) (const char ** name) (int * prec)
                       (int * type) (int * kind)) (out int)
-        (if (or (>= i coco_ndynops) (not ($ (nth i coco_dynops) live))) (return 0))
+        ;; the read's own stand after the table's (5.2.0), and hide one there
+        (if (>= i coco_ndynops)
+            (let ((size_t at . #'(+ coco_lopb (- i coco_ndynops))))
+              (if (>= at coco_lopn) (return 0))
+              (set (cof name) ($ (nth at coco_lops) name))
+              (set (cof prec) ($ (nth at coco_lops) prec))
+              (set (cof type) ($ (nth at coco_lops) type))
+              (set (cof kind) ($ (nth at coco_lops) kind))
+              (return 1)))
+        (if (not ($ (nth i coco_dynops) live)) (return 0))
+        (if (and (> coco_lopn coco_lopb)
+                 (>= (coco_op_local ($ (nth i coco_dynops) name) ($ (nth i coco_dynops) kind) prec type) 0))
+            (return 0))
         (set (cof name) ($ (nth i coco_dynops) name))
         (set (cof prec) ($ (nth i coco_dynops) prec))
         (set (cof type) ($ (nth i coco_dynops) type))
@@ -1600,9 +1721,29 @@
   ;;; priority 0 is not an operator: it hides the built-in and the lookup
   ;;; answers 0, which is what `op(0, T, N)' means.
 
-  (static)
+  ;;; ...where some read has operators of its own, those first
+  (weak) (cold)
+  (func coco_op_dyn_local ((const char * s) (int kind) (int * prec) (int * type))
+        (out int)
+        (let ((int r . #'(coco_op_local s kind prec type)))
+          (if (!= r -1) (return r)))
+        (let ((size_t at . #'(coco_op_dyn_any s kind)))
+          (if (or (>= at coco_ndynops) (not ($ (nth at coco_dynops) live))) (return -1))
+          (if (== ($ (nth at coco_dynops) prec) 0) (return 0))
+          (set (cof prec) ($ (nth at coco_dynops) prec))
+          (set (cof type) ($ (nth at coco_dynops) type))
+          (return 1)))
+
+  ;;; whether an operator was ever declared here (5.2.0): none at a start, whose
+  ;;; ten thousand questions then go to the built-in table at once
+  (static) (inline)
+  (func coco_op_dyn_some () (out int)
+        (return (or (!= (code "__atomic_load_n(&coco_ndynops, __ATOMIC_RELAXED)") 0) (coco_lops_any))))
+
+  (weak)
   (func coco_op_dyn_lookup ((const char * s) (int kind) (int * prec) (int * type))
         (out int)
+        (if (coco_lops_any) (return (coco_op_dyn_local s kind prec type)))
         (let ((size_t at . #'(coco_op_dyn_any s kind)))
           (if (or (>= at coco_ndynops) (not ($ (nth at coco_dynops) live))) (return -1))
           (if (== ($ (nth at coco_dynops) prec) 0) (return 0))
@@ -1615,13 +1756,15 @@
         (return (coco_op_dyn_lookup s kind prec type)))
 
   (func coco_op_infix ((const char * s) (int * prec) (int * type)) (out int)
-        (let ((int d . #'(coco_op_dyn_lookup s 0 prec type)))
-          (if (>= d 0) (return d)))
+        (if (coco_op_dyn_some)
+            (let ((int d . #'(coco_op_dyn_lookup s 0 prec type)))
+              (if (>= d 0) (return d))))
         (return (coco_op_infix_static s prec type)))
 
   (func coco_op_postfix ((const char * s) (int * prec) (int * type)) (out int)
-        (let ((int d . #'(coco_op_dyn_lookup s 2 prec type)))
-          (if (>= d 0) (return d)))
+        (if (coco_op_dyn_some)
+            (let ((int d . #'(coco_op_dyn_lookup s 2 prec type)))
+              (if (>= d 0) (return d))))
         (return 0))
 
   ;;; An atom that is a postfix operator, as an operand of another operator:
@@ -1636,8 +1779,9 @@
         (return 0))
 
   (func coco_op_prefix ((const char * s) (int * prec) (int * type)) (out int)
-        (let ((int d . #'(coco_op_dyn_lookup s 1 prec type)))
-          (if (>= d 0) (return d)))
+        (if (coco_op_dyn_some)
+            (let ((int d . #'(coco_op_dyn_lookup s 1 prec type)))
+              (if (>= d 0) (return d))))
         (return (coco_op_prefix_static s prec type)))
 
   (func coco_op_is_any ((const char * s)) (out int)
@@ -5129,13 +5273,46 @@
             (block (coco_write_stop m) (return 1)))
         (return (coco_write_fun m b t mode maxprec depth)))
 
+  ;;; THE PORTRAY HOOK (3.54.0), filled in by the builtins module
+  ;;; (`coco_portray_call' in lib/builtins-format.cicili): it asks portray/1,
+  ;;; or portray_goal(G), of T at priority PREC, its text put on B, and
+  ;;; answers 1 it portrayed T, 0 it did not, -1 it threw (the write is
+  ;;; stopped, `wpstop'). Null in a binary with no builtins module, where
+  ;;; nothing asks it.
+  (static) (var func coco_portray_hook ((coco_machine * m) (coco_strbuf * b) (size_t t)
+                                        (int prec)) (out int))
+
   ;;; A VARIABLE OF A WRITE THAT NAMES THEM, out of line (an unnamed one is
   ;;; the writer's common case): write_canonical/1's `_' and `A' ... `Z',
   ;;; `A1' ... from the map `coco_write_canon' filled (`wcanon', 3.1.0),
   ;;; else write_term/2's variable_names or a cyclic write's S_N, else, as
   ;;; any other write, `_G' and the cell.
+  ;;; And a variable's attributes after it, where write_term/2 asked for them
+  ;;; (5.2.0, attributes(A)).
+  (static) (decl) (func coco_write_var_name ((coco_machine * m) (coco_strbuf * b) (size_t t)) (out int))
   (weak)
   (func coco_write_named_var ((coco_machine * m) (coco_strbuf * b) (size_t t)) (out int)
+        (let ((int r . #'(coco_write_var_name m b t)) (int how . #'(-> m wattr)))
+          (if (or (== how 0) (not (coco_attvar m t))) (return r))
+          (cond
+            ((== how 1)
+             (coco_sb_putc b (cast char 123))
+             (coco_write_rec m b (coco_att_value m t) (-> m wattrm) 1200 0)
+             (return (coco_sb_putc b (cast char 125))))
+            ((and (== how 2) (!= coco_portray_hook nil))
+             (let ((size_t sg . #'(-> m wpgoal)) (size_t so . #'(-> m wpopts)) (int sm . #'(-> m wattrm)))
+               (set (-> m wpgoal) (coco_new_atom m "$att_show"))
+               (set (-> m wpopts) (coco_new_nil m))
+               (set (-> m wattr) 0)
+               (coco_portray_hook m b t 999)
+               (set (-> m wattr) how) (set (-> m wattrm) sm)
+               (set (-> m wpgoal) sg) (set (-> m wpopts) so)
+               (return 1)))
+            (#t (return (coco_sb_put b "{...}"))))
+          (return r)))
+
+  (static)
+  (func coco_write_var_name ((coco_machine * m) (coco_strbuf * b) (size_t t)) (out int)
         (if (!= (-> m wcanon) nil)
             (let ((size_t v . 0))
               (if (and (coco_varmap_get (cast (coco_varmap *) (-> m wcanon)) t (aof v)) (>= v 1))
@@ -5152,15 +5329,6 @@
               (return (coco_sb_put b (coco_atom_name m (nth i (-> m wnames)))))))
         (coco_sb_put b "_G")
         (return (coco_sb_put_i64 b (cast i64 t))))
-
-  ;;; THE PORTRAY HOOK (3.54.0), filled in by the builtins module
-  ;;; (`coco_portray_call' in lib/builtins-format.cicili): it asks portray/1,
-  ;;; or portray_goal(G), of T at priority PREC, its text put on B, and
-  ;;; answers 1 it portrayed T, 0 it did not, -1 it threw (the write is
-  ;;; stopped, `wpstop'). Null in a binary with no builtins module, where
-  ;;; nothing asks it.
-  (static) (var func coco_portray_hook ((coco_machine * m) (coco_strbuf * b) (size_t t)
-                                        (int prec)) (out int))
 
   (func coco_portray_install ((func h ((coco_machine * m) (coco_strbuf * b) (size_t t)
                                        (int prec)) (out int)))

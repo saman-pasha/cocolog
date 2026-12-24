@@ -162,12 +162,12 @@ t37_rules :-
     %% alone, and the reason is required. cl_acks/3 reads them out of a
     %% file's codes and its comment regions; the text below is a quoted
     %% string, so it is no acknowledgement of anything in THIS file.
-    AckSrc = "p :- q.   % cocolint: P1 -- shown on purpose\n% cocolint: L1, X3 -- the next line\nr.\n",
+    AckSrc = "p :- q.   % cocolint: P1 -- shown on purpose\n% cocolint: L1, C2 -- the next line\nr.\n",
     cc_regions(AckSrc, AckRegs),
     cl_acks(AckSrc, AckRegs, Acks),
     findall(Ln-Cov-Ids, member(ack(_, Ln, Cov, Ids, _), Acks), AckLines),
     must('after code it covers its line; alone, the next', AckLines,
-         [1-1-['P1'], 2-3-['L1', 'X3']]),
+         [1-1-['P1'], 2-3-['L1', 'C2']]),
     ( memberchk(u1-warn, Sevs) -> U1 = warn ; U1 = other ),
     %% U1 keeps them honest: one whose finding has gone would excuse the
     %% next thing to land on its line, so it is a finding itself, and so
@@ -277,15 +277,15 @@ t37_card :-
     read_file_to_codes('tools/cocolint/traps.jsonl', TrapCodes),
     t37_rows(TrapCodes, Rows),
     length(Rows, NRows),
-    must('rows in the card', NRows, 20),
+    must('rows in the card', NRows, 19),
     findall(Id, ( member(R, Rows), t37_field(R, id, Id) ), Ids),
     sort(Ids, SortedIds),
     length(SortedIds, NIds),
-    must('every id distinct', NIds, 20),
-    %% FIVE OF THE TWENTY-ONE CARRY A PATTERN, and the gap is the point
+    must('every id distinct', NIds, 19),
+    %% THREE OF THE NINETEEN CARRY A PATTERN, and the gap is the point
     %% of the card: a row documents a divergence, and only some divergences
-    %% are things a linter can SEE in a source file. `X3' can be matched --
-    %% a predicate cocolog leaves out on purpose is right there in the text
+    %% are things a linter can SEE in a source file. `P1' can be matched --
+    %% a flag that does not answer is right there in the text, by its name
     %% -- and `I1', which is about a cut you should not add, cannot be.
     %% (There were thirty-four rows until 2.0.0, when A2, the integer
     %% literal past 61 bits, and O1, the order of two integers past them,
@@ -345,7 +345,7 @@ t37_card :-
     %% row went too at 3.57.0, when a halt in a nested search became swipl's.
     findall(P, ( member(R, Rows), t37_field(R, pattern, P) ), Pats),
     length(Pats, NPats),
-    must('rows carrying an S1 pattern term', NPats, 4),
+    must('rows carrying an S1 pattern term', NPats, 3),
     findall(x, ( member(R, Rows), t37_field(R, cite, Cites), Cites == [] ), NoCite),
     must('rows with no citation at all', NoCite, []),
 

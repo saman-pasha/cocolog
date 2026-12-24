@@ -73,10 +73,8 @@ selftest_main :-
     %% (X2, "there is no stream layer", left the card at 3.66.0: a first
     %% call of open/3 loads library(stream), as swipl's autoloader would)
 
-    %% ---- X3: absent, deliberately, so ported code errors --------------
-    %% (setup_call_cleanup/3 left the row at 3.1.0, numbervars/3 at 3.40.0,
-    %% predsort/3 at 3.76.0)
-    freeze(_F3, true),   % cocolint: X3 -- walked into on purpose
+    %% (X3, predicates that were absent, left the card at 5.2.0 with its last
+    %% three: freeze/2, dif/2 and when/2 are swipl's)
 
     %% ---- P1: ten flags answer, and this is none of them ---------------
     current_prolog_flag(occurs_check, _B),   % cocolint: P1 -- walked into on purpose

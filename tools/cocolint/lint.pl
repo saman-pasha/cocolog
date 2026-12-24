@@ -28,10 +28,10 @@
 %%     U1  an acknowledgement that acknowledges nothing, or gives no reason
 %%
 %% A FINDING THE CODE MEANS IS ACKNOWLEDGED WHERE IT STANDS, by a comment
-%% that names it and says why -- a lesson that shows dif/2 missing commits
-%% the trap on purpose:
+%% that names it and says why -- a lesson that shows a flag that does not
+%% answer commits the trap on purpose:
 %%
-%%     catch(dif(a, b), error(E, _), true),   % cocolint: X3 -- the lesson
+%%     \+ current_prolog_flag(occurs_check, _),   % cocolint: P1 -- the lesson
 %%
 %% See cl_acks/3 below for the whole of the rule.
 %% WHY THIS IS CLAUSES AND NOT PYTHON. A lint rule IS a clause -- a head that

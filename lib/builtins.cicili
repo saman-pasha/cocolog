@@ -100,6 +100,22 @@
     ("$tbl_list"               1 coco_b_tbl_list)
     ("$tbl_facts"              3 coco_b_tbl_facts)
     ("$tbl_is"                 2 coco_b_tbl_is)
+    ;; attributed variables (5.2.0, lib/builtins-attv.cicili)
+    ("attvar"                  1 coco_b_attvar)
+    ("put_attr"                3 coco_b_put_attr)
+    ("get_attr"                3 coco_b_get_attr)
+    ("del_attr"                2 coco_b_del_attr)
+    ("get_attrs"               2 coco_b_get_attrs)
+    ("put_attrs"               2 coco_b_put_attrs)
+    ("del_attrs"               1 coco_b_del_attrs)
+    ("term_attvars"            2 coco_b_term_attvars)
+    ("copy_term_nat"           2 coco_b_copy_term_nat)
+    ("nonground"               2 coco_b_nonground)
+    ("$freeze"                 2 coco_b_dfreeze)
+    ("$suspend"                3 coco_b_dsuspend)
+    ("$eval_when_condition"    2 coco_b_eval_when)
+    ("$att_beside"             2 coco_b_att_beside)
+    ("$attvars_since"          2 coco_b_attvars_since)
     ("acyclic_term"            1 coco_b_acyclic_term)
     ("cyclic_term"             1 coco_b_cyclic_term)
     ("term_variables"          2 coco_b_term_variables)
@@ -152,7 +168,7 @@
     ("abolish"                 2 coco_b_abolish2)
 
     ("nb_setval"               2 coco_b_setval)
-    ("nb_getval"               2 coco_b_getval)
+    ("nb_getval"               2 coco_b_getval :declines)
     ("nb_current"              2 coco_b_nb_current :declines)
     ("nb_delete"               1 coco_b_nb_delete)
     ("$nb_keys"                1 coco_b_nb_keys)
@@ -165,7 +181,7 @@
     ("$store_mute"             0 coco_b_store_mute)
     ("$store_unmute"           0 coco_b_store_unmute)
     ("b_setval"                2 coco_b_bsetval)
-    ("b_getval"                2 coco_b_getval)
+    ("b_getval"                2 coco_b_getval :declines)
 
     ("with_output_to"          2 coco_b_with_output_to)
 
@@ -196,6 +212,7 @@
     ("$source_file"            2 coco_b_source_file)
     ("$source_file_multi"      2 coco_b_source_file_multi)
     ("$modules"                1 coco_b_modules)
+    ("$module_exports"         3 coco_b_module_exports)
     ;; the halt's hooks (3.71.0); at_halt/1, cancel_halt/1 and the run are
     ;; clauses over them (the Prolog half)
     ("$at_halt_add"            3 coco_b_at_halt_add)
@@ -784,7 +801,7 @@
            ;; leaves one at every answer, its last too, and so does
            ;; `'$cp_member'/2', the goal first and the list after it, over
            ;; the program's
-           "current_predicate(S) :- '$cp_spec'(S, PI), ( ground(PI) -> '$cp_defined'(PI) ; '$predicates'(L), '$cp_member'(PI, L) )."
+           "current_predicate(S) :- '$cp_spec'(S, PI), ( ground(PI) -> '$cp_defined'(PI) ; PI = N//A -> '$predicates'(L), '$cp_member'(N/A2, L), A2 >= 2, A is A2-2 ; '$predicates'(L), '$cp_member'(PI, L) )."
            ;; swipl's current_predicate/2 (4.10.0): a head given is asked of as
            ;; the /1 named whole is, a library's export imported first (swipl's
            ;; '$defined_predicate'/1), one unbound walks the program's of the name;
@@ -804,6 +821,14 @@
            ;; The C half answers a bound key in one step and declines an
            ;; unbound one, which enumerates, to this clause
            "nb_current(K, V) :- '$nb_keys'(Ks), '$cp_member'(K, Ks), nb_getval(K, V)."
+           ;; A GLOBAL NOBODY SET, READ WHILE THE PROGRAM HAS exception/3 (5.2.0,
+           ;; swipl's hook): exception(undefined_global_variable, Key, Action) may
+           ;; set it and say retry, or say fail. The C half declines to these
+           ;; where the program defines it, and raises else
+           "nb_getval(K, V) :- '$gv_missing'(K, V)."
+           "b_getval(K, V) :- '$gv_missing'(K, V)."
+           "'$gv_missing'(K, V) :- exception(undefined_global_variable, K, A), !, ( A == fail -> fail ; A == retry, nb_current(K, V0) -> V = V0 ; existence_error(variable, K) )."
+           "'$gv_missing'(K, _) :- existence_error(variable, K)."
 
            ;; ---- dicts (5.0.0), what the C rows decline: a key unbound,
            ;; and a dot that is no key's lookup (lib/builtins-dict.cicili)
@@ -1239,7 +1264,22 @@
            ;; current_module/1 (3.78.0), one clause as swipl's over
            ;; '$current_module'/2: a module given, an atom the modules hold,
            ;; and any other term none; unbound, each of them ('$modules'/1)
-           "current_module(Module) :- '$modules'(Modules), ( atom(Module) -> memberchk(Module, Modules) ; var(Module) -> '$cp_in'(Module, Modules) ).")))
+           "current_module(Module) :- '$modules'(Modules), ( atom(Module) -> memberchk(Module, Modules) ; var(Module) -> '$cp_in'(Module, Modules) )."
+           ;; module_property/2 (5.2.0): of a module a file read here defines its
+           ;; file and what its module/2 exports; a library cocolog compiles in
+           ;; has its class alone
+           "module_property(Module, Property) :- ( var(Module) -> current_module(Module) ; must_be(atom, Module), current_module(Module) -> true ), '$module_property'(Property, Module)."
+           "'$module_property'(class(Class), M) :- '$module_class'(M, Class)."
+           "'$module_property'(file(File), M) :- '$module_exports'(M, File, _)."
+           "'$module_property'(exports(Exports), M) :- ( '$module_exports'(M, _, All) -> '$module_ops'(All, _, Exports) ; M == user -> Exports = [] )."
+           "'$module_property'(exported_operators(Ops), M) :- '$module_exports'(M, _, All), '$module_ops'(All, Ops, _)."
+           "'$module_class'(user, Class) :- !, Class = user."
+           "'$module_class'(system, Class) :- !, Class = system."
+           "'$module_class'(prolog, Class) :- !, Class = system."
+           "'$module_class'(M, Class) :- '$module_exports'(M, File, _), !, ( sub_atom(File, _, _, _, '/library/') -> Class = library ; sub_atom(File, _, _, _, '/lib/swipl/') -> Class = library ; Class = user )."
+           "'$module_class'(_, library)."
+           "'$module_ops'([], [], [])."
+           "'$module_ops'([X|Xs], Ops, Ps) :- ( X = op(_, _, _) -> Ops = [X|Ops1], Ps = Ps1 ; X = N//A, integer(A) -> A1 is A+2, Ops = Ops1, Ps = [N/A1|Ps1] ; Ops = Ops1, Ps = [X|Ps1] ), '$module_ops'(Xs, Ops1, Ps1).")))
 
 (generic decl-builtins
   ()
@@ -2871,8 +2911,9 @@
   ;;; last of a name the one that holds. singletons(Bool) takes true, false,
   ;;; on, off, 1 and 0; functor_name(Atom) names the term, `$VAR' if none;
   ;;; attvar(Action) is an atom in the scan and skip, bind or error after it,
-  ;;; else domain_error(numbervar_option, Options). cocolog has no
-  ;;; attributed variable, so the action is only checked.
+  ;;; else domain_error(numbervar_option, Options): an attributed variable of
+  ;;; the term (5.2.0) is left as it is by skip, bound as another by bind, and
+  ;;; by error, which no action is too, type_error(free_of_attvar, Term).
   ;;;
   ;;; UNDER singletons(true) a variable met once in the term's TREE is bound
   ;;; to Functor('_') and takes no number. A shared subterm counts at each
@@ -2961,6 +3002,15 @@
           (if (== r 0)
               (block (set vn 0)
                      (set r (coco_b_collect_vars m t 1 (aof v) (aof vn) (aof vcap)))))
+          ;; the attributed ones among them (5.2.0)
+          (if (and (== r 1) (-> m natt) (not (and hav (== (coco_name_of m av) (coco_intern m "bind")))))
+              (let ((size_t kn . 0))
+                (for ((size_t i . 0)) (< i vn) ((++ i))
+                  (if (coco_attvar m (nth i v))
+                      (if (not (and hav (== (coco_name_of m av) (coco_intern m "skip"))))
+                          (block (free v) (return (coco_m_type_error e "free_of_attvar" t))))
+                    (block (set (nth kn v) (nth i v)) (set kn (+ kn 1)))))
+                (set vn kn)))
           ;; a variable's places in the tree, counted to 2, for singletons
           (if (and (== r 1) sing (> vn 0) (coco_acyclic m t))
               (block

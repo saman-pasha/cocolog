@@ -837,15 +837,19 @@
             ((== x 1)
              (let ((u32 gdone . 0))
                ;; no guard runs under a depth limit (3.74.0): each is a goal
-               ;; its call port asks
+               ;; its call port asks. Nor on a machine with attributed
+               ;; variables (5.2.0): what the head bound may have hooks to
+               ;; run before the body's first goal
                (set matched (coco_clause_run_g m st cd call args roots (aof ng) regs
-                                               (? (or gl (bitand (-> e tclock) 2)) 0 (coco_guard_budget e cd))
+                                               (? (or gl (or (bitand (-> e tclock) 2) (-> m natt))) 0 (coco_guard_budget e cd))
                                                (aof gdone)))
                (if (!= matched -1) (set (-> e steps) (+ (-> e steps) (cast u64 gdone))))
                (if (< gdone (-> cd ngd)) (set regs nil))))
             ;; no environment under a depth limit either (3.74.0): the
-            ;; body is built whole, its goals the steps its call port asks
-            ((and (>= x 2) (<= x 3) (== (-> e trace) 0) (not gl) (not (bitand (-> e tclock) 2)))
+            ;; body is built whole, its goals the steps its call port asks --
+            ;; and none of a body with guards beside attributed variables
+            ((and (>= x 2) (<= x 3) (== (-> e trace) 0) (not gl) (not (bitand (-> e tclock) 2))
+                  (not (and (== x 3) (-> m natt))))
              (return (coco_try_env e cd cl call args goals barrier)))
             ((== x 3)
              (let ((u32 gdone . 0))
@@ -3056,7 +3060,7 @@
                (set bst (coco_engine_bstore catcher))
                (set pmark (-> bst len))))
 
-          (set cell (coco_store_put bst m (coco_ball_storable m ball)))
+          (set cell (coco_store_put_att bst m (coco_ball_storable m ball)))
           ;; A BALL THE STORE HAD NO ROOM FOR IS NOT THROWN (3.62.3): the
           ;; put wrote nothing and stopped the run (`coco_store_put_short'),
           ;; which ends `out of memory' with nothing unwound. Through
@@ -3183,7 +3187,7 @@
           (if (!= bst st)
               (if ( == catcher e)
                   (block
-                   (set cell (coco_store_put st m (coco_store_read m bst cell)))
+                   (set cell (coco_store_put_att st m (coco_store_read m bst cell)))
                    (set size (- (-> st len) cell))
                    (set (-> bst len) pmark)
                    (coco_store_shrink_empty bst)
@@ -3472,6 +3476,9 @@
                  ;; does NOT say "type error" for it -- measured
                  (if (== 0 (strcmp a1 "evaluable"))
                      (block (snprintf out len "Arithmetic: `%s' is not a function" a2)
+                            (return)))
+                 (if (== 0 (strcmp a1 "free_of_attvar"))
+                     (block (snprintf out len "Type error: `%s' contains attributed variables" a2)
                             (return)))
                  (snprintf out len "Type error: `%s' expected, found `%s' (%s)" a1 a2
                            (coco_err_kind m (coco_arg m f 1)))
@@ -4203,6 +4210,15 @@
   (func coco_unknown_error_q ((coco_engine * e) (int qual) (u64 mid) (u64 nid) (u32 arity)
                               (size_t b) (size_t k)) (out int)
         (let ((coco_machine * m . #'(-> e m)) (size_t ctx . 0) (size_t ind . 0))
+          ;; a module's hook of attributed variables is said as it is called,
+          ;; `m:attr_unify_hook/2' (5.2.0, `coco_hook_nid')
+          (let ((const char * nm . #'(coco_atom_name m nid)) (const char * c . #'(strrchr (coco_atom_name m nid) 58)))
+            (if (and (!= c nil) (!= 0 (coco_att_hook (+ c 1))))
+                (let ((char md [512]))
+                  (snprintf md (sizeof md) "%.*s" (cast int (- c nm)) nm)
+                  (set qual 1)
+                  (set mid (coco_intern m md))
+                  (set nid (coco_intern m (+ c 1))))))
           (cond
             ((== (coco-bar-pred b) 0) (set ctx (coco_unknown_ctx e)))
             ((or qual (coco-bar-sys b) (coco-bar-meta b)
