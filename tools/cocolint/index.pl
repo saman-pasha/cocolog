@@ -650,6 +650,9 @@ ix_capability('a recursion that ends, and answers kept',
               [table, tabling, memo, memoize, 'left recursion', 'cached answers', 'dynamic programming',
                'shortest path', 'transitive closure', 'fixed point', continuation, 'effect handler', reset, shift],
               [tabling], ['tier-2 library'], local).
+ix_capability('entries under a key, each with a reference',
+              [recorded, recorda, recordz, erase, instance, 'recorded database', reference, 'job queue', 'remove one entry'],
+              [recorded], ['tier-2 library'], local).
 ix_capability('a goal that waits for a variable',
               [freeze, dif, when, coroutine, 'delayed goal', suspend, 'attributed variable', put_attr, attr_unify_hook,
                lazy, 'constraint solver'],

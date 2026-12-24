@@ -1441,6 +1441,9 @@
   (func coco_m_term_text ((coco_engine * e) (size_t t)) (out char *)
         (let ((coco_strbuf b) (size_t r0 . #'(coco_refusals)))
           (coco_sb_init (aof b))
+          ;; the attributes of its variables beside it (5.3.0), for
+          ;; `coco_m_read_term' and a run's goal to give them back
+          (if (-> (-> e m) natt) (set t (coco_att_wrap (-> e m) t)))
           (if (or (not (coco_write_canonical (-> e m) (aof b) t))
                   (!= (coco_refusals) r0))
               (block (coco_sb_free (aof b)) (return nil)))
@@ -1451,7 +1454,7 @@
           (if (== src nil) (return 0))
           ;; a text `coco_m_term_text' wrote: a string in it a string (4.0.0)
           (if (not (coco_read_canonical (-> e m) src (aof t))) (return 0))
-          (return t)))
+          (return (coco_att_unwrap (-> e m) t))))
 
   (func coco_m_read_short ((coco_engine * e)) (out int)
         (return (coco_read_short (-> e m))))
@@ -1537,11 +1540,17 @@
           (coco_reader_free (aof r))
           (return rc)))
 
+  ;;; how the machine that runs on this thread has the raw walk take a back
+  ;;; quote (5.3.0): the walk's callers in a module hand no engine
+  (static)
+  (func coco_m_raw_how () (out int)
+        (return (? (== coco_refuse_m nil) 0 (coco-raw-how coco_refuse_m 0))))
+
   (func coco_m_comments ((const char * s) (size_t n) (size_t ** at) (size_t * count)) (out int)
         (let ((coco_strbuf b) (size_t r0 . #'(coco_refusals)) (int kind . 0) (int q . 0) (size_t at0 . 0))
           (coco_sb_init (aof b))
           (set coco_raw_cmts (aof b))
-          (coco_raw_walk s n 0 nil 0 (aof kind) (aof q) (aof at0))
+          (coco_raw_walk s n 0 nil (coco_m_raw_how) (aof kind) (aof q) (aof at0))
           (set coco_raw_cmts nil)
           (set (cof at) (cast (size_t *) ($ b s)))
           (set (cof count) (/ ($ b len) (* 2 (sizeof size_t))))
@@ -1558,7 +1567,7 @@
 
   (func coco_m_raw_walk ((const char * s) (size_t n) (size_t * end)) (out int)
         (let ((int kind . 0) (int q . 0) (size_t at0 . 0) (size_t p . 0))
-          (set p (coco_raw_walk s n 0 nil 0 (aof kind) (aof q) (aof at0)))
+          (set p (coco_raw_walk s n 0 nil (coco_m_raw_how) (aof kind) (aof q) (aof at0)))
           (if (!= end nil) (set (cof end) p))
           (return kind)))
 
@@ -1590,7 +1599,7 @@
           (set rc (coco_read_clause (aof r) (aof t)))
           (if (!= rc -1) (block (coco_reader_free (aof r)) (return 0)))
           (set id (coco_reader_load_error (aof r) (aof ln) (aof cl) (aof a1) (aof a2)))
-          (coco_raw_walk src n 0 nil chars (aof kind) (aof q) (aof at0))
+          (coco_raw_walk src n 0 nil (coco-raw-how m chars) (aof kind) (aof q) (aof at0))
           (cond
             ((or (== kind 3) (== kind 4)) (set pos 0))
             (#t
@@ -1632,7 +1641,9 @@
           (if (not (coco_is_callable m d)) (return 0))
           (if (== (coco_arity m d) 0)
               (let ((const char * nm . #'(coco_atom_name m (coco_name_of m d))))
-                (return (and (!= 0 (strcmp nm "user_output")) (!= 0 (strcmp nm "user_error"))))))
+                ;; current_output, since 5.3.0, is wherever the replay's console is
+                (return (and (and (!= 0 (strcmp nm "user_output")) (!= 0 (strcmp nm "user_error")))
+                             (!= 0 (strcmp nm "current_output"))))))
           (return (and (== (coco_arity m d) 1)
                        (== 0 (strcmp (coco_atom_name m (coco_name_of m d)) "$stream"))))))
 
@@ -1739,6 +1750,7 @@
               (size_t r0 . #'(coco_refusals))
               (size_t t . #'(coco_store_read m bs (-> e ball_cell))))
           (coco_sb_init (aof b))
+          (if (-> m natt) (set t (coco_att_wrap m t)))
           (if (or (not (coco_write_term m (aof b) t 1 1))
                   (!= (coco_refusals) r0))
               (block (coco_sb_free (aof b)) (return nil)))
@@ -1761,6 +1773,8 @@
                                 "the goal would not read")))
                (set out -1))
             (block
+             ;; the attributes its variables came with (5.3.0)
+             (set g (coco_att_unwrap m g))
              ;; THE GOAL SWIPL'S C CALLS (3.44.0): a thread's goal is
              ;; callProlog()'s, a control construct its system predicate
              ;; (`coco_c_root'), whose raise before it runs -- a goal that is

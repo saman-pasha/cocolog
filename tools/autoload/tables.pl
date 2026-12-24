@@ -31,21 +31,31 @@
 %% table to what this writes.
 
 at_modules([signal, stream, thread]).
-at_libraries([sort, random, option, dicts, gensym, debug, strings, tabling, attvar, dif, when]).
+at_libraries([sort, random, option, dicts, gensym, debug, strings, tabling, attvar, dif, when, recorded]).
+
+%% AND THE HOOKS OF THEIR ATTRIBUTES (5.3.0): a term that comes from another process, or from a
+%% thread's, may hold what dif/2 left on a variable where nobody has called dif/2 yet. A hook's
+%% predicate is named by its module here (`dif:attr_unify_hook'), and its first call
+%% loads the library.
+at_hook(dif, dif).
+at_hook(when, when).
+at_hook(clpfd, M) :- member(M, [clpfd, clpfd_aux, clpfd_gcc_num, clpfd_gcc_occurred, clpfd_gcc_vs, clpfd_relation]).
 
 at_main :-
     at_modules(Mods),
     at_libraries(Libs),
     findall(N-A-M,
-            ( (   member(M, Mods),
-                  at_source(M, F),
-                  at_names(F, Keys)
-              ;   member(M, Libs),
-                  at_exports(M, Keys)
-              ),
-              member(K, Keys),
-              at_key(K, N, A),
-              \+ ( memberchk(M, Mods), sub_atom(N, 0, _, _, '$') )
+            (   (   member(M, Mods),
+                    at_source(M, F),
+                    at_names(F, Keys)
+                ;   member(M, Libs),
+                    at_exports(M, Keys)
+                ),
+                member(K, Keys),
+                at_key(K, N, A),
+                \+ ( memberchk(M, Mods), sub_atom(N, 0, _, _, '$') )
+            ;   at_hook(M, Name), member(H/A, [attr_unify_hook/2, attribute_goals/3]),
+                atomic_list_concat([Name, ':', H], N)
             ),
             Rows0),
     sort(Rows0, Rows),

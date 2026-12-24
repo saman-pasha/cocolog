@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 5.2.0, 2026-12-24.
+As of cocolog 5.3.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -10,9 +10,6 @@ that entry has the detail.
 
 ## Gaps against swipl
 
-- **What swipl's other libraries do with dicts** (5.0.0): `json_read_dict/2,3` and `atom_json_dict/3` (cocolog's
-  library(json) answers its own terms), `dict_options/2`, `print_message/2` with a dict, and the dict a stack limit's
-  error carries as its context.
 - **The suggestions after an unknown procedure** (3.3.0): a library predicate whose FIRST call was a library's own is not
   imported by the program's later call (3.91.0), so it is not suggested
   and current_predicate/1 does not name it: the step asks once a functor,
@@ -61,21 +58,14 @@ that entry has the detail.
     and an evaluation holds its tables in memory: nothing puts them on a disk but a
     turn's end.
 - **What attributed variables do not do yet** (5.2.0).
-  - An attribute stops at a text: a channel, a green task's or a thread's goal and answer.
-    swipl's message queue and `thread_create/2` carry them. Send what waits as goals
-    (`copy_term/3`).
-  - `subsumes_term/2` answers without the hooks of what it would bind.
   - `library(clpfd)` works on 64 bits, and `library(clpb)`, `library(chr)` and `library(clpr)`
     are not carried. swipl's clpb.pl shares six names with clpfd.pl, and here a
     program that loads both would have the clauses of each in one predicate.
   - A closure that library(clpfd) builds at run time (`G =.. [F, X], call(G)`) is the
     program's predicate where the program has one of the name.
-- **The recorded database** (`recorda/2,3`, `recorded/2,3`, `erase/1`).
 - **An operator that a module's file declares and does not export** (5.2.0) is everybody's, as
   through 5.1.0, unless it stood already. swipl's is gone when the file's text is read. A
   program's module that a cocolog of today reads may count on it.
-- **Options of read_term/2 that are taken and have no effect**: `back_quotes(B)`,
-  `cycles(B)`, `dotlists(B)`.
 - **What libcocolog does not do** (4.9.0; libswipl does).
   - A C function that is a predicate answers once: it cannot leave a choice point, and
     it may not call the engine back.
@@ -114,10 +104,10 @@ that entry has the detail.
   it calls free are lost at the next write over them.
 - **A module's own stdio** is no declared foreign call: a green task whose module
   prints to a full pipe holds up every write in the world.
-- **A term of shared halves in the store** (4.9.0). `f(X, X)` made N deep is N cells
-  and 2^N parts. The heap, copy_term/2 and a report keep to the cells; what is put in the
-  store -- findall/3's answers, a ball, an assert, nb_setval/2 -- is the tree, and
-  `throw/1` of one 40 deep takes all the memory there is. swipl's keeps the sharing.
+- **A term of shared halves as a text** (4.9.0, 5.3.0). `f(X, X)` made N deep is N cells
+  and 2^N parts. The heap, copy_term/2, findall/3's answers, a ball and a global keep
+  the sharing; what goes to a channel, a thread or a green task goes as text, which has none.
+  swipl's message queue keeps it.
 - **Deep expressions** (3.61.0). Past an expression's 101st compound, the
   evaluator walks the whole expression to ask whether it is cyclic. Only a
   raise, or a run that never ends, distinguishes a cyclic expression

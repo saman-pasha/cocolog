@@ -3946,8 +3946,8 @@
           ;; collection left more than it (SOVER). The step collects first
           ;; where its engine may and no collection has just said so, then
           ;; asks what the stacks hold: past the limit it raises
-          ;; error(resource_error(stack), _), as swipl's stack_limit stops a
-          ;; search; under it the run goes on, and the step this took is
+          ;; error(resource_error(stack), Dict), as swipl's stack_limit stops a
+          ;; search, Dict what they held (`coco_stack_ctx'); under it the run goes on, and the step this took is
           ;; given back (the loop counts it again as it goes round), so the
           ;; inferences are what they were. A machine out of memory raises
           ;; nothing here, and the stop is memory's (2) below
@@ -3969,7 +3969,7 @@
                     (let ((size_t f . #'(coco_make1 m "resource_error" (coco_new_atom m "stack"))))
                       (if (not (-> m oom))
                           (block (set (-> e kcall) 0)
-                                 (return (coco_raise e f))))))
+                                 (return (coco_raise_ctx e f (coco_stack_ctx e)))))))
                 (if (== (-> e halted) 0) (set (-> e halted) 2))))
           (if (and (== (-> e halted) 2) (not (-> m oom)))
               (block

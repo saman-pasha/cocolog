@@ -413,7 +413,7 @@
                 . '{"bounded" "max_integer" "min_integer" "max_tagged_integer"
                     "min_tagged_integer" "float_overflow" "float_zero_div"
                     "float_undefined" "float_underflow" "float_min"
-                    "float_max" "float_max_integer" "double_quotes"
+                    "float_max" "float_max_integer" "double_quotes" "back_quotes"
                     "text_units" "verbose" "optimise_unify" "stack_limit"
                     "exit_status" "argv" "os_argv" "executable"})
   ;; AND swipl's THAT COCOLOG HAS NOT GOT, a program's to ask for and not to make:
@@ -424,7 +424,7 @@
                     "agc_close_streams" "agc_margin" "allow_dot_in_atom"
                     "allow_variable_name_as_functor" "answer_format"
                     "answer_write_options" "apple" "arch" "autoload"
-                    "back_quotes" "c_cc" "c_cflags" "c_ldflags" "c_libplso"
+                    "c_cc" "c_cflags" "c_ldflags" "c_libplso"
                     "c_libs" "char_conversion" "character_escapes"
                     "character_escapes_unicode" "cmake_build_type"
                     "colon_sets_calling_context" "compile_meta_arguments"
@@ -587,7 +587,7 @@
           (for ((size_t i . lb_npf)) (> i 0) ((-- i))
             (set acc (coco_m_cons e (coco_m_new_atom e ($ (nth (- i 1) lb_pfs) name)) acc)))
           (pthread_mutex_unlock (aof lb_pfmx))
-          (for ((size_t i . 21)) (> i 0) ((-- i))
+          (for ((size_t i . 22)) (> i 0) ((-- i))
             (set acc (coco_m_cons e (coco_m_new_atom e (nth (- i 1) lb_own_flags)) acc)))
           (return (coco_m_unify e (coco_m_arg e g 0) acc))))
 
@@ -625,9 +625,16 @@
           ;; can also SET.
           (if (== 0 (strcmp flag "double_quotes"))
               (let ((coco_machine * mm . #'(coco_m_machine e)) (const char * v . "codes"))
-                (if (== (-> mm double_quotes) 1) (set v "chars"))
-                (if (== (-> mm double_quotes) 2) (set v "atom"))
-                (if (== (-> mm double_quotes) 3) (set v "string"))
+                (if (== (coco-dq mm) 1) (set v "chars"))
+                (if (== (coco-dq mm) 2) (set v "atom"))
+                (if (== (coco-dq mm) 3) (set v "string"))
+                (return (coco_m_unify_atom e (coco_m_arg e g 1) v))))
+          ;; `back_quotes' (5.3.0): what `...` becomes
+          (if (== 0 (strcmp flag "back_quotes"))
+              (let ((int b . #'(coco-bq (coco_m_machine e))) (const char * v . "codes"))
+                (if (== b 1) (set v "chars"))
+                (if (== b 2) (set v "symbol_char"))
+                (if (== b 3) (set v "string"))
                 (return (coco_m_unify_atom e (coco_m_arg e g 1) v))))
           ;; `text_units' (1.13.0): bytes or characters, as set_prolog_flag/2
           ;; or COCOLOG_TEXT_UNITS left it for this machine
@@ -766,11 +773,23 @@
               (block
                (if (not (lb_flag_value e v "double_quotes" val 64 (aof rc))) (return rc))
                (cond
-                 ((== 0 (strcmp val "codes"))  (set (-> mm double_quotes) 0))
-                 ((== 0 (strcmp val "chars"))  (set (-> mm double_quotes) 1))
-                 ((== 0 (strcmp val "atom"))   (set (-> mm double_quotes) 2))
-                 ((== 0 (strcmp val "string")) (set (-> mm double_quotes) 3))
+                 ((== 0 (strcmp val "codes"))  (coco-dq-set mm 0))
+                 ((== 0 (strcmp val "chars"))  (coco-dq-set mm 1))
+                 ((== 0 (strcmp val "atom"))   (coco-dq-set mm 2))
+                 ((== 0 (strcmp val "string")) (coco-dq-set mm 3))
                  (#t (return (coco_m_domain_error e "double_quotes" v))))
+               (return 1)))
+          ;; `back_quotes' (5.3.0): as a directive it is this goal, and holds for
+          ;; the rest of the file as double_quotes does
+          (if (== 0 (strcmp flag "back_quotes"))
+              (block
+               (if (not (lb_flag_value e v "back_quotes" val 64 (aof rc))) (return rc))
+               (cond
+                 ((== 0 (strcmp val "codes"))       (coco-bq-set mm 0))
+                 ((== 0 (strcmp val "chars"))       (coco-bq-set mm 1))
+                 ((== 0 (strcmp val "symbol_char")) (coco-bq-set mm 2))
+                 ((== 0 (strcmp val "string"))      (coco-bq-set mm 3))
+                 (#t (return (coco_m_domain_error e "back_quotes" v))))
                (return 1)))
           (if (== 0 (strcmp flag "text_units"))
               (block
@@ -846,7 +865,7 @@
                         (or (== 0 (strcmp val "false")) (== 0 (strcmp val "off"))))
                    (block (set (-> mm nodbg) 1) (return 1)))
                (return (coco_m_type_error e "bool" v))))
-          (if (lb_flag_in lb_swi_flags 134 flag) (return (coco_m_existence_error e "prolog_flag" f)))
+          (if (lb_flag_in lb_swi_flags 133 flag) (return (coco_m_existence_error e "prolog_flag" f)))
           (return (lb_pf_set e f v 1 0 0 0))))
 
   ;;; CREATE_PROLOG_FLAG/3 (4.10.0), swipl 9.0.4's: its options first -- type(T),
@@ -898,7 +917,7 @@
                   (return (coco_m_type_error e "bool" kopt)))))
           (if (coco_m_is_var e f) (return (coco_m_instantiation_error e)))
           (if (not (coco_m_is_atom e f)) (return (coco_m_type_error e "atom" f)))
-          (if (or (lb_flag_in lb_own_flags 21 (coco_m_atom e f)) (lb_flag_in lb_swi_flags 134 (coco_m_atom e f)))
+          (if (or (lb_flag_in lb_own_flags 22 (coco_m_atom e f)) (lb_flag_in lb_swi_flags 133 (coco_m_atom e f)))
               (return (? keep 1 (lb_set_flag e g))))
           (return (lb_pf_set e f v 1 type ro keep))))
 

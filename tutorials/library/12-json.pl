@@ -136,7 +136,28 @@ main :-
     format("   A reader and a writer that disagree about the same bytes~n"),
     format("   are worse than either alone, and no amount of~n"),
     format("   hand-written expectations on each half finds it.~n~n"),
+    dicts,
     format("done~n").
+
+%% ---- THE SAME DOCUMENT AS A DICT (5.3.0) -------------------------------
+dicts :-
+    format("~n-- a dict, swipl's way~n"),
+    atom_json_dict('{"name": "Ada", "born": 1815, "tags": ["math", null]}', D, []),
+    X = D.born,
+    must('a member by its name', X, 1815),
+    atom_string(Name, D.name),
+    must('a string is a string here, not an atom', Name, 'Ada'),
+    E = D.put(born, 1816),
+    atom_json_dict(Text, E, []),
+    must('and written, keys in the standard order', Text, '{"born":1816,"name":"Ada","tags":["math",null]}'),
+    open_string('{"n": 1} {"n": 2}', S),
+    json_read_dict(S, One), json_read_dict(S, Two), json_read_dict(S, End, [end_of_file(over)]),
+    close(S),
+    N is One.n + Two.n,
+    must('json_read_dict/2,3 take one value at a time off a stream', N-End, 3-over),
+    format("   true, false and null are the atoms, where the terms above say~n"),
+    format("   @(true): a dict is for a program that reads somebody's document,~n"),
+    format("   json([...]) for one that must write the very keys in the very order.~n~n").
 
 refuses(Text, Label) :-
     (   catch(json_parse(Text, _), error(syntax_error(_), _), true)

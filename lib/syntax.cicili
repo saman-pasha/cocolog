@@ -1287,7 +1287,8 @@
   ;;; clause's first character, the comments made spaces, and ending `. '
   ;;; -- after the full stop, or after a space put on the end when the
   ;;; text ended on no layout -- or, for 3 to 5, as far as the walk got.
-  ;;; CHARS counts a comment's character as one space, else each byte.
+  ;;; CHARS counts a comment's character as one space, else each byte; its
+  ;;; second bit says that a back quote is a symbol (`coco-raw-how', 5.3.0).
   ;;; *AT0 is where the clause's first character is.
   (decl) (func coco_raw_walk ((const char * s) (size_t n) (size_t from) (coco_strbuf * raw)
                               (int chars) (int * kind) (int * q) (size_t * at0)) (out size_t))
@@ -2077,13 +2078,14 @@
              (coco_sb_putc (aof c) (cast char 39)))
             ((== 0 (strcmp id "end_of_file_in_quoted"))
              ;; a string's type is the double_quotes flag's, a back quote's
-             ;; the back_quotes flag's (codes, the one value here)
+             ;; the back_quotes flag's (DQ's upper two bits)
              (coco_sb_put (aof c) "End of file in quoted ")
              (coco_sb_put (aof c) (? (== a1 39) "atom"
-                                     (? (== a1 96) "codes"
-                                        (? (== dq 1) "chars"
-                                           (? (== dq 2) "atom"
-                                              (? (== dq 3) "string" "codes")))))))
+                                     (? (== a1 96)
+                                        (? (== (>> dq 2) 1) "chars" (? (== (>> dq 2) 3) "string" "codes"))
+                                        (? (== (bitand dq 3) 1) "chars"
+                                           (? (== (bitand dq 3) 2) "atom"
+                                              (? (== (bitand dq 3) 3) "string" "codes")))))))
             (#t (coco_sb_put (aof c) id)))
           (snprintf out len "%s" (? (== ($ c s) nil) "" ($ c s)))
           (coco_sb_free (aof c))))
@@ -2140,7 +2142,8 @@
               (i64 walk . 0) (int ln . 1) (int cl . 0) (coco_strbuf raw))
           (set (cof a1) 0) (set (cof a2) 0)
           (coco_sb_init (aof raw))
-          (coco_raw_walk s n (-> r cstart) (aof raw) chars (aof kind) (aof q) (aof at0))
+          (coco_raw_walk s n (-> r cstart) (aof raw) (coco-raw-how (-> r m) chars)
+                         (aof kind) (aof q) (aof at0))
           (cond
             ((== kind 3) (set id "end_of_file_in_quoted") (set (cof a1) q))
             ((== kind 4) (set id "end_of_file_in_block_comment"))
@@ -2719,6 +2722,15 @@
              (set (-> r tok) COCO_TK_NAME)
              (return 1)))))
 
+  ;;; A RUN OF SYMBOLS WITH A BACK QUOTE IN IT, from the back quote on (5.3.0):
+  ;;; under back_quotes = symbol_char it is one of them
+  (weak) (cold)
+  (func coco_lex_bq_run ((coco_reader * r)) (out void)
+        (while (== (coco_peek r) 96)
+          (coco_sb_putc (aof (-> r text)) (cast char 96))
+          (coco_bump r)
+          (coco-lex-run r coco_is_symbol 2)))
+
   ;;; One token into the reader. Everything the parser knows about the input is
   ;;; what this leaves behind: the kind, the text, whether layout preceded it,
   ;;; and where it begins.
@@ -2771,6 +2783,8 @@
             ;; `double_quotes' says, swipl's default `back_quotes' (3.1.0),
             ;; and `quoted' 2 tells `coco_string_to_list' so
             ((== c 96)
+             (if (== (coco-bq (-> r m)) 2)
+                 (block (coco_lex_bq_run r) (set (-> r tok) COCO_TK_NAME) (return 1)))
              (if (not (coco_lex_quoted r 96)) (return 0))
              (set (-> r tok) COCO_TK_STRING)
              (set (-> r quoted) 2)
@@ -2791,6 +2805,7 @@
 
             ((coco_is_symbol c)
              (coco-lex-run r coco_is_symbol 2)
+             (if (and (== (coco_peek r) 96) (== (coco-bq (-> r m)) 2)) (coco_lex_bq_run r))
              ;; a lone `.' followed by layout or nothing ends the clause --
              ;; layout past ASCII too (3.35.0), as swipl's PlBlankW() asks
              (if (and (== ($ (-> r text) len) 1) (== (nth 0 ($ (-> r text) s)) (cast char 46)))
@@ -3391,8 +3406,9 @@
         (let ((coco_machine * m . #'(-> r m))
               (size_t n . #'($ (-> r text) len))
               (int mode . 0))
-          ;; a backquoted text is codes (3.1.0)
-          (set mode (? (== (-> r quoted) 2) 0 (-> m double_quotes)))
+          ;; a backquoted text is codes (3.1.0), or since 5.3.0 what the
+          ;; back_quotes flag says
+          (set mode (? (== (-> r quoted) 2) (coco-bq m) (coco-dq m)))
           (if (== mode 3)
               (block (set (cof out) (coco_new_string m ($ (-> r text) s) n))
                      (return 1)))
@@ -3916,7 +3932,9 @@
 
   (func coco_raw_walk ((const char * s) (size_t n) (size_t from) (coco_strbuf * raw)
                        (int chars) (int * kind) (int * q) (size_t * at0)) (out size_t)
-        (let ((size_t p . from) (int any . 0) (size_t nraw . 0) (int lastc . 32))
+        (let ((size_t p . from) (int any . 0) (size_t nraw . 0) (int lastc . 32)
+              (int bq . #'(bitand chars 2)))
+          (set chars (bitand chars 1))
           (set (cof kind) 2) (set (cof q) 0) (set (cof at0) n)
           (if (> p n) (set p n))
           (while (< p n)
@@ -3975,6 +3993,10 @@
                    ;; a run of symbol characters is one token, whatever it
                    ;; holds -- symbols past ASCII among them (3.35.0)
                    ((coco_is_symbol c)
+                    (coco-raw-symbols s n p raw (aof nraw) (aof lastc)))
+                   ((and (== c 96) bq)
+                    (coco_raw_add raw (aof nraw) (aof lastc) c)
+                    (set p (+ p 1))
                     (coco-raw-symbols s n p raw (aof nraw) (aof lastc)))
                    ((or (== c 39) (or (== c 34) (== c 96)))
                     (let ((int quoted . 1))
@@ -4085,7 +4107,7 @@
   ;;; quote or a block comment that never closes runs to the end.
   (func coco_reader_resync ((coco_reader * r)) (out int)
         (let ((int kind . 0) (int q . 0) (size_t at0 . 0) (size_t p . 0))
-          (set p (coco_raw_walk (-> r src) (-> r len) (-> r cstart) nil 0
+          (set p (coco_raw_walk (-> r src) (-> r len) (-> r cstart) nil (coco-raw-how (-> r m) 0)
                                 (aof kind) (aof q) (aof at0)))
           (coco_reader_clear_vars r)
           (set (-> r pos) p)

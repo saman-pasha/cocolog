@@ -1271,6 +1271,22 @@
           (return (coco_m_error_msg e "existence_error" "findall_bag" nil t
                                     "no bag of this machine's: a machine frozen inside findnsols/4,5 keeps none"))))
 
+  ;;; '$record_id'(N): a number for a record of library(recorded)'s, such that
+  ;;; no other session's is the same: a hash of the clock's nanoseconds, the
+  ;;; day's time, the process and where this machine lies in its memory, short
+  ;;; enough to stand in a cell. A reference is good in every process that opens
+  ;;; the knowledge base, so a count of the process's own would name two.
+  (func coco_b_record_id ((coco_engine * e) (size_t g)) (out int)
+        (let ((u64 w [4]) (u64 h . #'(cast u64 (code "14695981039346656037ULL"))))
+          (set (nth 0 w) (coco_clock_ns))
+          (set (nth 1 w) (cast u64 (time nil)))
+          (set (nth 2 w) (cast u64 (getpid)))
+          (set (nth 3 w) (cast u64 (cast size_t (coco_m_machine e))))
+          (for ((int i . 0)) (< i 4) ((++ i))
+            (for ((int k . 0)) (< k 64) ((set k (+ k 8)))
+              (set h (* (xor h (bitand (>> (nth i w) k) 255)) (cast u64 1099511628211)))))
+          (return (coco_m_unify_int e (coco_m_arg e g 0) (cast i64 (>> h 5))))))
+
   ;;; '$bag_new'(B): a bag made, B its handle -- swipl's '$new_findall_bag'
   (func coco_b_bag_new ((coco_engine * e) (size_t g)) (out int)
         (let ((coco_machine * m . #'(coco_m_machine e)) (size_t at . 0) (coco_store * st . nil)

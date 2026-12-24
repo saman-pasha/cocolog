@@ -665,7 +665,7 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 * **A program's own arguments come after `--`**:
   `current_prolog_flag(argv, [Exe|Tail])`; `os_argv` is the literal command
   line; `executable` is the binary's path. Those three, `double_quotes`,
-  `text_units` (1.13.0), since 2.0.0 `bounded`, `max_integer`,
+  since 5.3.0 `back_quotes`, `text_units` (1.13.0), since 2.0.0 `bounded`, `max_integer`,
   `min_integer`, `max_tagged_integer` and `min_tagged_integer`, and since
   2.2.2 swipl's four float flags and `float_min`, `float_max` and
   `float_max_integer`, since 2.16.0 `verbose` (`normal`), since 3.15.0
@@ -1943,7 +1943,9 @@ and `library_module` lists of tools/det/tables.pl and tools/props/tables.pl
 cocolint's tier-1 list (`cl_tier1/1`): a use_module/1 of it loads it.
 Since 3.84.0 library(random) is one, since 4.10.0 library(option), and since
 5.2.0 dif and when, and four in `library/` that are cocolog's files of swipl's
-clauses, gensym, strings, debug and attvar (5.2.0): a swipl file that keeps its state in facts is
+clauses, gensym, strings, debug, attvar (5.2.0) and recorded (5.3.0), and the attribute hooks of dif, when and clpfd
+by their names here (`dif:attr_unify_hook`, tables.pl's `at_hook/2`: a new library whose attributes
+may come from another process has its row): a swipl file that keeps its state in facts is
 no candidate for lib/swipl, as a knowledge base would keep the facts too
 (library(debug)'s topics are a global of the store). What
 a session must keep:
@@ -2348,7 +2350,11 @@ a session must keep:
     between a binding and its hooks collected, `tseen` said all was seen, and the constraint was
     lost -- a wrong answer, found by test/attvar.pl's turns of 7 inferences.
   - **A C row that tries one unification after another declines where one bound such a variable**
-    (`coco_att_bound`; memberchk/2, `\=`): the hook that may refuse runs only after the row.
+    (`coco_att_bound`; memberchk/2, `\=`, since 5.3.0 subsumes_term/2): the hook that may refuse
+    runs only after the row. =@=/2 compares the attributes too (`coco_att_wrap` of both sides).
+  - **What sends a term as TEXT to be read by another machine wraps it and unwraps what it reads**
+    (5.3.0, `coco_att_wrap`, `coco_att_unwrap`): `coco_m_term_text` and `coco_m_read_term` do, and
+    lib/green.cicili's writers; a new pair of the kind does both, or the attributes stop there.
   - **What puts a term in a store carries the attributes by `coco_store_put_att`** (findall/3, a
     global, a ball), as `'$attv'(T, [V-Atts...])` beside it; `coco_store_put` drops them (an
     assert, as swipl's).
@@ -2950,8 +2956,12 @@ a session must keep:
     (`coco_copy_shared`): a cycle stays a cycle, a DAG a DAG.
   - the store's put (findall's results, `nb_setval/2`, a ball, a clause)
     stops at `base + 2 * heap_len + 64`, and `coco_store_put_over` asks
-    `coco_acyclic`: a DAG is put whole, a cycle as its factors
-    `'$cyclic'(T, [V=B, ...])`, counted in `m->cyc_puts`. **A reader of a
+    `coco_acyclic`: a DAG is put whole up to `base + 4 * heap_len + 1M`
+    cells, and past that, as a cycle at once, as its factors
+    `'$cyclic'(T, [V=B, ...])`, every compound met twice one (5.3.0,
+    `coco_factorize` named `$shared`; through 5.2.0 a DAG was always the tree,
+    2^N parts of N cells), counted in `m->cyc_puts`; an assert of such a DAG
+    is resource_error(memory). **A reader of a
     cell that may hold one reads it with `coco_store_read`** (findall,
     `nb_getval/2`, every ball), which binds the factors back once `cyc_puts`
     has moved; `coco_store_get` hands it the factors.
@@ -5280,8 +5290,9 @@ a session must keep:
   `halted` 3 -- **a growth's stop is made only once the growth is given**,
   or a refusal would not be memory's -- and `coco_halted_step` collects
   where the engine may and SOVER does not say a collection just did, then
-  asks again: past the limit it raises error(resource_error(stack), _), the
-  context unbound where swipl's is a dict (COMPAT.md); under it the run goes
+  asks again: past the limit it raises error(resource_error(stack), Dict),
+  Dict what the stacks held (5.3.0, `coco_stack_ctx`: swipl's
+  stack_overflow{...} without its depth and frames, COMPAT.md); under it the run goes
   on and the step is given back, so the inferences are what they were.
   After each collection the collector waits for no more heap than the limit
   leaves beside the trail and the choices (`gc_next`, `coco-room-left`), and
@@ -5951,6 +5962,21 @@ a session must keep:
   (`coco_sys_goal`) each answered differently without it, the last three
   found after the first cut; `coco_meta_bar` needs none (`coco_part_bar`
   gives a structure's parts the meta-call's word).
+* **Both quotes' flags are in the machine's `double_quotes`** (5.3.0; `coco-dq`, `coco-bq`,
+  `coco-dq-set`, `coco-bq-set` in lib/term.cicili): the low two bits what `"..."` reads as, the two
+  above a back quote's, 0 codes, 1 chars, 3 string, 2 symbol_char. So whatever saves, clears or
+  freezes the one does it to both, and **a reader of the first masks it**. Under symbol_char a back
+  quote is a symbol character, in the lexer (`coco_lex_bq_run`) and in the raw walk, whose CHARS
+  says so in its second bit: **a new caller of `coco_raw_walk` hands `coco-raw-how`**.
+  read_term/2's double_quotes(Q) and back_quotes(Q) set the two for one read, and
+  read_term_from_atom/3's (so term_string/3's) in C.
+* **`current_output` and `current_input` are names of the streams that are current** (5.3.0,
+  swipl's): `stream_slot/3` in library(stream), and the engine's sinks by `coco_sink_console`,
+  which a new reader of a sink's name asks.
+* **The recorded database is facts** (5.3.0, library/recorded.pl): `'$record'(Key, Id, Kept)`, a
+  compound key kept as `'$key'(Name, Arity)`, Id from `'$record_id'/1`, a hash no other session draws,
+  Kept with its attributes as a store keeps them; so a record is written, rolled back and
+  dumped as any clause is.
 * **A name past ASCII is read and written as swipl's** (3.35.0; through
   3.34.1 every byte past ASCII outside quotes was `illegal_character`, and
   writeq/1 quoted every atom that held one, `'é'`). **The reader asks each
@@ -6559,7 +6585,7 @@ SPKI's contents; `der_wrap(48, K, S)` puts the header back.
 
 ## Tutorials are documentation that runs
 
-`tutorials/` holds 142 files -- `basics/` 13, `library/` 64, `opencv/` 23,
+`tutorials/` holds 143 files -- `basics/` 13, `library/` 65, `opencv/` 23,
 `tensor/` 42 -- and `test/tutorials.pl` runs them all (300 s a lesson, 600 s
 for opencv). **Every claim is a `must/3`**,
 repeated at the bottom of each file so a lesson can be copied anywhere; a

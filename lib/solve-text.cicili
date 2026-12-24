@@ -1612,6 +1612,8 @@
   ;;; character), and a full stop with nothing before it (end_of_clause,
   ;;; "."). Through 3.9.0 the ball was syntax_error(Id) with the
   ;;; predicate's context, Id one of three. RD is freed here.
+  ;; a read whose syntax_errors(quiet) has its error fail (5.3.0)
+  (static) (thread-local) (var int coco_tx_quiet . 0)
   (static)
   (func coco_tx_syntax ((coco_engine * e) (coco_reader * rd)) (out int)
         (let ((coco_machine * m . #'(-> e m)) (coco_strbuf raw) (int kind . 0) (int q . 0)
@@ -1633,8 +1635,9 @@
           (if (and (!= (-> rd ewhat) nil) (== 0 (strncmp (-> rd ewhat) "out of memory" 13)))
               (block (coco_reader_free rd)
                      (return (coco_mem_error e))))
+          (if coco_tx_quiet (block (coco_reader_free rd) (return 0)))
           (coco_sb_init (aof raw))
-          (coco_raw_walk s n 0 (aof raw) chars (aof kind) (aof q) (aof at0))
+          (coco_raw_walk s n 0 (aof raw) (coco-raw-how m chars) (aof kind) (aof q) (aof at0))
           (cond
             ((or (== kind 3) (== kind 4))
              (set id (? (== kind 3) "end_of_file_in_quoted" "end_of_file_in_block_comment"))
@@ -2310,17 +2313,178 @@
           (if (not (coco_unify m (coco_arg m g 1) t)) (return 0))
           (return (? (coco_unify m (coco_arg m g 2) names) 1 0))))
 
+  ;;; One variable for term_variables/2, unless it is there already. The
+  ;;; first sixteen are looked for by a scan of the array; from the
+  ;;; sixteenth on, in the borrowed variable map (HELD), which then has
+  ;;; every one (2.1.0). The scan alone made N distinct variables cost
+  ;;; N^2/2 compares: 200 000 took 6.8 s, where swipl takes 0.07, and
+  ;;; subsumes_term/2 and =@=/2 walk Specific's variables the same way.
+  (static)
+  (func coco_b_var_add ((coco_machine * m) (coco_varmap * vm) (int * taken) (int * held)
+                        (size_t ** v) (size_t * n) (size_t * cap) (size_t t)) (out int)
+        (let ((size_t st . 0))
+          (cond
+            ((cof held)
+             (if (coco_varmap_get vm t (aof st)) (return 1)))
+            (#t
+             (for ((size_t i . 0)) (< i (cof n)) ((++ i))
+               (if (== (nth i (cof v)) t) (return 1))))))
+        (if (>= (cof n) (cof cap))
+            (let ((size_t ncap . #'(? (== (cof cap) 0) 8 (* (cof cap) 2)))
+                  (size_t * nb))
+              (set nb (cast (size_t *) (realloc (cof v) (* ncap (sizeof size_t)))))
+              (if (== nb nil) (return 0))
+              (set (cof v) nb)
+              (set (cof cap) ncap)))
+        (set (nth (cof n) (cof v)) t)
+        (set (cof n) (+ (cof n) 1))
+        (if (cof held) (return (coco_varmap_put vm t 1)))
+        (if (== (cof n) 16)
+            (block
+             (if (not (cof taken)) (block (coco_varmap_take m vm) (set (cof taken) 1)))
+             (for ((size_t i . 0)) (< i (cof n)) ((++ i))
+               (if (not (coco_varmap_put vm (nth i (cof v)) 1)) (return 0)))
+             (set (cof held) 1)))
+        (return 1))
+
+  ;;; Every distinct unbound variable, in the order first met -- which is the
+  ;;; order SWI answers in and is not the same as any sorted order. A LOOP
+  ;;; (1.10.19), as ground/1's: a variable or a compound goes on the
+  ;;; machine's pair stack, the arguments right to left so they come off
+  ;;; left to right. Answers 1, -1 when the walk could not grow, and 0 when
+  ;;; it met more compounds than the heap holds; the caller asks again with
+  ;;; SEEN, and each compound is walked once -- as SWI's walk does from its
+  ;;; first, which is why the second walk starts at the top: the order a
+  ;;; cycle's variables come in is SWI's.
+  (func coco_b_collect_vars ((coco_machine * m) (size_t t) (int seen) (size_t ** v)
+                             (size_t * n) (size_t * cap)) (out int)
+        (let ((coco_varmap vm . '{ nil nil 0 0 0 })
+              (size_t * wl . nil) (size_t wlen . 0) (size_t wcap . 0)
+              (size_t budget . #'(-> m heap_len)) (int r . 1) (size_t st . 0)
+              (int taken . 0) (int held . 0))
+          (if seen (block (coco_varmap_take m (aof vm)) (set taken 1)))
+          (set wl (coco_wpairs_take m (aof wcap)))
+          (if (not (coco_cells_push (aof wl) (aof wlen) (aof wcap) t)) (set r -1))
+          (while (and (== r 1) (> wlen 0))
+            (set wlen (- wlen 1))
+            (let ((size_t a . #'(coco_deref m (nth wlen wl))))
+              (cond
+                ((coco-tag-is REF (nth a (-> m heap)))
+                 (if (not (coco_b_var_add m (aof vm) (aof taken) (aof held) v n cap a))
+                     (set r -1)))
+                ((coco-tag-is FUN (nth a (-> m heap)))
+                 (cond
+                   ((and seen (coco_varmap_get (aof vm) a (aof st))) (block))
+                   ((and (not seen) (== budget 0)) (set r 0))
+                   (#t
+                    (if seen
+                        (if (not (coco_varmap_put (aof vm) a 1)) (set r -1))
+                        (set budget (- budget 1)))
+                    (for ((u32 i . #'(coco_arity m a))) (> i 0) ((set i (- i 1)))
+                      (let ((size_t x . #'(coco_deref m (coco_arg m a (- i 1)))))
+                        (if (or (coco-tag-is REF (nth x (-> m heap)))
+                                (coco-tag-is FUN (nth x (-> m heap))))
+                            (if (not (coco_cells_push (aof wl) (aof wlen) (aof wcap) x))
+                                (set r -1))))))))
+                (#t (block)))))
+          (coco_wpairs_give m wl wcap)
+          (if taken (coco_varmap_give m (aof vm)))
+          (return r)))
+
+  ;;; T's variables as a list, term_variables/2's (5.3.0: a read's variables(Vs))
+  (static)
+  (func coco_vars_of ((coco_machine * m) (size_t t)) (out size_t)
+        (let ((size_t * v . nil) (size_t n . 0) (size_t cap . 0) (size_t l . 0)
+              (int r . #'(coco_b_collect_vars m t 0 (aof v) (aof n) (aof cap))))
+          (if (== r 0) (block (set n 0) (set r (coco_b_collect_vars m t 1 (aof v) (aof n) (aof cap)))))
+          (if (< r 0) (coco_oom m))
+          (set l (coco_new_nil m))
+          (while (> n 0)
+            (set n (- n 1))
+            (set l (coco_cons m (nth n v) l)))
+          (free v)
+          (return l)))
+
   ;;; READ_TERM_FROM_ATOM(+Text, -Term, +Options): Text read with
   ;;; CVT_ATOM|CVT_STRING|CVT_LIST and swipl's errors (no number), one term
   ;;; as `coco_tx_read' reads it, and `variable_names(V)' and since 3.87.0
   ;;; `subterm_positions(P)' answered when they are asked for -- P swipl's,
   ;;; in characters from the text's start; through 3.86.0 it was left
   ;;; unbound. Unknown options are ignored, as SWI ignores them (its
-  ;;; term_position(P) among them: swipl leaves it unbound).
+  ;;; term_position(P) among them: swipl leaves it unbound). Since 5.3.0
+  ;;; double_quotes(Q) and back_quotes(Q) are the flags for this read, cycles(B)
+  ;;; makes the bindings of a term read as @(T, Bindings), variables(Vs) is
+  ;;; answered and syntax_errors(quiet) fails; the values are checked as
+  ;;; swipl's scan_options() checks them, their types before their domains.
+  (static)
+  (func coco_rto_bool ((coco_engine * e) (size_t v) (int * out)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t d . #'(coco_deref (-> e m) v))
+              (u64 w . #'(nth d (-> (-> e m) heap))) (const char * nm . nil))
+          (if (coco-tag-is REF w) (return (coco_instantiation_error e)))
+          (if (coco-tag-is ATOM w)
+              (block
+               (set nm (coco_atom_name m (coco_name_of m d)))
+               (if (or (== 0 (strcmp nm "true")) (== 0 (strcmp nm "on"))) (block (set (cof out) 1) (return 1)))
+               (if (or (== 0 (strcmp nm "false")) (== 0 (strcmp nm "off"))) (block (set (cof out) 0) (return 1)))))
+          (if (and (coco-is-int w) (and (>= (coco_int_val m w) 0) (<= (coco_int_val m w) 1)))
+              (block (set (cof out) (cast int (coco_int_val m w))) (return 1)))
+          (return (coco_type_error e "bool" d))))
+
+  ;;; an option's atom into *OUT, or the raise's answer
+  (static)
+  (func coco_rto_atom ((coco_engine * e) (size_t v) (size_t * out)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t d . #'(coco_deref (-> e m) v)))
+          (if (coco-tag-is REF (nth d (-> m heap))) (return (coco_instantiation_error e)))
+          (if (not (coco-tag-is ATOM (nth d (-> m heap)))) (return (coco_type_error e "atom" d)))
+          (set (cof out) d)
+          (return 1)))
+
+  ;;; the place of atom D among the four a quotes flag takes, -1 none
+  (static)
+  (func coco_rto_quotes ((coco_machine * m) (size_t d) (const char * two)) (out int)
+        (let ((const char * nm . #'(coco_atom_name m (coco_name_of m d))))
+          (if (== 0 (strcmp nm "codes")) (return 0))
+          (if (== 0 (strcmp nm "chars")) (return 1))
+          (if (== 0 (strcmp nm two)) (return 2))
+          (if (== 0 (strcmp nm "string")) (return 3))
+          (return -1)))
+
+  ;;; THE BINDINGS OF @(T, Bindings) MADE (5.3.0), swipl's
+  ;;; instantiate_template(): *T is T after; 0 where two do not unify, 2 or -1
+  ;;; a raise's answer. A list with no end is walked as far as it goes.
+  (static)
+  (func coco_rto_cycles ((coco_engine * e) (size_t * t)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (size_t d . #'(coco_deref (-> e m) (cof t)))
+              (size_t l . 0) (size_t left . #'(-> (-> e m) heap_len)) (int first . 1))
+          (if (not (coco_is_compound2 m d "@")) (return 1))
+          (set l (coco_deref m (coco_arg m d 1)))
+          (while (and (coco_is_cons m l) (> left 0))
+            (let ((size_t b . #'(coco_deref m (coco_arg m l 0))))
+              (if (coco-tag-is REF (nth b (-> m heap)))
+                  (return (coco_raise_msg e (coco_new_atom m "instantiation_error") "invalid template")))
+              (if (not (coco_is_compound2 m b "="))
+                  (return (coco_raise_msg e (coco_make2 m "type_error" (coco_new_atom m "equal") b)
+                                          "invalid template")))
+              (if (not (coco_unify m (coco_arg m b 0) (coco_arg m b 1))) (return 0)))
+            (set first 0)
+            (set left (- left 1))
+            (set l (coco_deref m (coco_arg m l 1))))
+          (if (and first (not (coco_is_nil m l)))
+              (block
+               (if (coco-tag-is REF (nth l (-> m heap)))
+                   (return (coco_raise_msg e (coco_new_atom m "instantiation_error") "invalid template")))
+               (return (coco_raise_msg e (coco_make2 m "type_error" (coco_new_atom m "list") l)
+                                       "invalid template"))))
+          (set (cof t) (coco_arg m d 0))
+          (return 1)))
+
   (func coco_bi_read_term_from_atom ((coco_engine * e) (size_t g)) (out int)
         (let ((coco_machine * m . #'(-> e m)) (coco_strbuf b) (int r . 0)
               (size_t t . 0) (size_t names . 0) (size_t vn . 0) (int asked . 0)
-              (size_t sp . 0) (size_t pos . 0) (int pasked . 0))
+              (size_t sp . 0) (size_t pos . 0) (int pasked . 0)
+              (int cyc . 0) (int dots . 0) (size_t vs . 0) (int vasked . 0)
+              (size_t dq . 0) (size_t bq . 0) (int dqs . 0) (int bqs . 0) (int quiet . 0)
+              (int was . #'(-> (-> e m) double_quotes)))
           (set r (coco_tx_get e (coco_arg m g 0) 29 (aof b)))
           (if (!= r 1) (return r))
           ;; the options: variable_names(V) is the one answered, any other
@@ -2360,12 +2524,45 @@
                         ((== 0 (strcmp onm "variable_names"))
                          (set vn (coco_arg m h (? eqf 1 0))) (set asked 1))
                         ((== 0 (strcmp onm "subterm_positions"))
-                         (set sp (coco_arg m h (? eqf 1 0))) (set pasked 1))))))
+                         (set sp (coco_arg m h (? eqf 1 0))) (set pasked 1))
+                        ((== 0 (strcmp onm "variables"))
+                         (set vs (coco_arg m h (? eqf 1 0))) (set vasked 1))
+                        ((== 0 (strcmp onm "cycles"))
+                         (set r (coco_rto_bool e (coco_arg m h (? eqf 1 0)) (aof cyc))))
+                        ((== 0 (strcmp onm "dotlists"))
+                         (set r (coco_rto_bool e (coco_arg m h (? eqf 1 0)) (aof dots))))
+                        ((== 0 (strcmp onm "double_quotes"))
+                         (set r (coco_rto_atom e (coco_arg m h (? eqf 1 0)) (aof dq))) (set dqs 1))
+                        ((== 0 (strcmp onm "back_quotes"))
+                         (set r (coco_rto_atom e (coco_arg m h (? eqf 1 0)) (aof bq))) (set bqs 1))
+                        ((== 0 (strcmp onm "syntax_errors"))
+                         (let ((size_t sy . 0))
+                           (set r (coco_rto_atom e (coco_arg m h (? eqf 1 0)) (aof sy)))
+                           (if (== r 1)
+                               (set quiet (== 0 (strcmp (coco_atom_name m (coco_name_of m sy)) "quiet"))))))))
+                    (if (!= r 1) (block (coco_sb_free (aof b)) (return r)))))
                 (set opt (coco_arg m opt 1)))))
+          (if dqs
+              (let ((int k . #'(coco_rto_quotes m dq "atom")))
+                (if (< k 0) (block (coco_sb_free (aof b)) (return (coco_domain_error e "double_quotes" dq))))
+                (set dqs (+ k 1))))
+          (if bqs
+              (let ((int k . #'(coco_rto_quotes m bq "symbol_char")))
+                (if (< k 0) (block (coco_sb_free (aof b)) (return (coco_domain_error e "back_quotes" bq))))
+                (set bqs (+ k 1))))
+          (if dqs (coco-dq-set m (- dqs 1)))
+          (if bqs (coco-bq-set m (- bqs 1)))
+          (set coco_tx_quiet quiet)
           (let ((size_t * pp . nil))
             (if pasked (set pp (aof pos)))
             (set r (coco_tx_read e (aof b) (aof t) (aof names) pp)))
+          (set coco_tx_quiet 0)
+          (set (-> m double_quotes) was)
           (coco_sb_free (aof b))
+          (if (!= r 1) (return r))
+          (if vasked (set vasked (? (coco_unify m vs (coco_vars_of m t)) 1 -1)))
+          (if (< vasked 0) (return 0))
+          (if cyc (set r (coco_rto_cycles e (aof t))))
           (if (!= r 1) (return r))
           (if (not (coco_unify m (coco_arg m g 1) t)) (return 0))
           (if (and asked (not (coco_unify m vn names))) (return 0))

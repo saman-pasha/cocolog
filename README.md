@@ -104,7 +104,7 @@ states in the code why it does not.
   losses in: syntax errors, strings, ecosystem. See
   [bench/README.md](bench/README.md).
 * **Documentation that runs.** Every tutorial is a program whose claims are
-  `must/3` checks; the suite runs all 142 lessons. A lesson that stops being
+  `must/3` checks; the suite runs all 143 lessons. A lesson that stops being
   true fails and names both answers. The whole tree lints clean, held there by
   `cocolint` and `test/lint.pl`.
 * **One mechanism, not two.** Errors are catchable and carry the raised ball; a
@@ -155,7 +155,7 @@ BSD-2 headers into `lib/swipl/` and read at start-up**, so they need no import:
 `message_hook/3` and `prolog:message//1`, the kinds, prefixes and error text
 held to swipl 9.0.4. Three more of SWI's, `sort` (`predsort/3`, `locale_sort/2`,
 since 3.76.0), `random` (3.84.0), `option` (4.10.0) and `dicts` (5.0.0), are read at the first call
-of one of their names, and so are `gensym`, `strings` and `debug` (4.10.0),
+of one of their names, and so are `gensym`, `strings` and `debug` (4.10.0) and `recorded` (5.3.0),
 cocolog's files of swipl's clauses. So, since 3.66.0, is a module of cocolog's own that holds a name swipl has built in: a first
 `open/3` loads `library(stream)`, a first `thread_create/2` `library(thread)`.
 Tier 2 is loaded on demand from `$COCOLOG_LIBRARY`:
@@ -177,7 +177,7 @@ wrappers every build uses); `bench/langs.sh` and `bench/concurrency.sh` (the
 benchmarks against CPython, Go, Rust, asyncio and the reference Prolog),
 and `bench/tokens.pl` (what a model spends writing the same programs in
 cocolog and in Python);
-`tutorials/` (142 lessons that run); `test/` (the suite).
+`tutorials/` (143 lessons that run); `test/` (the suite).
 
 ## Solutions to real problems
 
@@ -306,12 +306,13 @@ in any of the four knowledge-base arrangements.
 | messages, warnings and an error's text as swipl prints them | `print_message/2`, tier 1, with `message_hook/3` and `prolog:message//1`; lesson 56 |
 | a sort by an order of your own | `predsort/3`, swipl's own `library(sort)`, read at its first call; lesson 57 |
 | options, fresh names, lines of text, messages of a topic and assertions | `library(option)`, `gensym`, `strings` and `debug`, swipl's, each read at its first call; lesson 63 |
+| entries under a key, each with a reference of its own | `recordz/3`, `recorded/3`, `erase/1`, swipl's recorded database, facts of the knowledge base here; lesson 68 |
 | a goal bounded by inferences or by depth | `call_with_inference_limit/3`, `call_with_depth_limit/3`, swipl's; `call_limited/3`, cocolog's, which stops the goal's search instead |
 | dates and times as swipl writes them | `stamp_date_time/3`, `date_time_stamp/2`, `format_time/3,4`, built in |
 | an HTTP server whose pages are clauses | `library(httpd)` -- `concurrency(none/thread/green)`; lesson 16 |
 | a durable store, embedded or served | `--embed`; `--kb` to a ZiguratIP server; `library(kbs)` for named jobs |
 | frames, images, vision, ML | `library(opencv)`, `library(ray)`, `library(torch)`, `library(tensorflow)`, `library(tensor_expr)` |
-| documents in and out | `library(json)`, `library(xml)`, `library(html)`; the round trip is the test |
+| documents in and out | `library(json)`, `library(xml)`, `library(html)`; the round trip is the test; JSON as a dict with `atom_json_dict/3`, `json_read_dict/2`, `json_write_dict/2` |
 | cryptography and TLS | `library(ca)`, `library(tls)`, and the `sha`/`aes`/`der`/`x509` modules |
 | sockets, processes, streams, text, regex | `library(tcp)`, `library(process)`, `library(stream)`, `library(text)`, `library(regex)`, `library(os)`, `library(signal)` |
 | graphs, paths, hex grids | `library(astar)`, `library(hex)` |

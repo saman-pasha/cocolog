@@ -94,7 +94,7 @@ runs only when `DIR` is this checkout.
 ```
 prog.pl:2:16 HARD S1 [L1] A list cell is './2' here, not SWI 7's '[|]'/2.
     fix: use '.'/2
-    see: lib/term.cicili:4159
+    see: lib/term.cicili:4172
 ```
 
 `path:line:col`, the severity, the rule, the card row in brackets when the
@@ -159,7 +159,7 @@ a `pattern`. `tool.sh card --patterns` prints the terms.
 |---|---|---|---|
 | C2 | `error(T, context(_,_))` | `error(T, _)` | a refusal (a library found and refused, a module's own failure) is `error(cocolog_error(Text), _)`, a missing file swipl's `existence_error(source_sink, Spec)` since 3.4.0, both with the context unbound, and the house style puts a bare `Name/Arity` second |
 | L1 | `'[|]'` | `'.'/2` or `[_|_]` | a list cell is `'.'/2` |
-| P1 | `current_prolog_flag(occurs_check, B)` | do not branch on a flag | twenty-one flags answer — `executable`, `argv`, `os_argv`, `double_quotes`, `text_units`, since 2.0.0 `bounded`, `max_integer`, `min_integer`, `max_tagged_integer`, `min_tagged_integer`, since 2.2.2 the four float flags and `float_min`, `float_max`, `float_max_integer`, since 2.16.0 `verbose`, since 3.15.0 `optimise_unify`, since 3.32.0 `stack_limit` and since 3.71.0 `exit_status` — and, since 4.10.0, whatever the program made (`create_prolog_flag/3`, `set_prolog_flag/2` of a new name); every other one of swipl's FAILS |
+| P1 | `current_prolog_flag(occurs_check, B)` | do not branch on a flag | twenty-two flags answer — `executable`, `argv`, `os_argv`, `double_quotes`, since 5.3.0 `back_quotes`, `text_units`, since 2.0.0 `bounded`, `max_integer`, `min_integer`, `max_tagged_integer`, `min_tagged_integer`, since 2.2.2 the four float flags and `float_min`, `float_max`, `float_max_integer`, since 2.16.0 `verbose`, since 3.15.0 `optimise_unify`, since 3.32.0 `stack_limit` and since 3.71.0 `exit_status` — and, since 4.10.0, whatever the program made (`create_prolog_flag/3`, `set_prolog_flag/2` of a new name); every other one of swipl's FAILS |
 
 The card has sixteen more rows that inform the prompt rather than the
 linter — row T1 on probing a library as a goal, Z1 on the page budget, the
@@ -299,7 +299,7 @@ collision.
 
 ### `card` — the dialect card
 
-`traps.jsonl` is the card as data: twenty-one rows of `{id, severity, rule,
+`traps.jsonl` is the card as data: nineteen rows of `{id, severity, rule,
 swi, cocolog, why, cite, fix, pattern}`. Each `cite` is a `path:A-B` line
 range with an `anchor`, a literal substring that must appear inside it.
 

@@ -956,6 +956,12 @@ where `Rest` is what was not this value. It is `http_request/3`'s rule applied
 here: a socket hands you what arrived, which may be one value and the start
 of the next. The other two take options in the third argument instead.
 
+JSON goes both ways as a DICT too, swipl's `json_read_dict/2,3`, `json_write_dict/2,3` and
+`atom_json_dict/3` (5.3.0): an object a dict, a string a string, `true`, `false` and `null` the
+atoms, with swipl's options `tag(T)`, `default_tag(T)`, `null(X)`, `true(X)`, `false(X)`,
+`value_string_as(atom)`, `end_of_file(X)` and `as(T)`. `json_read_dict/2` takes ONE value off
+a stream and leaves the rest.
+
 **The shapes differ, and the languages are why.** `xml_parse/2` answers ONE
 element, because XML requires exactly one root; `html_parse/2` answers a
 LIST, because HTML does not — and a list is what `html_codes/2` takes at the

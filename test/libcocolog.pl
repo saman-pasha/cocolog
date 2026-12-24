@@ -87,9 +87,11 @@ runs(D, H, How, Lib) :-
     sh_join(['mkdir -p ', Same, '; i=0; while [ $i -lt 200 ]; do echo "s$i(one)." > ', Same, '/s$i.pl; i=$((i+1)); done'], Mk), shl([Mk]),
     says(H, threads, Same, Ls6), check('three engines on three threads load the same two hundred files', Ls6, ['0 wrong']),
     locale(D, H),
-    says(H, memory, D, Ls7),
+    says(H, memory, D, Ls70),
+    %% what the stacks held is the error's context (5.3.0), its numbers this machine's
+    findall(L7, ( member(L70, Ls70), re_replace_atom('stack_overflow[{][^}]*[}]', 'stack_overflow', L70, L7) ), Ls7),
     check('a search past its stack''s limit is an error, and the engine goes on', Ls7,
-          [ 'E=resource_error(stack) last | no', '-1 Stack limit (7.6Mb) exceeded [error(resource_error(stack),_)]', 'X=after last | no' ]),
+          [ 'E=resource_error(stack) last | no', '-1 Stack limit (7.6Mb) exceeded [error(resource_error(stack),stack_overflow)]', 'X=after last | no' ]),
     says(H, nowhere, D, Ls8), check('no library/ and lib/swipl/ where it is told to look', Ls8, ['refused: names it']).
 
 %% A HALT IN A FILE BEING READ ends that read and not the process, whichever goal of

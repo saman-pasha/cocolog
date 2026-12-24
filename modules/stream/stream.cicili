@@ -328,6 +328,9 @@
            "stream_slot(user_input, 0, _) :- !."
            "stream_slot(user_output, 1, _) :- !."
            "stream_slot(user_error, 2, _) :- !."
+           ;; the stream that is current just now, by swipl's two names (5.3.0)
+           "stream_slot(current_output, N, _) :- !, '$stream_cur'(1, N)."
+           "stream_slot(current_input, N, _) :- !, '$stream_cur'(0, N)."
            "stream_slot(A, N, PI) :- atom(A), !, ( '$stream_by_alias'(A, N) -> true ; stream_err(existence_error(stream, A), PI) )."
            "stream_slot(S, _, PI) :- stream_err(domain_error(stream_or_alias, S), PI)."
            ;; the formatted writers' check: a stream, and one that takes output
@@ -397,7 +400,7 @@
            "stream_open_opt(O, R, R, PI) :- ( compound(O), functor(O, _, 1) -> true ; stream_err(type_error(option, O), PI) )."
            "stream_type(text, 1)."
            "stream_type(binary, 2)."
-           "stream_alias_free(A, PI) :- ( ( memberchk(A, [user_input, user_output, user_error]) ; '$stream_by_alias'(A, _) ) -> stream_err(permission_error(open, source_sink, alias(A)), PI) ; true )."
+           "stream_alias_free(A, PI) :- ( ( memberchk(A, [user_input, user_output, user_error, current_input, current_output]) ; '$stream_by_alias'(A, _) ) -> stream_err(permission_error(open, source_sink, alias(A)), PI) ; true )."
            ;; closing a standard stream does nothing, which is ISO's rule; a
            ;; handle closed before is swipl's existence_error, 'already closed'
            "stream_close(S) :- stream_close(S, stream_close/1)."
@@ -426,7 +429,7 @@
            "line_count(S, L) :- stream_slot(S, N, line_count/2), '$stream_where'(S, N, _, L0, _, _), L = L0."
            "line_position(S, P) :- stream_slot(S, N, line_position/2), '$stream_where'(S, N, _, _, P0, _), P = P0."
            "byte_count(S, B) :- stream_slot(S, N, byte_count/2), '$stream_where'(S, N, _, _, _, B0), B = B0."
-           "is_stream(S) :- nonvar(S), ( S = '$stream'(N) -> integer(N), '$stream_open_p'(N) ; atom(S), ( memberchk(S, [user_input, user_output, user_error]) -> true ; '$stream_by_alias'(S, _) ) )."
+           "is_stream(S) :- nonvar(S), ( S = '$stream'(N) -> integer(N), '$stream_open_p'(N) ; atom(S), ( memberchk(S, [user_input, user_output, user_error, current_input, current_output]) -> true ; '$stream_by_alias'(S, _) ) )."
            ;; swipl's boot/init.pl, to the letter: a field it does not know is
            ;; error/1, and a position that is no compound arg/3's errors
            "stream_position_data(F, P, V) :- nonvar(F), !, ( stream_pos_field(F, I) -> stream_pos_arg(I, P, V) ; throw(error(domain_error(stream_position_data, F))) )."
@@ -589,13 +592,22 @@
            ;; quiet fails, dec10 says it and reads the next term, anything else
            ;; says it and fails; singletons(warning) says them as a load does
            "stream_rt(S, N, T, O, PI) :- O == [], !, '$stream_read_term'(S, N, K, T0, Ns0, Msg, PI), stream_read_result(K, N, T0, Ns0, Msg, T1, _), T = T1."
-           "stream_rt(S, N, T, O, PI) :- stream_read_opts(O, PI), stream_read_word(double_quotes(Q), O, PI), stream_read_word(syntax_errors(H), O, PI), stream_rt_q(Q, H, S, N, O, R, PI), stream_read_options(O, R), R = r(T1, _, _, _, _, _), T = T1."
+           "stream_rt(S, N, T, O, PI) :- stream_read_opts(O, PI), stream_read_word(double_quotes(Q), O, PI), stream_read_word(back_quotes(B), O, PI), stream_read_word(syntax_errors(H), O, PI), stream_read_flag(cycles(_), O, PI), stream_read_flag(dotlists(_), O, PI), stream_rt_q(Q, B, H, S, N, O, R, PI), stream_read_options(O, R), R = r(T1, _, _, _, _, _), T = T1."
            "stream_read_word(W, O, PI) :- functor(W, F, 1), functor(W0, F, 1), ( memberchk(W0, O) -> arg(1, W0, V), stream_must(V, PI), ( atom(V) -> true ; stream_err(type_error(atom, V), PI) ), W = W0 ; true )."
-           "stream_rt_q(Q, H, S, N, O, R, PI) :- var(Q), !, stream_rt_h(H, S, N, O, R, PI)."
-           "stream_rt_q(Q, H, S, N, O, R, PI) :- ( memberchk(Q, [codes, chars, atom, string]) -> true ; stream_err(domain_error(double_quotes, Q), PI) ), current_prolog_flag(double_quotes, Q0), set_prolog_flag(double_quotes, Q), ( catch(stream_rt_h(H, S, N, O, R, PI), E, true) -> set_prolog_flag(double_quotes, Q0), ( nonvar(E) -> throw(E) ; true ) ; set_prolog_flag(double_quotes, Q0), fail )."
+           "stream_read_flag(W, O, PI) :- ( memberchk(W, O) -> arg(1, W, V), stream_bool(V, PI) ; true )."
+           ;; double_quotes(Q) and since 5.3.0 back_quotes(B) are the flags for
+           ;; this read
+           "stream_rt_q(Q, B, H, S, N, O, R, PI) :- var(Q), var(B), !, stream_rt_h(H, S, N, O, R, PI)."
+           "stream_rt_q(Q, B, H, S, N, O, R, PI) :- current_prolog_flag(double_quotes, Q0), current_prolog_flag(back_quotes, B0), ( Q = Q0 -> true ; true ), ( B = B0 -> true ; true ), ( memberchk(Q, [codes, chars, atom, string]) -> true ; stream_err(domain_error(double_quotes, Q), PI) ), ( memberchk(B, [codes, chars, string, symbol_char]) -> true ; stream_err(domain_error(back_quotes, B), PI) ), stream_quotes(Q, B), ( catch(stream_rt_h(H, S, N, O, R, PI), E, true) -> stream_quotes(Q0, B0), ( nonvar(E) -> throw(E) ; true ) ; stream_quotes(Q0, B0), fail )."
+           "stream_quotes(Q, B) :- set_prolog_flag(double_quotes, Q), set_prolog_flag(back_quotes, B)."
            "stream_rt_h(H, S, N, O, R, PI) :- ( var(H) ; H == error ), !, stream_rt_one(S, N, O, R, PI)."
            "stream_rt_h(H, S, N, O, R, PI) :- catch(stream_rt_one(S, N, O, R, PI), error(syntax_error(Id), C), Bad = yes), ( Bad == yes -> ( H == quiet -> true ; print_message(error, error(syntax_error(Id), C)) ), H == dec10, stream_rt_h(H, S, N, O, R, PI) ; true )."
-           "stream_rt_one(S, N, O, r(T1, Ns, P, W, Cs, F), PI) :- ( stream_wants_pos(O) -> ( memberchk(comments(_), O) -> true ; Cs = [] ), '$stream_read_term_pos'(S, N, K, T0, Ns0, Msg, P, C, L, LP, B, Cs, PI), ( K == end_of_file -> C1 is C - 1, LP1 is LP - 1, E is C + 10, P = C1-E, W = '$stream_position'(C1, L, LP1, B) ; W = '$stream_position'(C, L, LP, B) ) ; '$stream_read_term'(S, N, K, T0, Ns0, Msg, PI) ), stream_read_result(K, N, T0, Ns0, Msg, T1, Ns), ( N >= 3, '$stream_info'(S, N, F0, _, _), F0 \\== '' -> F = F0 ; F = [] )."
+           "stream_rt_one(S, N, O, r(T1, Ns, P, W, Cs, F), PI) :- ( stream_wants_pos(O) -> ( memberchk(comments(_), O) -> true ; Cs = [] ), '$stream_read_term_pos'(S, N, K, T0, Ns0, Msg, P, C, L, LP, B, Cs, PI), ( K == end_of_file -> C1 is C - 1, LP1 is LP - 1, E is C + 10, P = C1-E, W = '$stream_position'(C1, L, LP1, B) ; W = '$stream_position'(C, L, LP, B) ) ; '$stream_read_term'(S, N, K, T0, Ns0, Msg, PI) ), stream_read_result(K, N, T0, Ns0, Msg, T2, Ns), ( memberchk(cycles(Cy), O), memberchk(Cy, [true, on]) -> stream_cycles(T2, T1, PI) ; T1 = T2 ), ( N >= 3, '$stream_info'(S, N, F0, _, _), F0 \\== '' -> F = F0 ; F = [] )."
+           ;; cycles(true) (5.3.0): a term read as @(T, Bindings) is T with each
+           ;; Var = Value of the list made, as write_term/2's cycles(true) writes
+           ;; a cyclic one; an @/2 inside another term stands
+           "stream_cycles(T0, T, PI) :- ( compound(T0), T0 = @(T1, Bs) -> ( var(Bs) -> stream_err(instantiation_error, PI, 'invalid template') ; ( Bs = [] ; Bs = [_|_] ) -> stream_template(Bs, PI) ; stream_err(type_error(list, Bs), PI, 'invalid template') ), T = T1 ; T = T0 )."
+           "stream_template(Bs, PI) :- ( nonvar(Bs), Bs = [B|Bs1] -> ( var(B) -> stream_err(instantiation_error, PI, 'invalid template') ; B = (X = Y) -> X = Y ; stream_err(type_error(equal, B), PI, 'invalid template') ), stream_template(Bs1, PI) ; true )."
            "stream_read_opts(Os, PI) :- var(Os), !, stream_err(instantiation_error, PI)."
            "stream_read_opts([], _) :- !."
            "stream_read_opts([O|Os], PI) :- !, ( var(O) -> stream_err(instantiation_error, PI) ; compound(O), functor(O, _, 1) -> true ; stream_err(type_error(option, O), PI) ), stream_read_opts(Os, PI)."
@@ -618,8 +630,9 @@
            "stream_read_option(term_position(V), r(_, _, _, W, _, _)) :- !, V = W."
            "stream_read_option(comments(V), r(_, _, _, _, Cs, _)) :- !, V = Cs."
            ;; an option SWI or a later ISO revision knows and this reader does
-           ;; not (back_quotes, cycles, dotlists, ...) is accepted and has no
-           ;; effect, so a program written for SWI reads the same terms
+           ;; not (module, var_prefix, ...) is accepted and has no effect, so a
+           ;; program written for SWI reads the same terms. dotlists(true) is so
+           ;; always: '.'(H, T) is a list cell here
            "stream_read_option(_, _)."
            "stream_singletons([], _, [])."
            "stream_singletons([Name = V|Ns], T, Out) :- stream_occurs(T, V, 0, K), ( K =:= 1, Name \\== '_' -> Out = [Name = V|Rest] ; Out = Rest ), stream_singletons(Ns, T, Rest)."
@@ -2559,6 +2572,7 @@
               (const char * nm . #'(coco_m_atom e a)))
           (if (and (< s 0) (!= nm nil))
               (block (if (== 0 (strcmp nm "user_output")) (set s 1))
+                     (if (== 0 (strcmp nm "current_output")) (set s st_cur_out))
                      (if (== 0 (strcmp nm "user_error")) (set s 2))))
           (return (coco_m_unify_int e (coco_m_arg e g 1) (? (and (>= s 0) (< s 256)) (st_slot_lastc s) -1)))))
 

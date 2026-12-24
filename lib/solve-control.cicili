@@ -2976,7 +2976,7 @@
         (if (not (coco-tag-is FUN (nth (coco_deref m ball) (-> m heap)))) (return ball))
         (if (!= 0 (coco_acyclic m ball)) (return ball))
         (let ((size_t * vars . nil) (size_t nv . 0)
-              (size_t f . #'(coco_factorize m ball "$cyclic" (aof vars) (aof nv))))
+              (size_t f . #'(coco_factorize m ball "$shared" (aof vars) (aof nv))))
           (free vars)
           (if (== f 0) (return (coco_new_atom m "$cyclic")))
           (set (-> m cyc_puts) (+ (-> m cyc_puts) 1))
@@ -3599,9 +3599,8 @@
                        ;; THE STACK LIMIT (3.32.0): swipl's first line, the
                        ;; machine's limit in swipl's own sizes (messages.pl's
                        ;; human_stack_size, of kilobytes). swipl writes the
-                       ;; rest from the dict it makes the error's context,
-                       ;; which cocolog has not got; the backtrace after it
-                       ;; says where the search was
+                       ;; rest from the dict that is the error's context; the
+                       ;; backtrace after it says here where the search was
                        (if (== 0 (strcmp a1 "stack"))
                            (let ((i64 k . #'(/ (-> m slimit) 1024)))
                              (cond

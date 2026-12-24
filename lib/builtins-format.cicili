@@ -1818,6 +1818,15 @@
         (set (cof n) 1)
         (return 0))          ; 0 means "do not free it"
 
+  ;;; THE CURRENT OUTPUT BY A NAME: user_output, and since 5.3.0
+  ;;; current_output, swipl's name of whichever stream is current -- the one
+  ;;; file descriptor 1 points at, so the console's FILE either way
+  ;;; (library(stream)'s hook has taken user_output first where a file is
+  ;;; the current output)
+  (static)
+  (func coco_sink_console ((const char * nm)) (out int)
+        (return (or (== 0 (strcmp nm "user_output")) (== 0 (strcmp nm "current_output")))))
+
   ;;; SINK CHECKED BEFORE ANYTHING IS DONE (3.0.0), as swipl's format/3 and
   ;;; with_output_to/2 check it: unbound instantiation_error; a stream a
   ;;; module owns (library(stream)'s alias or '$stream'(N), asked as `~N'
@@ -1836,10 +1845,10 @@
           (if (>= (coco_m_sink_column_call e d) 0) (return 1))
           (if (coco-tag-is ATOM (nth d (-> m heap)))
               (let ((const char * nm . #'(coco_atom_name m (coco_name_of m d))))
-                (if (or (== 0 (strcmp nm "user_output")) (== 0 (strcmp nm "user_error")))
+                (if (or (coco_sink_console nm) (== 0 (strcmp nm "user_error")))
                     (return 1))
                 ;; a stream that takes no output (3.16.0, swipl's)
-                (if (== 0 (strcmp nm "user_input"))
+                (if (or (== 0 (strcmp nm "user_input")) (== 0 (strcmp nm "current_input")))
                     (return (coco_m_permission_error e "output" "stream" d)))
                 (return (coco_m_existence_error e "stream" d))))
           (if (coco-tag-is FUN (nth d (-> m heap)))
@@ -1898,7 +1907,7 @@
             ;; a stream by name
             (if (== (coco_arity m d) 0)
                 (let ((const char * nm . #'(coco_atom_name m (coco_name_of m d))))
-                  (if (== 0 (strcmp nm "user_output")) (block (coco_out_puts stdout out) (return 1)))
+                  (if (coco_sink_console nm) (block (coco_out_puts stdout out) (return 1)))
                   (if (== 0 (strcmp nm "user_error")) (block (coco_out_puts stderr out) (return 1)))
                   (return (coco_m_domain_error e "output_sink" sink))))
 
@@ -1961,7 +1970,7 @@
           (set d (coco_deref m sink))
           (if (and (coco_is_callable m d) (== (coco_arity m d) 0))
               (let ((const char * nm . #'(coco_atom_name m (coco_name_of m d))))
-                (if (== 0 (strcmp nm "user_output")) (return (coco_out_column stdout)))
+                (if (coco_sink_console nm) (return (coco_out_column stdout)))
                 (if (== 0 (strcmp nm "user_error")) (return (coco_out_column stderr)))))
           (return 0)))
 
@@ -1980,7 +1989,7 @@
           (set d (coco_deref m sink))
           (if (and (coco_is_callable m d) (== (coco_arity m d) 0))
               (let ((const char * nm . #'(coco_atom_name m (coco_name_of m d))))
-                (if (== 0 (strcmp nm "user_output")) (return (coco_out_lastc stdout)))
+                (if (coco_sink_console nm) (return (coco_out_lastc stdout)))
                 (if (== 0 (strcmp nm "user_error")) (return (coco_out_lastc stderr)))))
           (return -1)))
 

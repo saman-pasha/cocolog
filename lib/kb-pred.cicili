@@ -1803,10 +1803,10 @@
                 ;; the same order SWI reads in.
                 (if (and (coco_is_callable m v) (== (coco_arity m v) 0))
                     (let ((const char * val . #'(coco_atom_name m (coco_name_of m v))))
-                      (if (== 0 (strcmp val "codes"))  (block (set (-> m double_quotes) 0) (return 1)))
-                      (if (== 0 (strcmp val "chars"))  (block (set (-> m double_quotes) 1) (return 1)))
-                      (if (== 0 (strcmp val "atom"))   (block (set (-> m double_quotes) 2) (return 1)))
-                      (if (== 0 (strcmp val "string")) (block (set (-> m double_quotes) 3) (return 1)))))
+                      (if (== 0 (strcmp val "codes")) (block (coco-dq-set m 0) (return 1)))
+                      (if (== 0 (strcmp val "chars")) (block (coco-dq-set m 1) (return 1)))
+                      (if (== 0 (strcmp val "atom")) (block (coco-dq-set m 2) (return 1)))
+                      (if (== 0 (strcmp val "string")) (block (coco-dq-set m 3) (return 1)))))
                 (snprintf err errlen
                           "set_prolog_flag: double_quotes takes codes, chars, atom or string")
                 (return 0)))

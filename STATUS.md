@@ -28633,6 +28633,51 @@ promoted, and that stops the old primary. One that does not answer stops the com
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
 
+## The recorded database, JSON as dicts, how a text is read, and what crosses as text (5.3.0)
+
+The small items that stood in NOTDONE.md, each swipl's.
+
+**THE RECORDED DATABASE** (library/recorded.pl, read at a first call): `recorda/2,3`, `recordz/2,3`, `recorded/2,3`,
+`erase/1`, `instance/2`, `current_key/1`. The records are facts of the program, so under a knowledge base they are written
+with the transaction, taken back by a rollback, and there for the next process; a reference is `'$record'(N)`, N a number
+that no other session draws, and names the same record everywhere. swipl's live and die with the process.
+
+**JSON AS A DICT** (library(json)): `json_read_dict/2,3`, `json_write_dict/2,3`, `atom_json_dict/3`, with swipl's options. The
+mapping is swipl's; the layout and the words of a syntax error are cocolog's. `json_read_dict/2` takes one value off a stream
+and leaves the rest. json_codes/2 and json_parse/2 take a string where they take an atom.
+
+**HOW A TEXT IS READ**: the `back_quotes` flag -- codes, chars, string, or symbol_char, under which a back quote is a symbol
+character --, a goal, a directive and an option of read_term/2; `cycles(true)`, which makes the bindings of a term written as
+`@(T, Bindings)`; `dotlists(B)`, whose value is checked and says nothing here, where a list cell is './2'. All of them in
+read_term_from_atom/3 and term_string/3 too, which took none, with `double_quotes(Q)`, `variables(Vs)` and
+`syntax_errors(quiet)`.
+
+**`current_output` AND `current_input` ARE NAMES OF A STREAM**, in every predicate that takes one. Through 5.2.0
+`write(current_output, x)` raised existence_error(stream, current_output). And `blob/2`.
+
+**ATTRIBUTES GO WHERE A TERM GOES.** A goal or an answer of a thread, a green task or an isolated run, and a message on a
+channel, is text on its way, and through 5.2.0 it lost what its variables waited for: `dif(X, a)` in one thread let `X = a`
+through in another. The attributes go beside the term now, and are given back. And the hooks of dif, when and clpfd are
+found by the autoloader, so what comes from another process -- a record's term, a machine's next turn -- waits as it did there.
+
+**TWO WRONG ANSWERS OF 5.2.0's.** `X =@= Y` did not look at the attributes: `dif(X, a), X =@= Y` was yes. And
+`subsumes_term(X, a)` after `dif(X, a)` was yes, its hooks never asked; they are, once, before it answers.
+
+**WHAT A STACK LIMIT'S ERROR CARRIES** is a dict as in swipl, `stack_overflow{choicepoints:N, globalused:K, localused:K,
+stack_limit:K, trailused:K}`, without swipl's depth and frames.
+
+**A TERM OF SHARED HALVES GOES INTO A STORE WITH ITS SHARING.** `f(X, X)` sixty deep is 180 cells on the heap and 2^60 as a
+tree. The heap and copy_term/2 kept to the cells; `throw/1`, findall/3 and nb_setval/2 wrote the tree, until memory was gone.
+Past a million cells and four times the heap a put begins again and writes each part that is met twice once
+(`coco_store_put_over`). A clause is a tree: assertz/1 of one raises resource_error(memory). As text it is still the tree.
+
+CHECKED. test/files/recorded.pl, read_options.pl (177 lines), current_streams.pl and attvar_same.pl, by both systems, byte for byte.
+test/serialize.pl's 28 new checks, test/attvar.pl's of what crosses, test/cyclic.pl's of the shared halves under 3 GB of address
+space, test/errors.pl's of the dict. Lesson 68, and lesson 12's last section. The untraced engine runs 5.2.0's
+instructions (naive reverse +0.001 %, queens +0.001 %, lookup +0.009 %), a start 0.3 % more.
+
+What is left is in NOTDONE.md.
+
 ## Attributed variables, and library(clpfd) (5.2.0)
 
 **A GOAL THAT WAITS FOR A VARIABLE.** `freeze/2`, `dif/2`, `when/2`, `frozen/2`, `copy_term/3` and `call_residue_vars/2`

@@ -4066,10 +4066,21 @@
                              (size_t base)) (out size_t)
         (set (-> st len) base)
         (set (-> m wceil) (cast size_t -1))
-        (if (== 1 (coco_acyclic m t)) (return (coco_store_put_walk st m t)))
+        ;; A DAG IS COPIED WHOLE WHILE IT IS NO GREAT DEAL MORE THAN THE HEAP
+        ;; (5.3.0), and past that goes in with its sharing, every compound met
+        ;; twice a factor: `f(X, X)' sixty deep is a hundred and eighty cells
+        ;; and 2^60 parts, and through 5.2.0 throw/1 of it, or findall/3,
+        ;; took all the memory there was
+        (if (== 1 (coco_acyclic m t))
+            (let ((size_t w . 0))
+              (set (-> m wceil) (+ base (+ (* (-> m heap_len) 4) 1048576)))
+              (set w (coco_store_put_walk st m t))
+              (if (!= (-> m wceil) 0) (return w))
+              (set (-> st len) base)
+              (set (-> m wceil) (cast size_t -1))))
         (let ((size_t mark . #'(-> m heap_len))
               (size_t * vars . nil) (size_t nv . 0)
-              (size_t f . #'(coco_factorize m t "$cyclic" (aof vars) (aof nv)))
+              (size_t f . #'(coco_factorize m t "$shared" (aof vars) (aof nv)))
               (size_t r . 0))
           (free vars)
           (if (== f 0) (set f (coco_new_atom m "$cyclic")))

@@ -15,9 +15,9 @@
 %%
 %% dif/2 and when/2 are swipl's own files, lib/swipl/dif.pl and lib/swipl/when.pl.
 %%
-%% swipl 9.0.4's boot/attvar.pl (5.2.0). What is not swipl's (COMPAT.md): an uncaught
-%% error names the same frames, and no attribute goes through a channel, a thread or the
-%% knowledge base, whose terms are text.
+%% swipl 9.0.4's boot/attvar.pl (5.2.0). What is not swipl's (COMPAT.md): no attribute goes
+%% into a clause, as none does in swipl, and so none into the knowledge base but a record's
+%% (library(recorded)). A thread, a green task and a channel carry them (5.3.0).
 %%
 %%     tutorials/library/66-attributed-variables.pl
 /*  Part of SWI-Prolog

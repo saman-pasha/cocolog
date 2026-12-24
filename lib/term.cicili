@@ -114,6 +114,18 @@
 ;;; the tag of a cell
 (DEFMACRO coco-tag (c) `(cast int (bitand ,c 15)))
 
+;;; WHAT THE TWO QUOTES READ AS (5.3.0), both in the machine's `double_quotes':
+;;; its low two bits `"..."' -- 0 codes, 1 chars, 2 atom, 3 string -- and the
+;;; two above them a back quote's, 0 codes, 1 chars, 3 string and 2
+;;; symbol_char, under which it is a symbol character and quotes nothing. One
+;;; word, so that what keeps, clears or freezes the first does so to both.
+(DEFMACRO coco-dq (m) `(bitand (-> ,m double_quotes) 3))
+(DEFMACRO coco-bq (m) `(bitand (>> (-> ,m double_quotes) 2) 3))
+(DEFMACRO coco-dq-set (m v) `(set (-> ,m double_quotes) (bitor (bitand (-> ,m double_quotes) 12) ,v)))
+(DEFMACRO coco-bq-set (m v) `(set (-> ,m double_quotes) (bitor (coco-dq ,m) (<< ,v 2))))
+;;; the raw walk's CHARS, and in its second bit whether a back quote is a symbol
+(DEFMACRO coco-raw-how (m chars) `(bitor ,chars (? (== (coco-bq ,m) 2) 2 0)))
+
 ;;; is this cell tagged NAME? NAME is a tag-table name, resolved here.
 (DEFMACRO coco-tag-is (name c) `(== (cast int (bitand ,c 15)) ,(tag-value name)))
 
@@ -761,7 +773,8 @@
     ;; 3 string -- SWI's four `double_quotes' values. It lives on the MACHINE
     ;; rather than on the reader because `:- set_prolog_flag(double_quotes,
     ;; string)' must outlive the term it appears in and govern the rest of
-    ;; the consult, which is what SWI does with it too.
+    ;; the consult, which is what SWI does with it too. The two bits above
+    ;; are the back_quotes flag's since 5.3.0 (`coco-dq', `coco-bq')
     (member int        double_quotes)
 
     ;; WHAT A TEXT BUILTIN COUNTS IN (1.13.0, the `text_units' flag): 1

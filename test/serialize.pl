@@ -40,6 +40,7 @@ main :-
     xml_writes, xml_payloads, xml_refusals, xml_indent,
     html_writes, html_raw, together,
     json_reads, json_read_escapes, json_strict, json_streaming, json_determinism, json_round_trip,
+    json_dicts, json_dict_streams, json_dict_writes, json_dict_round_trip,
     xml_reads, xml_prologue, xml_read_refusals, xml_space, xml_round_trip,
     html_reads, html_unclosed, html_raw_reads, html_round_trip,
     agreement, css_reads, css_refusals,
@@ -106,6 +107,68 @@ json_indent :-
     written(( json_atom(json([a-1, b-2]), A2),
               ( sub_atom(A2, _, _, _, ' ') -> R2 = spaced ; R2 = compact ) ), R2, G2),
     check('and the default is compact -- no space at all', G2, compact).
+
+%% ---- library(json): dicts, swipl's three (5.3.0) ---------------------------
+%% The mapping is swipl 9.0.4's: an object a dict, a string a string, the three
+%% words atoms. How a document is laid out is cocolog's own, json_codes/3's.
+
+%% a dict's text with its tag's variable called t
+dict_text(D, A) :- is_dict(D, Tag), !, ( var(Tag) -> Tag = t ; true ), format(atom(A), '~q', [D]).
+dict_text(X, A) :- format(atom(A), '~q', [X]).
+
+read_dict(Text, Opts, A) :- catch(( atom_json_dict(Text, D, Opts), dict_text(D, A) ), error(E, _), format(atom(A), '~q', [E])).
+write_dict(D, Opts, A) :- catch(( atom_json_dict(T, D, Opts), format(atom(A), '~q', [T]) ), error(E, _), format(atom(A), '~q', [E])).
+
+json_dicts :-
+    section('library(json): a document as a dict'),
+    read_dict('{"a": 1, "b": [true, false, null, 1.5, "x y"], "c": {}}', [], A1),
+    ( sub_atom(A1, 0, _, _, 't{a:1,b:[true,false,null,1.5,"x y"],c:_') -> R1 = yes ; R1 = A1 ),
+    check('an object, an array, the three words, a string', R1, yes),
+    read_dict('"s"', [], A2), check('a string alone is a string', A2, '"s"'),
+    read_dict('[]', [], A3), check('an empty array', A3, '[]'),
+    read_dict('{"1": 2, "x y": 3}', [], A4), check('a key is an atom, whatever it holds', A4, 't{\'1\':2,\'x y\':3}'),
+    read_dict('{"a": 1, "a": 2}', [], A5), check('a key said twice', A5, 'duplicate_key(a)'),
+    read_dict('{"type": "pt", "x": 1}', [tag(type)], A6), check('a member that is the tag', A6, 'pt{x:1}'),
+    read_dict('{"x": 1}', [tag(type), default_tag(pt)], A7), check('and the tag of one without it', A7, 'pt{x:1}'),
+    read_dict('{"a": null, "b": true, "c": false}', [null(n), true(yes), false(no)], A8), check('words of one\'s own for the three', A8, 't{a:n,b:yes,c:no}'),
+    read_dict('{"a": "x"}', [value_string_as(atom)], A9), check('strings as atoms', A9, 't{a:x}'),
+    atom_codes('{"a": 1}', Cs), read_dict(Cs, [], A10), check('of codes', A10, 't{a:1}'),
+    atom_string('{"a": 1}', S11), read_dict(S11, [], A11), check('of a string', A11, 't{a:1}'),
+    read_dict('{"a": }', [], A12), check('what is no document is a syntax error', A12, 'syntax_error(\'a value\')').
+
+json_dict_streams :-
+    section('library(json): json_read_dict/2,3 takes one value off a stream'),
+    open_string('  {"a": "}]\\"", "b": [{}]} [1, 2]"s" 12 -1.5e3 true{"k":0}', S),
+    findall(A, ( repeat, json_read_dict(S, D, [end_of_file(end)]), ( D == end -> !, fail ; dict_text(D, A) ) ), As0),
+    findall(X, ( member(X0, As0), ( sub_atom(X0, B, _, _, 'b:') -> sub_atom(X0, 0, B, _, X) ; X = X0 ) ), As),
+    close(S),
+    check('seven of them, a bracket in a string and all', As, ['t{a:"}]\\"",', '[1,2]', '"s"', '12', '-1500.0', true, 't{k:0}']),
+    open_string('', S2), catch(json_read_dict(S2, _), error(E2, _), true), close(S2),
+    check('an end nobody named is a syntax error', E2, syntax_error('a value, and the input ended')),
+    open_string('{"a": [1, 2', S3), catch(json_read_dict(S3, _), error(E3, _), true), close(S3),
+    check('and so is one in the middle', E3, syntax_error('a comma or a closing bracket')).
+
+json_dict_writes :-
+    section('library(json): a dict as a document'),
+    atom_string('x', Sx),
+    write_dict(_{a: 1, b: Sx, c: [1, 2.5, null, true], d: _{e: 'f g'}}, [], A1),
+    check('nested', A1, '\'{"a":1,"b":"x","c":[1,2.5,null,true],"d":{"e":"f g"}}\''),
+    write_dict(pt{x: 1}, [tag(type)], A2), check('the tag as a member', A2, '\'{"type":"pt","x":1}\''),
+    write_dict(pt{x: 1}, [], A3), check('and not, unasked', A3, '\'{"x":1}\''),
+    write_dict(_{a: n, b: null}, [null(n)], A4), check('a word of one\'s own', A4, '\'{"a":null,"b":"null"}\''),
+    write_dict(_{a: f(x)}, [], A5), check('what JSON has no word for', A5, 'type_error(json_term,f(x))'),
+    write_dict(_{a: _}, [], A6), check('an unbound value', A6, instantiation_error),
+    write_dict(_{a: 1}, [as(string)], A7), check('as a string', A7, '"{\\"a\\":1}"'),
+    write_dict(_{a: 1}, [as(foo)], A8), check('as nothing it knows', A8, 'type_error(oneof([atom,string,codes]),foo)'),
+    with_output_to(atom(A9), json_write_dict(current_output, _{a: [1, 2]})), check('on a stream', A9, '{"a":[1,2]}'),
+    with_output_to(atom(A10), json_write_dict(current_output, _{a: [1]}, [indent(1)])), check('indented', A10, '{\n "a": [\n  1\n ]\n}').
+
+json_dict_round_trip :-
+    section('library(json): and back again'),
+    atom_string('é "q" \n', S1),
+    D1 = doc{list: [1, S1, [], doc{k: null}], n: -3, t: true},
+    atom_json_dict(T1, D1, [tag('')]), atom_json_dict(T1, D2, [default_tag(doc)]),
+    check('the dict it was', D2, D1).
 
 xml_writes :-
     section('library(xml): the tree, and the empty element'),

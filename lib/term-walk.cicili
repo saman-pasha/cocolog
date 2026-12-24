@@ -907,14 +907,18 @@
   ;;; was met twice and holds no cycle. Every cell is made above the heap's
   ;;; length at the call, for the caller to wind back, and the bindings are
   ;;; of variables made here, so the trail is not asked. 0 when the heap or
-  ;;; a walk could not grow.
+  ;;; a walk could not grow. NAMED `$shared' (5.3.0) the answer is `$cyclic''s
+  ;;; with step 3 left out: every compound met twice stays a factor, and the
+  ;;; term goes into a store with its sharing (`coco_store_put_over', and a
+  ;;; ball's), whatever it would take as a tree.
   (func coco_factorize ((coco_machine * m) (size_t t) (const char * name)
                         (size_t ** vars) (size_t * nvars)) (out size_t)
         (let ((coco_varmap vm . '{ nil nil 0 0 0 })
               (coco_copyframe * fs . nil) (size_t flen . 0) (size_t fcap . 0)
               (size_t * sh . nil) (size_t nsh . 0) (size_t shcap . 0)
               (size_t * vs . nil) (size_t * bodies . nil) (size_t * kept . nil)
-              (size_t nk . 0) (size_t st . 0) (int ok . 1) (size_t tmpl . 0) (size_t r . 0))
+              (size_t nk . 0) (size_t st . 0) (int ok . 1) (size_t tmpl . 0) (size_t r . 0)
+              (int shared . #'(== 0 (strcmp name "$shared"))))
           (set (cof vars) nil) (set (cof nvars) 0)
           (set t (coco_deref m t))
           (if (not (coco-tag-is FUN (nth t (-> m heap)))) (return 0))
@@ -963,7 +967,7 @@
           ;; 3. a factor that holds itself stays; the others are put back
           (if ok
               (for ((size_t k . 0)) (< k nsh) ((++ k))
-                (if (== 0 (coco_factor_holds m (nth k vs) (nth k bodies)))
+                (if (and (not shared) (== 0 (coco_factor_holds m (nth k vs) (nth k bodies))))
                     (set (nth (nth k vs) (-> m heap)) (coco-cell REF (nth k bodies)))
                   (block (set (nth nk kept) k) (set nk (+ nk 1))))))
           ;; NAME(Template, [V1=T1, ...]); KEPT becomes the list's variables
@@ -974,7 +978,7 @@
                     (set lst (coco_cons m (coco_make2 m "=" (nth j vs) (nth j bodies)) lst))))
                 (for ((size_t k . 0)) (< k nk) ((++ k))
                   (set (nth k kept) (nth (nth k kept) vs)))
-                (set r (coco_make2 m name tmpl lst))
+                (set r (coco_make2 m (? shared "$cyclic" name) tmpl lst))
                 (if (-> m oom) (set ok 0))))
           (free sh) (free vs) (free bodies)
           (if (not ok) (block (free kept) (return 0)))

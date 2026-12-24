@@ -29,7 +29,7 @@
 %%     [E1, E2, ...]               an array
 %%     @(true) @(false) @(null)    the three literals, SWI's spelling
 %%     a number                    a number
-%%     an atom                     a string
+%%     an atom or a string         a string
 %%     str(X)                      a string, from an atom, a number or a
 %%                                 CODE LIST -- see the next paragraph
 %%
@@ -140,6 +140,7 @@ json_emit(N, _, _) --> { number(N) }, !, json_number(N).
 json_emit([], _, _) --> !, "[]".
 json_emit([H|T], Step, Depth) --> !, json_array([H|T], Step, Depth).
 json_emit(A, _, _) --> { atom(A) }, !, json_string(A).
+json_emit(S, _, _) --> { string(S) }, !, json_string(S).
 json_emit(T, _, _) --> { throw(error(type_error(json_term, T), json_codes/2)) }.
 
 json_literal(true).
@@ -244,6 +245,7 @@ json_string(X) -->
     [0'"], json_escaped(Cs), [0'"].
 
 json_text_codes(A, Cs) :- atom(A), !, atom_codes(A, Cs).
+json_text_codes(S, Cs) :- string(S), !, string_codes(S, Cs).
 json_text_codes(N, Cs) :- number(N), !, number_codes(N, Cs).
 json_text_codes(str(X), Cs) :- !, json_text_codes(X, Cs).
 json_text_codes(Cs, Cs) :- is_list(Cs), !.
@@ -294,7 +296,7 @@ json_raw([C|Cs]) --> [C], json_raw(Cs).
 %% that in both directions, because a pair of these that disagree is worse
 %% than either one alone.
 %%
-%%     json_parse(+Text, -Term)          Text is codes OR an atom
+%%     json_parse(+Text, -Term)          Text is codes, an atom or a string
 %%     json_parse(+Codes, -Term, -Rest)  Rest is what was not this value
 %%     json_input(-Term)//               the nonterminal, for a grammar
 %%                                       that has JSON inside it
@@ -375,6 +377,7 @@ json_parse(Text, Term, Rest) :-
 
 json_in_codes(Text, Cs) :- is_list(Text), !, Cs = Text.
 json_in_codes(Text, Cs) :- atom(Text), !, atom_codes(Text, Cs).
+json_in_codes(Text, Cs) :- string(Text), !, string_codes(Text, Cs).
 json_in_codes(Text, _) :- throw(error(type_error(json_text, Text), json_parse/2)).
 
 json_only(T) --> json_ws, json_input(T), json_ws, json_eos.
@@ -647,4 +650,175 @@ json_number_fits(Cs, _, _, N) :-
     ;   Cs == [0'-, 0'0]
     ->  true
     ;   json_oops('an integer this machine can hold -- 64 bits', Cs)
+    ).
+
+%% ======================================================================
+%% ---- DICTS: swipl's json_read_dict/2,3, json_write_dict/2,3 and ------
+%% ---- atom_json_dict/3 (5.3.0) ----------------------------------------
+%% ======================================================================
+%%
+%%     json_read_dict(+Stream, -Dict), json_read_dict(+Stream, -Dict, +Options)
+%%     json_write_dict(+Stream, +Dict), json_write_dict(+Stream, +Dict, +Options)
+%%     atom_json_dict(+Text, -Dict, +Options), atom_json_dict(-Text, +Dict, +Options)
+%%
+%% SWIPL'S MAPPING, not the one above: an object is a dict, a string a
+%% STRING, and true, false and null the atoms. Written, an atom that is
+%% none of the three is a string.
+%%
+%%     tag(Name)            the member that is the dict's tag, both ways
+%%     default_tag(Tag)     the tag of an object that has no such member
+%%     null(X) true(X) false(X)          what stands for the three
+%%     value_string_as(atom)             strings as atoms
+%%     end_of_file(X)       X where the stream has no value left; else an error
+%%     as(atom|string|codes)             atom_json_dict's text, when it writes
+%%     indent(N)            json_codes/3's, for what is written
+%%
+%% A STREAM IS READ TO THE END OF ONE VALUE and no further, so the next
+%% call reads the next. A key said twice is error(duplicate_key(K), _).
+
+json_read_dict(S, Dict) :- json_read_dict(S, Dict, []).
+
+json_read_dict(S, Dict, Options) :-
+    json_stream_value(S, Cs),
+    (   Cs == [], memberchk(end_of_file(End), Options), End \== error
+    ->  Dict = End
+    ;   json_parse(Cs, Term),
+        json_dict_words(Options, W),
+        json_to_dict(Term, W, Dict)
+    ).
+
+json_write_dict(S, Dict) :- json_write_dict(S, Dict, []).
+
+json_write_dict(S, Dict, Options) :-
+    json_dict_codes(Dict, Options, Cs),
+    format(S, "~s", [Cs]).
+
+atom_json_dict(Text, Dict, Options) :-
+    ground(Text), !,
+    json_parse(Text, Term),
+    json_dict_words(Options, W),
+    json_to_dict(Term, W, Dict).
+atom_json_dict(Text, Dict, Options) :-
+    ( memberchk(as(As), Options) -> true ; As = atom ),
+    must_be(oneof([atom, string, codes]), As),
+    json_dict_codes(Dict, Options, Cs),
+    json_text_as(As, Cs, Text).
+
+json_text_as(atom, Cs, Text) :- atom_codes(Text, Cs).
+json_text_as(string, Cs, Text) :- string_codes(Text, Cs).
+json_text_as(codes, Cs, Cs).
+
+json_dict_codes(Dict, Options, Cs) :-
+    json_dict_words(Options, W),
+    json_of_dict(Dict, W, Term),
+    json_codes(Term, Cs, Options).
+
+%% what the options say: jw(Null, True, False, Tag, Default, As), Default
+%% default_tag(T) or none
+json_dict_words(Options, jw(Null, True, False, Tag, Default, As)) :-
+    json_word_of(null(Null), Options, null),
+    json_word_of(true(True), Options, true),
+    json_word_of(false(False), Options, false),
+    json_word_of(tag(Tag), Options, ''),
+    json_word_of(value_string_as(As), Options, string),
+    ( memberchk(default_tag(T), Options) -> Default = default_tag(T) ; Default = none ).
+
+json_word_of(W, Options, Else) :- ( memberchk(W, Options) -> true ; arg(1, W, Else) ).
+
+%% ---- a document as a dict --------------------------------------------
+
+json_to_dict(json(Pairs), W, Dict) :- !,
+    W = jw(_, _, _, Name, Default, _),
+    (   Name \== '', select(Name-Tag0, Pairs, Pairs1), atom(Tag0)
+    ->  Tag = Tag0
+    ;   Pairs1 = Pairs, ( Default = default_tag(T), nonvar(T) -> Tag = T ; true )
+    ),
+    json_to_members(Pairs1, W, Members),
+    dict_create(Dict, Tag, Members).
+json_to_dict(@(null), jw(X, _, _, _, _, _), Y) :- !, Y = X.
+json_to_dict(@(true), jw(_, X, _, _, _, _), Y) :- !, Y = X.
+json_to_dict(@(false), jw(_, _, X, _, _, _), Y) :- !, Y = X.
+json_to_dict([], _, Y) :- !, Y = [].
+json_to_dict([X|Xs], W, [Y|Ys]) :- !, json_to_dict(X, W, Y), json_to_dict(Xs, W, Ys).
+json_to_dict(A, jw(_, _, _, _, _, As), Y) :- atom(A), !,
+    ( As == atom -> Y = A ; atom_string(A, Y) ).
+json_to_dict(N, _, N).
+
+json_to_members([], _, []).
+json_to_members([K-V0|Ps], W, [K-V|Ms]) :- json_to_dict(V0, W, V), json_to_members(Ps, W, Ms).
+
+%% ---- a dict as a document --------------------------------------------
+
+json_of_dict(V, _, _) :- var(V), !, throw(error(instantiation_error, json_write_dict/3)).
+json_of_dict(X, jw(Null, _, _, _, _, _), J) :- X == Null, !, J = @(null).
+json_of_dict(X, jw(_, True, _, _, _, _), J) :- X == True, !, J = @(true).
+json_of_dict(X, jw(_, _, False, _, _, _), J) :- X == False, !, J = @(false).
+json_of_dict(D, W, json(Pairs)) :- is_dict(D), !,
+    dict_pairs(D, Tag, Members),
+    json_of_members(Members, W, Pairs0),
+    W = jw(_, _, _, Name, _, _),
+    ( Name \== '', nonvar(Tag) -> Pairs = [Name-str(Tag)|Pairs0] ; Pairs = Pairs0 ).
+json_of_dict([], _, J) :- !, J = [].
+json_of_dict([X|Xs], W, [J|Js]) :- !, json_of_dict(X, W, J), json_of_dict(Xs, W, Js).
+json_of_dict(X, _, J) :- string(X), !, J = str(X).
+json_of_dict(X, _, J) :- atom(X), !, J = str(X).
+json_of_dict(X, _, J) :- number(X), !, ( rational(X), \+ integer(X) -> J is float(X) ; J = X ).
+json_of_dict(X, _, _) :- throw(error(type_error(json_term, X), json_write_dict/3)).
+
+json_of_members([], _, []).
+json_of_members([K-V|Ms], W, [K-J|Ps]) :- json_of_dict(V, W, J), json_of_members(Ms, W, Ps).
+
+%% ---- one value's text off a stream -----------------------------------
+%%
+%% The layout before it goes with it. An object or an array ends at its own
+%% bracket, a string at its quote, and anything else at the first code no
+%% number and no word has. What is malformed is json_parse/2's to say.
+
+json_stream_value(S, Cs) :-
+    peek_code(S, C),
+    (   C =:= -1 -> Cs = []
+    ;   json_ws_code(C) -> get_code(S, _), json_stream_value(S, Cs)
+    ;   get_code(S, _), Cs = [C|T],
+        (   json_opens(C) -> json_take(1, S, T)
+        ;   C =:= 0'" -> json_take_string(S, T, [])
+        ;   json_word_code(C) -> json_take_word(S, T)
+        ;   T = []
+        )
+    ).
+
+json_opens(0'{).
+json_opens(0'[).
+json_closes(0'}).
+json_closes(0']).
+
+json_word_code(C) :- code_type(C, alnum), !.
+json_word_code(0'-).
+json_word_code(0'+).
+json_word_code(0'.).
+
+json_take(0, _, T) :- !, T = [].
+json_take(N, S, T) :-
+    get_code(S, C),
+    (   C =:= -1 -> T = []
+    ;   T = [C|T1],
+        (   json_opens(C) -> M is N + 1, json_take(M, S, T1)
+        ;   json_closes(C) -> M is N - 1, json_take(M, S, T1)
+        ;   C =:= 0'" -> json_take_string(S, T1, T2), json_take(N, S, T2)
+        ;   json_take(N, S, T1)
+        )
+    ).
+
+%% to the quote that ends it, End what comes after
+json_take_string(S, T, End) :-
+    get_code(S, C),
+    (   C =:= -1 -> T = End
+    ;   C =:= 0'" -> T = [C|End]
+    ;   C =:= 0'\\, get_code(S, C1), C1 =\= -1 -> T = [C, C1|T1], json_take_string(S, T1, End)
+    ;   T = [C|T1], json_take_string(S, T1, End)
+    ).
+
+json_take_word(S, T) :-
+    peek_code(S, C),
+    (   C =\= -1, json_word_code(C) -> get_code(S, _), T = [C|T1], json_take_word(S, T1)
+    ;   T = []
     ).

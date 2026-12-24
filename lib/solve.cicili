@@ -2197,6 +2197,8 @@
   ;;; `slimit'): what the machine's stacks hold in bytes -- the heap's cells,
   ;;; the trail's entries and the choice frames of every engine on its chain
   ;;; -- and whether that is more than the limit, 0 or less none
+  (decl) (func coco_b_collect_vars ((coco_machine * m) (size_t t) (int seen) (size_t ** v)
+                                    (size_t * n) (size_t * cap)) (out int))
   (decl) (func coco_stack_used ((coco_engine * e)) (out u64))
   (decl) (func coco_stack_over ((coco_engine * e)) (out int))
   ;; what attributed variables were bound since the engine last looked, their hooks
@@ -2232,6 +2234,31 @@
                            (+ (sizeof coco_choice) (sizeof coco_tchoice)))))
             (set x (cast (coco_engine *) (-> x outer))))
           (return n)))
+
+  ;;; WHAT THEY HELD WHEN THE LIMIT STOPPED A SEARCH (5.3.0), the error's
+  ;;; context: swipl's dict, stack_overflow{choicepoints:N, globalused:K,
+  ;;; localused:K, stack_limit:K, trailused:K}, the K in kilobytes; the heap is
+  ;;; the global stack and the choice frames the local one. swipl's has
+  ;;; besides the frames it stood in, which are the backtrace's here
+  (weak) (cold)
+  (func coco_stack_ctx ((coco_engine * e)) (out size_t)
+        (let ((coco_machine * m . #'(-> e m)) (coco_dpair kv [5])
+              (u64 heap . #'(* (cast u64 (-> m heap_len)) 8))
+              (u64 trail . #'(* (cast u64 (-> m trail_len)) 8))
+              (u64 all . #'(coco_stack_used e)) (u64 frames . 0) (u64 size . 0))
+          (set size (+ (sizeof coco_choice) (sizeof coco_tchoice)))
+          (set frames (/ (- all (+ heap trail)) size))
+          (set ($ (nth 0 kv) key) (coco-cell ATOM (coco_intern m "choicepoints")))
+          (set ($ (nth 0 kv) val) (coco_new_int m (cast i64 frames)))
+          (set ($ (nth 1 kv) key) (coco-cell ATOM (coco_intern m "globalused")))
+          (set ($ (nth 1 kv) val) (coco_new_int m (cast i64 (/ heap 1024))))
+          (set ($ (nth 2 kv) key) (coco-cell ATOM (coco_intern m "localused")))
+          (set ($ (nth 2 kv) val) (coco_new_int m (cast i64 (/ (* frames size) 1024))))
+          (set ($ (nth 3 kv) key) (coco-cell ATOM (coco_intern m "stack_limit")))
+          (set ($ (nth 3 kv) val) (coco_new_int m (/ (-> m slimit) 1024)))
+          (set ($ (nth 4 kv) key) (coco-cell ATOM (coco_intern m "trailused")))
+          (set ($ (nth 4 kv) val) (coco_new_int m (cast i64 (/ trail 1024))))
+          (return (coco_dict_make m (coco_new_atom m "stack_overflow") kv 5))))
 
   (func coco_stack_over ((coco_engine * e)) (out int)
         (let ((i64 lim . #'(-> (-> e m) slimit)))

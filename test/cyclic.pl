@@ -29,7 +29,7 @@
 main :-
     scratch(D),
     shapes(D), long_and_deep(D), entries(D), errors(D), caught(D),
-    questions, arithmetic(D), walks(D), c_stack(D), c_stack_read(D), c_stack_reserved,
+    questions, arithmetic(D), walks(D), shared_halves(D), c_stack(D), c_stack_read(D), c_stack_reserved,
     arith_depth(D),
     shl(['rm -rf ', D]),
     checks_done.
@@ -577,6 +577,40 @@ walk_part(F, Part, Want) :-
     each_line(Want, Got),
     atom_concat(Part, ': ...and the program ends', Label),
     check(Label, Rc, 0).
+
+%% A TERM OF SHARED HALVES, `f(X, X)' sixty deep: a hundred and eighty cells, and 2^60 parts as a
+%% tree. What a store takes -- a ball, findall/3's answers, a global -- keeps the sharing
+%% since 5.3.0, where it wrote the tree until memory was gone; a clause is a tree, and is
+%% refused. The child runs under 3 GB of address space, which the tree would pass at once.
+shared_halves(D) :-
+    section('a term of shared halves goes into a store with its sharing'),
+    atom_concat(D, '/halves.pl', F),
+    fixture(F, [
+      'd(0, X, X) :- !.',
+      'd(N, B, f(X, X)) :- M is N-1, d(M, B, X).',
+      'deep(T, N) :- deep(T, 0, N).',
+      'deep(T, N0, N) :- ( compound(T), T = f(A, _) -> N1 is N0+1, deep(A, N1, N) ; N = N0 ).',
+      'said(G) :- ( catch(G, error(E, _), ( print(E), nl, fail )) -> print(yes) ; print(no) ), nl.',
+      'main :-',
+      '  d(60, a, X), said(( catch(throw(X), Y, true), deep(Y, 60), Y == X )),',
+      '  said(( findall(X, member(_, [1, 2]), [Y1, Y2]), deep(Y1, 60), Y1 == X, Y2 == Y1 )),',
+      '  said(( nb_setval(k, X), nb_getval(k, Y3), deep(Y3, 60), Y3 == X )),',
+      '  d(60, V-_-V, Z), said(( findall(Z, true, [Y4]), term_variables(Y4, Vs), length(Vs, 2), Y4 =@= Z )),',
+      '  d(3, b, S), said(( findall(S, true, [Y5]), Y5 == S )),',
+      '  said(( bagof(X, true, [Y7]), Y7 == X )),',
+      '  said(( length(L, 100), maplist(=(X), L), findall(L, true, [L2]), L2 == L )),',
+      '  said(( C = g(C, X), findall(C, true, [C2]), C2 = g(_, Y8), Y8 == X )),',
+      '  said(( C = g(C, X), catch(throw(C), C3, true), C3 = g(_, Y9), Y9 == X )),',
+      '  said(assertz(p(X))), write(done), nl.' ]),
+    cocolog(Bin),
+    sh_join(['ulimit -v 3000000; ', Bin, ' run ', F, ' main 2>&1'], Cmd),
+    proc_run(Cmd, 60000, Out, _),
+    chomp(Out, Body), atom_codes(Text, Body), atomic_list_concat(Got, '\n', Text),
+    each_line([
+      'thrown' - yes, 'found by findall/3, twice' - yes, 'a global' - yes, 'with variables in it' - yes,
+      'a small one' - yes, 'bagof/3' - yes, 'a hundred of them in a list' - yes,
+      'beside a cycle' - yes, 'and thrown beside one' - yes,
+      'a clause is refused' - 'resource_error(memory)', '...' - no, 'done' - done], Got).
 
 %% A WRITE TOO DEEP FOR THE C STACK (3.59.0): past 1024 levels, and before
 %% each portray goal, the writer asks how much of its thread's C stack is

@@ -161,7 +161,13 @@ stored(D) :-
     q(E, 'findall(X, ( dom(X, [1, 2]), member(X, [0, 1, 2, 3]) ), L)', 'L', A1), check('a process that consulted nothing: a module''s hook', A1, '[1,2]'),
     q(E, 'dom(X, [1, 2]), copy_term(X, Y, G), G = [dom(Z, L)], ( Z == Y -> R = L ; R = other )', 'R', A2), check('  its goals', A2, '[1,2]'),
     q(E, 'freeze(X, true), assertz(kept(X)), kept(Y), ( attvar(Y) -> R = attributed ; R = plain )', 'R', A3), check('a clause keeps no attribute', A3, plain),
-    q(E, 'freeze(X, assertz(woken(X))), X = 1, zigurat_rollback, ( catch(woken(_), _, fail) -> R = stays ; R = gone )', 'R', A4), check('what a hook wrote is rolled back', A4, gone).
+    q(E, 'freeze(X, assertz(woken(X))), X = 1, zigurat_rollback, ( catch(woken(_), _, fail) -> R = stays ; R = gone )', 'R', A4), check('what a hook wrote is rolled back', A4, gone),
+    %% a record keeps its attributes, and a process that has not called dif/2 yet its hooks (5.3.0)
+    q(E, 'dif(X, a), recordz(gone, 1), zigurat_rollback, recordz(kept, X), recordz(kept, b, R1), assertz(ref(R1)), ( recorded(gone, _) -> G = stays ; G = gone )', 'G', A5), check('a record goes with its transaction', A5, gone),
+    q(E, 'recorded(kept, X), !, ( X = a -> R = took ; R = refused )', 'R', A6), check('and comes to the next process with what its variable waits for', A6, refused),
+    q(E, 'ref(Ref), erase(Ref), findall(x, recorded(kept, _), L), length(L, R)', 'R', A7), check('which erases one by its reference', A7, '1'),
+    q(E, 'use_module(library(clpfd)), in(X, ..(1, 3)), in(Y, ..(0, 5)), #>(X, Y), recordz(clp, X-Y)', 'yes', A8), check('a constraint among them', A8, yes),
+    q(E, 'recorded(clp, X-Y), X = 1, R = Y', 'R', A9), check('answers in a process that did not load library(clpfd)', A9, '0').
 
 q(E, Goal, Var, Got) :- cocolog(C), shl_atom(['timeout 60 ', C, ' ', E, ' query "', Goal, ', write(', Var, '), nl" 2>&1 | head -n 1'], Got).
 
@@ -180,7 +186,22 @@ apart(D) :-
                  'one(5) :- async_run(( freeze(X, ( yield, nb_setval(woken, X) )), yield, X = 7, yield ), _), nb_getval(woken, V), print(V), nl.',
                  'main :- use_module(library(attvar)), use_module(library(dif)), forall(between(1, 5, N), catch(one(N), E, ( print(E), nl ))).' ]),
     sh_join(['-s ', P], Args), cocolog_out(Args, Out), atom_codes(OutA, Out),
-    check('each has its own', OutA, 'true\n[[1,3]]\ntrue\nplain\n7\n').
+    check('each has its own', OutA, 'true\n[[1,3]]\ntrue\nattributed\n7\n'),
+    %% a term that crosses as text takes the attributes of its variables along (5.3.0)
+    sh_join([D, '/cross.pl'], P2),
+    fixture(P2, [ ':- use_module(library(thread)).',
+                  'takes(X, V, A) :- ( X = V -> A = took ; A = refused ).',
+                  't(1, A) :- dif(X, a), thread_create(( takes(X, a, S), write(S), write(\' \') ), T), thread_join(T, A).',
+                  't(2, S) :- async_run(( dif(X, a), channel(3, Ch), channel_send(Ch, f(X)), channel_recv(Ch, f(Y)), takes(Y, a, A), takes(Y, b, B), takes(X, a, C), nb_setval(two, A-B-C) )), nb_getval(two, S).',
+                  't(3, S) :- async_run(( dif(X, Y), go(( X = 1, takes(Y, 1, A) ), F), await(F, ( _, takes(_, _, A) )), nb_setval(three, A) )), nb_getval(three, S).',
+                  't(4, S) :- async_run(( dif(X, a), go(takes(X, a, _), F), await(F, takes(_, _, A)), nb_setval(four, A) )), nb_getval(four, S).',
+                  't(5, A) :- async_run(( go(freeze(_, nb_setval(woke, yes)), F), await(F, freeze(Z, _)), ( attvar(Z) -> S = waits ; S = plain ), Z = 1, nb_getval(woke, W), nb_setval(five, S-W) )), nb_getval(five, A).',
+                  't(6, A) :- thread_create(( dif(Q, a), throw(b(Q)) ), T), thread_join(T, exception(b(X))), takes(X, a, A).',
+                  't(7, A) :- run_isolated(( dif(X, Y), X = 1, takes(Y, 1, A0), A0 == refused ), A).',
+                  't(8, A) :- put_attr(X, foo, v(W)), thread_create(( W = 2, get_attr(X, foo, V), V == v(2) ), T), thread_join(T, A).',
+                  'main :- forall(between(1, 8, N), ( catch(t(N, A), E, A = E) -> print(A), nl ; write(no), nl )).' ]),
+    sh_join(['-s ', P2], Args2), cocolog_out(Args2, Out2), atom_codes(OutB, Out2),
+    check('and what crosses keeps its attributes', OutB, 'refused true\nrefused-took-refused\nrefused\nrefused\nwaits-yes\nrefused\ntrue\ntrue\n').
 
 %% ---- the toplevel ------------------------------------------------------------------------------------------
 toplevel(D) :-

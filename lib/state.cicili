@@ -1205,7 +1205,7 @@
           ;; default before ----
           (if (and ok (not ($ z bad)))
               (if (coco_scan_section (aof z) 81)           ; `Q'
-                  (set (-> m double_quotes) (bitand (cast int (coco_scan_u64 (aof z) 10)) 3))))
+                  (set (-> m double_quotes) (bitand (cast int (coco_scan_u64 (aof z) 10)) 15))))
 
           ;; ---- the tables of its tabled predicates (5.1.0), if it has any ----
           (if (and ok (not ($ z bad)))

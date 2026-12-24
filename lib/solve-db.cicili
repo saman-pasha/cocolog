@@ -176,7 +176,10 @@
   ;;; `representation_error(cyclic_term)', what SWI's assert raises over a
   ;;; cyclic clause (1.10.19)
   (static)
-  (func coco_cyclic_error ((coco_engine * e)) (out int)
+  (func coco_cyclic_error ((coco_engine * e) (size_t c)) (out int)
+        ;; or one that is no cycle and has more parts than there is room for
+        ;; (5.3.0): a clause is a tree
+        (if (== 1 (coco_acyclic (-> e m) c)) (return (coco_mem_error e)))
         (return (coco_raise e (coco_make1 (-> e m) "representation_error"
                                           (coco_new_atom (-> e m) "cyclic_term")))))
 
@@ -231,14 +234,14 @@
                   (return (coco_type_error e "module" q)))
               (set steps (+ steps 1))
               (if (and (== steps 4096) (!= 1 (coco_acyclic m body)))
-                  (return (coco_cyclic_error e)))
+                  (return (coco_cyclic_error e body)))
               (set body (coco_deref m (coco_arg m body 1)))))
           ;; 4096 control terms: a body past that is asked whether it is
           ;; cyclic, and walked again with no budget when it is not
           (set bc (coco_body_callable m body (aof budget) (aof mod) (aof fv)))
           (if (== bc -1)
               (block
-               (if (!= 1 (coco_acyclic m body)) (return (coco_cyclic_error e)))
+               (if (!= 1 (coco_acyclic m body)) (return (coco_cyclic_error e body)))
                (set budget (cast size_t -1))
                (set bc (coco_body_callable m body (aof budget) (aof mod) (aof fv)))))
           (if (== bc -2) (return (coco_mem_error e)))
@@ -409,7 +412,7 @@
             (let ((size_t cp . #'(-> m cyc_puts)))
               (if (not (coco_assert (-> e st) m c at_end))
                   (block
-                   (if (!= cp (-> m cyc_puts)) (return (coco_cyclic_error e)))
+                   (if (!= cp (-> m cyc_puts)) (return (coco_cyclic_error e c)))
                    ;; the predicate could not be read first, and a write over
                    ;; what was read would have rewritten it without the rest
                    ;; (2.11.1): `coco_assert_from' left the reason

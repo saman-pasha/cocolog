@@ -389,8 +389,9 @@ message_to_string(Term, Str) :-
 '$pm_translate2'(Term) -->
     '$pm_prolog_message'(Term).
 %% A search the stack_limit flag stopped (3.32.0): swipl's first line, the
-%% limit in its own sizes. swipl writes the rest from the dict it makes the
-%% error's context, which cocolog has not got.
+%% limit in its own sizes. swipl writes the rest from the dict that is the
+%% error's context; cocolog's says what the stacks held (5.3.0), for a program
+%% to read, and the backtrace says where the search was.
 '$pm_translate2'(error(resource_error(stack), _)) -->
     !,
     { current_prolog_flag(stack_limit, B), '$pm_stack_size'(B, S) },
