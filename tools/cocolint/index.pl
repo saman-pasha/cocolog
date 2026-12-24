@@ -6,7 +6,7 @@
 %%
 %% THE COCOLOG REWRITE OF index.py, and the Python is gone.
 %%
-%% Nothing here is written by hand except the thirty-five capability rows and
+%% Nothing here is written by hand except the capability rows and
 %% the eight exemplar rows, and the builder validates every path and every
 %% anchor those name. IN PYTHON THEY WERE LIST-OF-DICT LITERALS; here they are
 %% CLAUSES, which is the shape they should always have had -- `listing(ix_capability/5)'
@@ -612,8 +612,9 @@ ix_capability('a language model', [llm, chat, prompt, completion, openai, anthro
               [llm, curl, json], ['tier-2 library'], local).
 ix_capability('files and paths', [file, directory, path, 'read a file'],
               [], ['self-checking program'], local).
-ix_capability('text and atoms', [string, text, atom, split, join, case],
-              [text], ['self-checking program'], local).
+ix_capability('text and atoms', [string, text, atom, split, join, case, 'lines of text',
+                                 indent, dedent, interpolate, 'fresh name', gensym, 'unique atom'],
+              [text, strings, gensym], ['self-checking program'], local).
 ix_capability('regular expressions',
               [regex, 'regular expression', 'pattern match', matching, pcre, pcre2,
                grep, sed, lookbehind, lookahead, backreference, 'named group',
@@ -631,6 +632,10 @@ ix_capability('messages, warnings and error text',
                'informational message', message_hook, 'message text', message_to_string,
                'text of an error', 'prolog:message', 'user_error', diagnostic],
               [print_message], ['self-checking program'], local).
+ix_capability('debug messages and assertions',
+              ['debug message', 'debug topic', logging, verbose, assertion, assert,
+               'sanity check', invariant],
+              [debug], ['tier-2 library'], local).
 ix_capability('a window or a game', [draw, game, window, sprite, raylib, graphics,
                                      '2d', '3d', keyboard, mouse],
               [ray], ['self-checking program'], local).

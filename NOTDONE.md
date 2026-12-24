@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 4.9.0, 2026-12-24.
+As of cocolog 4.10.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -48,14 +48,12 @@ that entry has the detail.
   clause the file gave last time, so the helper is there after every other read.
   current_predicate/1 and predicate_property/2 do not count such a clause; a call
   would have to ask at every step.
-- **Found while exists_source/1 was compared** (4.5.0), and not there yet:
-  `library(option)`, `library(gensym)` and `library(debug)`, `open_string/2`,
-  `read_string/3,5`, `current_predicate/2`, `string_lines/2`,
-  `predicate_options/3` as the directive it is in nine of swipl's own libraries,
-  `create_prolog_flag/3`; read_term/2's comments(C), syntax_errors(H),
-  double_quotes(Q) and singletons(warning), taken and without effect; and
-  tabling: `:- table p/2.` is an unknown procedure, after which a left-recursive
+- **Tabling.** `:- table p/2.` is an unknown procedure, after which a left-recursive
   p/2 runs until it is stopped.
+- **Attributed variables**, and `freeze/2`, `dif/2` and `when/2` with them; and the
+  recorded database (`recorda/2,3`, `recorded/2,3`, `erase/1`).
+- **Options of read_term/2 that are taken and have no effect**: `back_quotes(B)`,
+  `cycles(B)`, `dotlists(B)`.
 - **The standard order of strings and atoms.** swipl 9.0.4 sorts a string before
   every atom, `[]` among them; cocolog sorts it after. sort/2 of a list that
   mixes the two, and an assoc whose keys do, would change with it, one that a
@@ -309,6 +307,11 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- `library(option)`, `library(gensym)`, `library(debug)` and `library(strings)`;
+  `open_string/2`, `read_string/3,5`; `current_predicate/2`; `create_prolog_flag/3`;
+  `predicate_options/3` as a directive; read_term/2's comments(C), syntax_errors(H),
+  double_quotes(Q) and singletons(warning) (4.10.0).
 
 - A C program that holds cocolog, `libcocolog` and `cocolog.h`; a search stopped at a
   limit of inferences and gone on with in place; a report of a term whose tree is past

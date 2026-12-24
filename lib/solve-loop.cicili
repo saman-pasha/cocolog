@@ -64,7 +64,8 @@
   '("findall" "forall" "with_output_to" "format" "length" "memberchk"
     "nb_setval" "nth0" "nth1" "last" "reverse"
     "garbage_collect" "working_directory" "string_to_atom" "$numlist" "$ssu_none"
-    "dynamic" "discontiguous" "multifile" "$declare" "as" "$cleanup_call" "$c_setup"))
+    "dynamic" "discontiguous" "multifile" "$declare" "as" "$cleanup_call" "$c_setup"
+    "existence_error" "permission_error" "representation_error" "resource_error" "syntax_error"))
 ;;; 32 is the machine's `dlids'
 (DEFMACRO coco-dlid (m name)
   (WHEN (> (LENGTH *depth-names*) 32)
@@ -3349,6 +3350,13 @@
             ((and (== n 2) (or (== nid (coco-dlid m "length")) (== nid (coco-dlid m "nb_setval"))
                                (== nid (coco-dlid m "working_directory"))
                                (== nid (coco-dlid m "string_to_atom"))))
+             (set (cof need) 1))
+            ;; library(error)'s raisers, throw/1 below each
+            ((or (and (== n 3) (or (== nid (coco-dlid m "existence_error"))
+                                   (== nid (coco-dlid m "permission_error"))))
+                 (and (== n 1) (or (== nid (coco-dlid m "representation_error"))
+                                   (== nid (coco-dlid m "resource_error"))
+                                   (== nid (coco-dlid m "syntax_error")))))
              (set (cof need) 1))
             ;; format/1 is swipl's format(F, []); garbage_collect/0 its C
             ;; under a clause

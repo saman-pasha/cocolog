@@ -829,6 +829,19 @@
           (return (coco-tag-is REF (nth lst (-> m heap))))))
 
   ;;; WHETHER A LIST THAT DID NOT UNIFY FAILS RATHER THAN RAISES (3.0.0),
+  ;;; A MODULE'S TEXT, as every text builtin reads one (4.10.0): FLAGS'
+  ;;; kinds, the text at *TEXT with a NUL past its *N bytes, the caller's to
+  ;;; free. 1; 0 where it is no such text; 2 with swipl's error raised (16).
+  (func coco_m_text_get ((coco_engine * e) (size_t t) (int flags) (char ** text) (size_t * n)) (out int)
+        (let ((coco_strbuf b) (int rc . #'(coco_tx_get e t flags (aof b))))
+          (set (cof text) nil) (set (cof n) 0)
+          (if (!= rc 1) (return rc))
+          (set (cof n) ($ b len))
+          (if (== ($ b s) nil) (block (set (cof text) (cast (char *) (calloc 1 1)))
+                                      (if (== (cof text) nil) (return (coco_mem_error e))))
+            (set (cof text) ($ b s)))
+          (return 1)))
+
   ;;; swipl's CVT_VARNOFAIL: once the text of a bound first argument has
   ;;; not unified with L -- atom_codes(casa, [C]), number_codes(12, [X])
   ;;; -- L is read again only if nothing unbound comes before what is

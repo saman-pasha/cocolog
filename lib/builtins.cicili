@@ -69,6 +69,9 @@
     ("$between"                4 coco_b_between)
 
     ("ground"                  1 coco_b_ground)
+    ;; no term is a dict here, and swipl's libraries ask (4.10.0)
+    ("is_dict"                 1 coco_b_is_dict)
+    ("is_dict"                 2 coco_b_is_dict)
     ("acyclic_term"            1 coco_b_acyclic_term)
     ("cyclic_term"             1 coco_b_cyclic_term)
     ("term_variables"          2 coco_b_term_variables)
@@ -81,6 +84,12 @@
     ("unifiable"               3 coco_b_unifiable)
     ("?="                      2 coco_b_can_compare)
     ("same_term"               2 coco_b_same_term)
+    ;; library(error)'s raisers that no library of cocolog's own calls
+    ("existence_error"         3 coco_b_raiser)
+    ("permission_error"        3 coco_b_raiser)
+    ("representation_error"    1 coco_b_raiser)
+    ("resource_error"          1 coco_b_raiser)
+    ("syntax_error"            1 coco_b_raiser)
     ("=@="                     2 coco_b_variant)
     ("\\=@="                   2 coco_b_not_variant)
 
@@ -562,11 +571,11 @@
            "type_error(Type, V) :- throw(error(type_error(Type, V), _))."
            "domain_error(Domain, V) :- throw(error(domain_error(Domain, V), _))."
            "instantiation_error(_) :- throw(error(instantiation_error, _))."
-           ;; and the two is_not/2 raises with that library(error) exports
-           ;; and cocolog does not, under names of its own (frame rows
-           ;; name them swipl's: error:existence_error/2)
-           "'$existence_error'(Type, V) :- throw(error(existence_error(Type, V), _))."
-           "'$uninstantiation_error'(V) :- throw(error(uninstantiation_error(V), _))."
+           ;; and the two is_not/2 raises with, under swipl's names since
+           ;; 4.10.0; the rest of library(error)'s raisers are C
+           ;; (`coco_b_raiser'), which no start reads
+           "existence_error(Type, V) :- throw(error(existence_error(Type, V), _))."
+           "uninstantiation_error(V) :- throw(error(uninstantiation_error(V), _))."
            ;; A C THAT IS NO COMPOUND is checked as swipl checks it, and the
            ;; errors are the predicate's (3.0.0, `'$cn_check'/4'): through
            ;; 2.16 compound_name_arity(C, f, 2) failed where it builds
@@ -598,14 +607,14 @@
            "'$is_not'(list_or_partial_list, X) :- !, type_error(list, X)."
            "'$is_not'(chars, X) :- !, '$not_a_list'(list(char), X)."
            "'$is_not'(codes, X) :- !, '$not_a_list'(list(code), X)."
-           "'$is_not'(var, X) :- !, '$uninstantiation_error'(X)."
+           "'$is_not'(var, X) :- !, uninstantiation_error(X)."
            "'$is_not'(cyclic, X) :- domain_error(cyclic_term, X)."
            "'$is_not'(acyclic, X) :- domain_error(acyclic_term, X)."
            "'$is_not'(Type, X) :- '$current_type'(Type), !,"
            "    ( var(X) -> instantiation_error(X)"
            "    ; '$ground_type'(Type), \\+ ground(X) -> instantiation_error(X)"
            "    ; type_error(Type, X) )."
-           "'$is_not'(Type, _) :- '$existence_error'(type, Type)."
+           "'$is_not'(Type, _) :- existence_error(type, Type)."
            "'$not_a_list'(Type, X) :- '$skip_list'(_, X, Rest),"
            "    ( var(Rest) -> instantiation_error(X)"
            "    ; Rest == [] -> Type = list(Of),"
@@ -626,6 +635,8 @@
            "'$ground_type'(rational)."
            ;; a type is one a clause names, a library's own among them
            "'$current_type'(Type) :- \\+ \\+ clause(has_type(Type, _), _)."
+           ;; swipl's (4.10.0), its body as written: one namespace
+           "current_type(Type, V, Body) :- clause(has_type(Type, V), Body)."
 
            ;; THE TYPES, swipl 9.0.4's, in its order. A stream is what
            ;; library(stream)'s is_stream/1 says is one, where it is loaded,
@@ -745,6 +756,11 @@
            ;; `'$cp_member'/2', the goal first and the list after it, over
            ;; the program's
            "current_predicate(S) :- '$cp_spec'(S, PI), ( ground(PI) -> '$cp_defined'(PI) ; '$predicates'(L), '$cp_member'(PI, L) )."
+           ;; swipl's current_predicate/2 (4.10.0): a head given is asked of as
+           ;; the /1 named whole is, a library's export imported first (swipl's
+           ;; '$defined_predicate'/1), one unbound walks the program's of the name;
+           ;; what is no head or no name is no predicate, and no error
+           "current_predicate(N, Q) :- strip_module(Q, M, H), ( var(M) -> M = user ; atom(M) ), ( var(N) ; atom(N) ), !, ( var(H) -> current_predicate(N/A), functor(H, N, A) ; callable(H), functor(H, N1, A), ( '$cp_defined'(N1/A) -> true ; '$pp_autoload'(H), '$cp_defined'(N1/A) ), N = N1 )."
            "'$cp_member'(X, [X|_])."
            "'$cp_member'(X, [_|T]) :- '$cp_member'(X, T)."
            ;; A MEMBER THAT LEAVES NO CHOICE POINT AT ITS LAST ELEMENT
@@ -2585,6 +2601,8 @@
             (set t (nth wlen wl)))
           (return 1)))
 
+  (func coco_b_is_dict ((coco_engine * e) (size_t g)) (out int) (return 0))
+
   (func coco_b_ground ((coco_engine * e) (size_t g)) (out int)
         (return (coco_b_is_ground (coco_m_machine e) (coco_m_arg e g 0))))
 
@@ -3052,6 +3070,13 @@
               (int same . #'(== (-> m trail_len) mark)))
           (coco_undo_to m mark)
           (return (? (or (not r) same) 1 0))))
+
+  ;;; library(error)'s raisers of a formal of their own name (4.10.0):
+  ;;; permission_error(Action, Type, Culprit) throws error(G, _), G the goal
+  ;;; as it was called, its context unbound as swipl's clause leaves it
+  (func coco_b_raiser ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)))
+          (return (? (coco_m_thrown e (coco_make2 m "error" g (coco_new_var m))) 2 -1))))
 
   ;;; `same_term(A, B)': one term, not two equal ones -- swipl's: one
   ;;; variable, one compound (its cell), or two atomic terms of one value,

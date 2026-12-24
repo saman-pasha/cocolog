@@ -488,11 +488,11 @@ includes(D) :-
     %% the one a library that calls it finds (4.5.0; through 4.4.0
     %% `Unknown procedure: '$system:is_dict'/1')
     atom_concat(D, '/plib/shim_lib.pl', Lib11), atom_concat(D, '/shim.pl', P11),
-    fixture(Lib11, [':- module(shim_lib, [shim_ask/2]).', 'shim_ask(X, R) :- ( is_dict(X) -> R = yes ; R = no ).']),
-    fixture(P11, [':- use_module(library(shim_lib)).', 'is_dict(d(_)).', 'main :- shim_ask(d(1), A), shim_ask(e, B), print(A-B), nl.']),
+    fixture(Lib11, [':- module(shim_lib, [shim_ask/2]).', 'shim_ask(X, R) :- ( is_engine(X) -> R = yes ; R = no ).']),
+    fixture(P11, [':- use_module(library(shim_lib)).', 'is_engine(d(_)).', 'main :- shim_ask(d(1), A), shim_ask(e, B), print(A-B), nl.']),
     cocolog(C11), getenv('COCOLOG_LIBRARY', L11),
     sh_join(['COCOLOG_LIBRARY=', D, '/plib:', L11, ' ', C11, ' -s ', P11, ' 2>&1'], Run11), shell(Run11, T11, _),
-    check('a library calls the program''s own is_dict/1, which cocolog has not', T11, 'yes-no').
+    check('a library calls the program''s own is_engine/1, which cocolog has not', T11, 'yes-no').
 
 %% A LOAD DIRECTIVE'S LOAD RUNS AT THE DIRECTIVE (3.6.0), and what of it no
 %% swipl can be asked (test/files/nested_load.pl holds the rest to swipl's

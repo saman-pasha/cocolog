@@ -28631,6 +28631,43 @@ promoted, and that stops the old primary. One that does not answer stops the com
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
 
+## swipl's small libraries, a text as a stream, and flags of your own (4.10.0)
+
+**`option`, `gensym`, `strings` AND `debug` ARE THERE**, each read at the first call of one of its names, as
+`sort` and `random` are. `option` is swipl 9.0.4's file as it stands (`lib/swipl/option.pl`); the other three are
+files of cocolog's with swipl's clauses: `gensym` counts in a global of the program's, `debug` keeps its topics in one
+and not in facts, so that they never go to a knowledge base, and `strings` has no quasi quotation. So `option/2,3`,
+`select_option/3,4`, `merge_options/3`, `gensym/2`, `debug/3`, `assertion/1`, `string_lines/2`, `dedent_lines/3`,
+`interpolate_string/4` answer as in swipl.
+
+**A TEXT IS READ AS A FILE IS**: `open_string/2`, and `read_string/3,5` of any stream. The rest of library(readutil) is
+there with them: `read_file_to_terms/3`, `read_file_to_string/3`, `read_file_to_codes/3`, and the two readers with a
+tail.
+
+**read_term/2 DOES WHAT ITS OPTIONS SAY.** `comments(C)`, `double_quotes(Q)`, `syntax_errors(H)` and
+`singletons(warning)` were taken and had no effect. `singletons(V)` left out a name that begins with an underscore,
+which swipl's gives, and `term_position(P)` at the end of a stream is a character before it, as swipl's.
+
+**A FLAG OF THE PROGRAM'S OWN**: `create_prolog_flag/3`, and `set_prolog_flag/2` of a name that is nobody's, which was
+an error. One of swipl's own that cocolog has not got is refused still, by both: a flag that says a behaviour is there
+is not made where the behaviour is not.
+
+**A MESSAGE THAT A LIBRARY GIVES A TEXT IS PRINTED WITH IT.** print_message/2 asked whether `prolog:message//1` had a
+clause of the PROGRAM's, so a library's own were never asked and its messages came out as `Unknown message`. Found by
+library(debug), the first here to have any.
+
+Also there: `current_predicate/2`; library(error)'s `existence_error/2,3`, `permission_error/3`, `representation_error/1`,
+`resource_error/1`, `syntax_error/1`, `uninstantiation_error/1` and `current_type/3`; `predicate_options/3` as a
+directive; and `is_dict/1,2`, which fail, as swipl's libraries ask them.
+
+What is not swipl's is in COMPAT.md: flags are the process's and debug topics the store's, where a thread of swipl's
+copies the one and shares the other.
+
+CHECKED. Three cases run by both systems, byte for byte: test/files/text_streams.pl, made_flags.pl and small_libs.pl.
+Lesson 63 runs in swipl too. The rest of the suite's cases that load, stream, chart or run threads, and the Cicili
+binaries, run alone; the untraced engine runs 4.9.0's instructions (`tools/flow/zero.sh`), and a start 43 000 fewer of
+39.4 million.
+
 ## cocolog in a C program: libcocolog and cocolog.h (4.9.0)
 
 **A C OR C++ PROGRAM HOLDS COCOLOG** (the owner's ask of 2026-11-29). `make lib` links the objects the binary is

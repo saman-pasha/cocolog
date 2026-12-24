@@ -28,10 +28,15 @@
 :- use_module(library(error)).
 :- use_module(library(listing)).
 :- use_module(library(random)).
+:- use_module(library(option)).
+:- use_module(library(gensym)).
+:- use_module(library(debug)).
+:- use_module(library(strings)).
 
 library_module(M) :-
     member(M, [lists, apply, aggregate, assoc, pairs, ordsets, yall, ugraphs,
-               dcg_basics, dcg_high_order, error, prolog_listing, sort, random]).
+               dcg_basics, dcg_high_order, error, prolog_listing, sort, random,
+               swi_option, gensym, prolog_debug, strings]).
 
 %% WHAT COCOLOG DEFINES THAT swipl's AUTOLOADER BRINGS FROM A LIBRARY
 %% COCOLOG DOES NOT CARRY (3.48.0): their rows say where swipl's come from,

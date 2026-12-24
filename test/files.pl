@@ -741,6 +741,8 @@ checkout(Root) :-
 %% (CET in winter, CEST in summer), and a locale whose strftime(3) is the
 %% C locale's, cocolog's. Every other case runs in the caller's.
 case_env(clock, 'TZ=CET-1CEST,M3.5.0,M10.5.0/3 LC_ALL=C.UTF-8 ') :- !.
+%% ... and characters past ASCII written as they are
+case_env(text_streams, 'LC_ALL=C.UTF-8 ') :- !.
 case_env(_, '').
 
 %% One run of one system in a clean sandbox.

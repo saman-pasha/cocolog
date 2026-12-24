@@ -36,6 +36,8 @@ flow_test(compound, 1).
 flow_test(callable, 1).
 flow_test(is_list, 1).
 flow_test(ground, 1).
+flow_test(is_dict, 1).
+flow_test(is_dict, 2).
 flow_test(acyclic_term, 1).
 flow_test(cyclic_term, 1).
 flow_test(string, 1).
@@ -158,7 +160,16 @@ flow_mode(foldl, 4, [':', '+', '+', '-'], semidet).
 flow_mode(flatten, 2, ['+', '-'], det).
 flow_mode(halt, 0, [], det).
 flow_mode(halt, 1, ['+'], det).
+%% library(error)'s raisers that are C (4.10.0): they raise, as halt/0 ends the
+%% process, and what follows one is drawn as after any goal that cannot fail
+flow_mode(existence_error, 3, ['+', '+', '+'], det).
+flow_mode(permission_error, 3, ['+', '+', '+'], det).
+flow_mode(representation_error, 1, ['+'], det).
+flow_mode(resource_error, 1, ['+'], det).
+flow_mode(syntax_error, 1, ['+'], det).
 flow_mode(get_time, 1, ['-'], det).
+%% swipl's (4.10.0)
+flow_mode(create_prolog_flag, 3, ['+', '+', '+'], det).
 flow_mode(sleep, 1, ['+'], det).
 flow_mode(statistics, 2, ['+', '-'], det).
 flow_mode(garbage_collect, 0, [], det).

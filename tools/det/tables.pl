@@ -38,9 +38,14 @@
 :- use_module(library(dcg/high_order)).
 :- use_module(library(error)).
 :- use_module(library(random)).
+:- use_module(library(option)).
+:- use_module(library(gensym)).
+:- use_module(library(debug)).
+:- use_module(library(strings)).
 
 modules([system, lists, apply, assoc, pairs, ordsets, yall, aggregate, ugraphs,
-         dcg_basics, dcg_high_order, error, sort, random]).
+         dcg_basics, dcg_high_order, error, sort, random, swi_option, gensym,
+         prolog_debug, strings]).
 
 main :-
     findall(N-A, transparent_pred(N, A), T0),

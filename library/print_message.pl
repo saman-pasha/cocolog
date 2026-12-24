@@ -366,10 +366,11 @@ message_to_string(Term, Str) :-
 
 %% ---- the translation ---------------------------------------------------
 
-%% The program's own text first, then swipl's, then `Unknown'.
+%% The program's own text first, then swipl's, then `Unknown'. The hook is
+%% multifile, so there whoever gave it its clauses: a library's too, which
+%% current_predicate/1, asked here through 4.9.0, does not answer for.
 '$pm_translate'(Term, L, T) :-
     nonvar(Term),
-    current_predicate('$prolog_message'/3),
     call('$prolog_message', Term, L, T),
     !.
 '$pm_translate'(Term, L, T) :-
@@ -444,7 +445,6 @@ message_to_string(Term, Str) :-
     var(Term),
     !.
 '$pm_term_message'(Term, L, T) :-
-    current_predicate('$prolog_error_message'/3),
     call('$prolog_error_message', Term, L, T),
     !.
 '$pm_term_message'(Term, L, T) :-

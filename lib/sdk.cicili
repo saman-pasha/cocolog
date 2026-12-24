@@ -89,6 +89,14 @@
 (decl) (func coco_m_codes_of ((coco_engine * e) (const char * s) (size_t n)
                               (int as_chars) (size_t tail)) (out size_t))
 (decl) (func coco_m_utf8_get ((const char * s) (size_t n) (size_t * i)) (out i64))
+;;; a text of any length as the text builtins read one (4.10.0), by the kinds taken: 1
+;;; an atom, 2 a number, 4 a string, 8 a list of codes or characters, and 16 to raise
+;;; swipl's error for anything else; *TEXT is the caller's to free. 1, 0, or 2 raised.
+;;; And a string of N bytes of UTF-8
+(decl) (func coco_m_text_get ((coco_engine * e) (size_t t) (int flags) (char ** text) (size_t * n)) (out int))
+(decl) (func coco_m_new_string ((coco_engine * e) (const char * s) (size_t n)) (out size_t))
+;;; and NAME(ARGS ...), of N terms made already (4.10.0)
+(decl) (func coco_m_compound ((coco_engine * e) (const char * name) (u32 n) (size_t * args)) (out size_t))
 (decl) (func coco_m_utf8_enc ((char * u) (i64 cp)) (out int))
 
 (decl) (func coco_m_unify ((coco_engine * e) (size_t t) (size_t u)) (out int))
@@ -156,6 +164,9 @@
 ;;; lib/module.cicili says what each answers. A module that calls one needs
 ;;; 3.11.0 or later.
 (decl) (func coco_m_raw_walk ((const char * s) (size_t n) (size_t * end)) (out int))
+;;; the comments of a clause's text, in it and before it (4.10.0): *AT the caller's to
+;;; free, *COUNT pairs of where one starts and where it ends. 1, or 0 for no memory
+(decl) (func coco_m_comments ((const char * s) (size_t n) (size_t ** at) (size_t * count)) (out int))
 (decl) (func coco_m_syntax_at ((coco_engine * e) (const char * src) (i64 c0) (i64 l0)
                                (i64 p0)) (out size_t))
 ;;; An output sink the module owns: asked first by format/3 and

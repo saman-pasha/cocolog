@@ -1529,6 +1529,25 @@
           (coco_reader_free (aof r))
           (return rc)))
 
+  (func coco_m_comments ((const char * s) (size_t n) (size_t ** at) (size_t * count)) (out int)
+        (let ((coco_strbuf b) (size_t r0 . #'(coco_refusals)) (int kind . 0) (int q . 0) (size_t at0 . 0))
+          (coco_sb_init (aof b))
+          (set coco_raw_cmts (aof b))
+          (coco_raw_walk s n 0 nil 0 (aof kind) (aof q) (aof at0))
+          (set coco_raw_cmts nil)
+          (set (cof at) (cast (size_t *) ($ b s)))
+          (set (cof count) (/ ($ b len) (* 2 (sizeof size_t))))
+          (if (== (coco_refusals) r0) (return 1))
+          (coco_sb_free (aof b))
+          (set (cof at) nil) (set (cof count) 0)
+          (return 0)))
+
+  (func coco_m_compound ((coco_engine * e) (const char * name) (u32 n) (size_t * args)) (out size_t)
+        (return (coco_make (-> e m) name n args)))
+
+  (func coco_m_new_string ((coco_engine * e) (const char * s) (size_t n)) (out size_t)
+        (return (coco_new_string (-> e m) (? (== s nil) "" s) n)))
+
   (func coco_m_raw_walk ((const char * s) (size_t n) (size_t * end)) (out int)
         (let ((int kind . 0) (int q . 0) (size_t at0 . 0) (size_t p . 0))
           (set p (coco_raw_walk s n 0 nil 0 (aof kind) (aof q) (aof at0)))

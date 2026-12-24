@@ -123,7 +123,7 @@ p(compound(f(x))).
 p(compound(_)).
 p(copy_term(f(x),f(x))).
 p(copy_term(_,_)).
-p(current_prolog_flag(f(x),f(x))).   % cocolint: P1 -- the case asks the error a compound flag raises
+p(current_prolog_flag(f(x),f(x))).
 p(cyclic_term(f(x))).
 p(cyclic_term(_)).
 p(delete_directory(f(x))).

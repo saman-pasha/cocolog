@@ -3587,6 +3587,16 @@
                 (coco_raw_add raw nraw lastc (bitand (cast int (nth (+ p k) s)) 255))))
           (return (+ p w))))
 
+  ;;; WHERE THE COMMENTS ARE, for read_term/2's comments(C) (4.10.0): while
+  ;;; this thread has a list here, the walk notes each one's start and its end.
+  ;;; Asked where a comment is met and nowhere else.
+  (thread-local) (var coco_strbuf * coco_raw_cmts . nil)
+
+  (static)
+  (func coco_raw_cmt ((size_t a) (size_t b))
+        (coco_sb_put_len coco_raw_cmts (cast (const char *) (aof a)) (sizeof size_t))
+        (coco_sb_put_len coco_raw_cmts (cast (const char *) (aof b)) (sizeof size_t)))
+
   (func coco_raw_walk ((const char * s) (size_t n) (size_t from) (coco_strbuf * raw)
                        (int chars) (int * kind) (int * q) (size_t * at0)) (out size_t)
         (let ((size_t p . from) (int any . 0) (size_t nraw . 0) (int lastc . 32))
@@ -3605,12 +3615,14 @@
                    (if (>= e n)
                        (block (set (cof kind) 4) (return n)))
                    (if any (coco_raw_blank s p (+ e 2) raw (aof nraw) (aof lastc) chars))
+                   (if (!= coco_raw_cmts nil) (coco_raw_cmt p (+ e 2)))
                    (set p (+ e 2))))
                 ;; a line comment, to its newline
                 ((== c 37)
                  (let ((size_t e . p))
                    (while (and (< e n) (!= (nth e s) (cast char 10))) (set e (+ e 1)))
                    (if any (coco_raw_blank s p e raw (aof nraw) (aof lastc) chars))
+                   (if (!= coco_raw_cmts nil) (coco_raw_cmt p e))
                    (set p e)))
                 ;; layout, kept once something is read
                 ((coco_is_space c)

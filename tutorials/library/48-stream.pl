@@ -194,7 +194,8 @@ iso_names(Dir) :-
     must('read_term/3 names the variables, in the order they appear', [NX, NY, NZ, NW], ['X', 'Y', '_Z', 'W2']),
     ( T2 = (p(X, Y) :- q(X, Z, Y, W3), r(W3)) -> Shape = same ; Shape = T2 ),
     must('and the term is the one the names name', Shape, same),
-    must('_Z is written once and is no singleton, by the underscore', Singles, []),
+    findall(NS, member(NS = _, Singles), Once),
+    must('_Z is written once, and is named: of the names only _ itself is not', Once, ['_Z']),
     %% WHERE IT STOOD, as SWI answers it: the first line, likes(...) and
     %% its full stop, is 33 characters, so the rule begins at character 33,
     %% line 2, column 0, byte 33; and each part of it has its span, an

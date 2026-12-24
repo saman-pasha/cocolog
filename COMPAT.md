@@ -83,7 +83,12 @@ an existence error, an instantiation error, a refusal by name.
 
 | what | SWI-Prolog | cocolog | what to do |
 |---|---|---|---|
-| `set_prolog_flag/2` with a flag cocolog has not got (`float_rounding`, `user_flags`, a flag of the program's own) | sets SWI's own; an unknown one is MADE (`user_flags` is `silent`), so `set_prolog_flag(my_flag, 3)` and then `current_prolog_flag(my_flag, V)` answer `3` | `existence_error(prolog_flag, F)`. It sets `double_quotes`, `text_units`, `generate_debug_info` and swipl's four float flags, `float_overflow`, `float_zero_div`, `float_undefined` and `float_underflow`, as a goal or a directive alike (since 2.2.2; through 2.2.1 a directive only, an `existence_error` as a goal, and no float flag at all: every float was checked as swipl's defaults check it) | a global (`nb_setval/2`) for a flag of the program's own |
+| read_term/2's `comments(L)` of an L that does not unify with the comments read (`comments([])` of a text that has one) | fails at the comment, the term after it still to be read (the C fills L as it reads) | fails with the term read (4.10.0) | give it a variable |
+| `assertion/1` of a goal that fails (library(debug), 4.10.0) | prints the goal and a backtrace, and under the toplevel starts the tracer | prints the goal and raises `error(assertion_error(Why, G), _)`, as swipl does outside its toplevel; the backtrace is the uncaught error's own | — |
+| a debug topic (`debug/1`) in a thread | one table for the process | the store's: a library(thread) thread has topics of its own, a green task its host's | `debug(T)` in the thread |
+| library(strings)'s quasi quotation, `{\|string(X)\|\|...\|}` | reads | a syntax error: the reader has no quasi quotations | `interpolate_string/4` |
+| `set_prolog_flag/2` with a flag of swipl's own that cocolog has not got (`float_rounding`, `occurs_check`, `user_flags`: 134 of them) | sets it | `existence_error(prolog_flag, F)`, by set_prolog_flag/2 and by create_prolog_flag/3: a flag that says a behaviour cocolog has not got is not made to look as if it had. A name that is nobody's is MADE, as in swipl (4.10.0; through 4.9.0 refused too). cocolog sets `double_quotes`, `text_units`, `generate_debug_info`, `verbose`, `optimise_unify`, `stack_limit` and swipl's four float flags | — |
+| a flag of the program's own (`create_prolog_flag/3`, or `set_prolog_flag/2` of a new name; 4.10.0) in a thread | a thread copies its creator's flags and changes its own | one table for the process: every thread and green task reads what was set last anywhere. A frozen machine carries none, and a flag that holds a term keeps it as text | a value for one thread alone is `nb_setval/2`'s |
 | `set_prolog_flag(argv, L)` and `os_argv` | change the flag | `permission_error(modify, flag, argv)`, as for `executable`, `bounded`, the integer and the float bounds, which SWI refuses too | `library(main)`'s parse of the tail, or a list of the program's own |
 | a float flag set in a thread | that thread's alone: a thread starts with its creator's flags, so a later thread of `main` reads `main`'s | the thread's, and the process's default as well: a thread made after it starts with the value set last anywhere, as for `text_units` | set it in `main` before the threads are made |
 | a numeric argument of `format/2` past a C int (`~99999999999\|`, `~2147483648c`) | its check of the digits is compiled away, and the number wraps at 32 bits: the first writes 1 215 752 191 spaces, the second nothing | `format('argument overflow')`, the error swipl's source raises there | an argument a C int holds |
@@ -91,7 +96,7 @@ an existence error, an instantiation error, a refusal by name.
 | integers | unbounded | **64-bit**, −2^63 … 2^63−1 (since 2.0.0; through 1.15.0 61-bit, and a result past them wrapped in silence): a result outside that raises `evaluation_error(int_overflow)` — `X is 2**63` and `9223372036854775807 + 1`, and `2**63 - 1` too, whose `2**63` overflows before the subtraction, and since 3.69.0 `divmod(-9223372036854775808, -1, Q, R)` and `bounded_number(L, H, 9223372036854775807)`, whose High is 2^63, and since 3.70.0 `flag(K, _, 2**63)`, where swipl's set_flag/2 refuses the bignum with `representation_error(int64_t)` — and a float made an integer outside it as well (a NaN or an infinity is handed back as it came, as SWI's is, since 2.2.0). A literal outside it is refused, `syntax error ... integer out of range` (`9223372036854775808`, `0x8000000000000000`); `atom_number/2` fails for such a numeral, and `number_codes/2` and `number_chars/2` raise `syntax_error(illegal_number)`, as `atom_to_term/3` and its kin raise `syntax_error(integer_overflow)` | `library(bigint)` for anything that can get that large |
 | `bounded_number(Low, High, Num)` of a Num that is no number (`bounded_number(_, _, a)`, `bounded_number(1, 5, a)`) | its 9.0.4 names Low, where its manual says Num: `instantiation_error` where Low is unbound, else `type_error(number, Low)` -- `type_error(number, 1)` of the second | `type_error(number, Num)`, the manual's, and `instantiation_error` where Num is unbound (3.69.0, test/engine.pl) | give it a number |
 | powm/3 of a float (`X is powm(1.5, 2, 3)`) | ar_powm() leaves `type_error(integer, 1.5)` raised and answers all the same, X = 1, the exception said as a warning: `foreign predicate system:is/2 did not clear exception` (9.0.4) | raises `type_error(integer, 1.5)`, the argument a float found first in swipl's order of checks; a powm/3 of floats is no case of test/files/arith_depth.pl for that | integers |
-| `current_prolog_flag/2` | dozens of flags | twenty-one: `argv`, `os_argv`, `executable`, `double_quotes`, `text_units`, since 2.0.0 `bounded` (`true`), `max_integer`, `min_integer`, `max_tagged_integer` and `min_tagged_integer`, since 2.2.2 the four float flags and `float_min`, `float_max` and `float_max_integer`, since 2.16.0 `verbose`, since 3.15.0 `optimise_unify`, since 3.32.0 `stack_limit`, and since 3.71.0 `exit_status` (the code of the halt whose at_halt/1 hooks run, from the first such halt on, as swipl's); any other fails, `generate_debug_info` among them, which `set_prolog_flag/2` takes | — |
+| `current_prolog_flag/2` | dozens of flags | the program's own (4.10.0) and twenty-one of the system's: `argv`, `os_argv`, `executable`, `double_quotes`, `text_units`, since 2.0.0 `bounded` (`true`), `max_integer`, `min_integer`, `max_tagged_integer` and `min_tagged_integer`, since 2.2.2 the four float flags and `float_min`, `float_max` and `float_max_integer`, since 2.16.0 `verbose`, since 3.15.0 `optimise_unify`, since 3.32.0 `stack_limit`, and since 3.71.0 `exit_status` (the code of the halt whose at_halt/1 hooks run, from the first such halt on, as swipl's); any other fails, `generate_debug_info` among them, which `set_prolog_flag/2` takes | — |
 | rational numbers (2.5.0) | exact, unbounded: a numerator and a denominator may be bignums | **64-bit** on both, reduced to lowest terms with a positive denominator; a result past them raises `evaluation_error(int_overflow)` where SWI bignums — `X is 1r2 ** 100`, `X is rational(1.0e308)`, `X is rdiv(9223372036854775807, 2) * 2 + 1`, `lcm(9223372036854775807, 2)`, and `rational(1.0Inf)` is `rational_overflow` while `rational(1.5NaN)` and `rationalize(1.5NaN)` are `undefined` | `library(bigint)`, or keep the values in range |
 | `random/1` (function), `random_float/0`, `set_random/1`, `random_property/1` (2.5.0) | SWI's Mersenne Twister; `state(S)` is SWI's own term | the API is SWI's and the SEQUENCE is cocolog's (xoshiro128\*\*): `set_random(seed(N))` repeats within cocolog and not across systems, and the state is `'$rng_state'(A,B,C,D)`, four 32-bit words in hex — an ordinary term, but not SWI's | seed and compare within one system |
 | `roundtoward/2` (2.5.0) | the C rounding mode set around libm, and swipl's own caveat that some functions ignore it | the same: the mode is set around the evaluation of its first argument and put back | — |
@@ -181,9 +186,10 @@ but for the rows above.)
 (through 3.65.0 each was an unknown procedure until
 `:- use_module(library(stream)).`).
 SWI 10's `cmpr/2`, `maxr/2` and `minr/2` are not here — the reference is
-SWI 9.0.4's arithmetic; `random_between/3` and the rest of
-`library(random)`, `library(strings)` and the stream string predicates
-(`read_string/3,5`, `open_string/2`) are not either.
+SWI 9.0.4's arithmetic. `random_between/3` and the rest of `library(random)`
+are here since 3.84.0, and since 4.10.0 `library(strings)`, but for its quasi
+quotation, and the stream string predicates (`read_string/3,5`,
+`open_string/2`).
 
 ## Useful to add: what swipl has at start and cocolog has not
 
@@ -238,20 +244,15 @@ a swipl program calls as it stands, the first item of this list through
 swipl programs asks, since 4.5.0.
 
 1. **swipl's libraries written in Prolog**, kept in `lib/swipl` as assoc
-   and ordsets are and read when a program asks: `library(option)`
-   (`option/2,3`, `select_option/3,4`, `merge_options/3`),
-   `library(gensym)` (`gensym/2`, `reset_gensym/1`) import only libraries
-   cocolog carries, as `library(sort)` (`predsort/3`, `locale_sort/2`)
-   did, which is carried since 3.76.0, loaded by a first call of an
-   export;
-   `library(random)` (`random_between/3`, `random_member/2`,
-   `random_permutation/2`, `random_select/3`) asks
-   `current_arithmetic_function/1` as it loads; `library(terms)`
+   and ordsets are and read when a program asks, as `library(sort)`
+   (`predsort/3`, `locale_sort/2`) is since 3.76.0, `library(random)` since
+   3.84.0 and `library(option)`, `library(gensym)`, `library(strings)` and
+   `library(debug)` since 4.10.0, each loaded by a first call of an export:
+   `library(terms)`
    (`subsumes/2`, `term_size/2`, `mapargs/3`, `variant/2`) wants
    `library(rbtrees)`; `library(solution_sequences)` (`limit/2`,
    `offset/2`, `distinct/1,2`, `order_by/2`, `call_nth/2`) wants
-   `library(nb_set)`, which wants `library(terms)`; `library(debug)`
-   (`debug/1,3`, `assertion/1`) wants `library(prolog_stack)`. Each one
+   `library(nb_set)`, which wants `library(terms)`. Each one
    held to swipl before it is carried.
 2. **The rest of ISO**: `char_conversion/2` and
    `current_char_conversion/2`; `initialization/1` as a goal (a directive

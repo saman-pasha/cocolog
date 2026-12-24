@@ -482,12 +482,12 @@ read_options(D) :-
     answer(( open(P, write, S0), write(S0, 'p(X, Y, _Z, X) :- q(Y, W).'), nl(S0), write(S0, 'broken( .'), nl(S0), close(S0),
              open(P, read, S1), read_term(S1, T1, [variable_names(Ns), singletons(Ss), variables(Vs)]),
              catch(read(S1, _), E1, true), close(S1),
-             Ns = [X1 = VX, Y1 = VY, Z1 = _, W1 = VW], length(Vs, NV), Ss = [SN = SV],
+             Ns = [X1 = VX, Y1 = VY, Z1 = _, W1 = VW], length(Vs, NV), Ss = ['_Z' = _, SN = SV],
              ( T1 = (p(VX, VY, _, VX) :- q(VY, VW)) -> Shape = same ; Shape = T1 ),
              ( SV == VW -> SVar = w ; SVar = SV ),
              ( E1 = error(syntax_error(M1), file(F1, L1, LP1, C1)), F1 == P -> Err = M1-L1-LP1-C1 ; Err = E1 ) ),
            X1-Y1-Z1-W1-NV-SN-SVar-Shape-Err, G1),
-    check('names in the order they appear, _Z among them; W the one singleton; four variables; then swipl''s syntax error and place', G1,
+    check('names in the order they appear, _Z among them; _Z and W the singletons, as swipl''s; four variables; then swipl''s syntax error and place', G1,
           'X'-'Y'-'_Z'-'W'-4-'W'-w-same-(end_of_clause-2-8-34)).
 
 %% ---- read_term/3's positions where SWI cannot be asked the same ----------

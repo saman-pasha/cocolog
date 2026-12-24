@@ -640,7 +640,7 @@
     ("sub_atom_icasechk" 3) ("name" 2)
     ("term_string" 2) ("term_to_atom" 2) ("read_term_from_atom" 3)
     ("b_getval" 2) ("b_setval" 2) ("nb_getval" 2) ("nb_current" 2) ("nb_delete" 1)
-    ("current_prolog_flag" 2) ("set_prolog_flag" 2) ("op" 3)
+    ("current_prolog_flag" 2) ("set_prolog_flag" 2) ("create_prolog_flag" 3) ("op" 3)
     ("msort" 2) ("sort" 2) ("sort" 4)
     ("plus" 3) ("succ" 2) ("tab" 1) ("halt" 1) ("statistics" 2)
     ("divmod" 4) ("nth_integer_root_and_remainder" 4) ("float_class" 2) ("float_parts" 4)
@@ -738,7 +738,8 @@
     ("$stream_get_char" 4 :PI 3) ("$stream_peek_char" 4 :PI 3) ("$stream_put_char" 4 :PI 3)
     ("$stream_get_code" 4 :PI 3) ("$stream_peek_code" 4 :PI 3) ("$stream_put_code" 4 :PI 3)
     ("$stream_read_line" 4 :PI 3) ("$stream_write_text" 4 :PI 3) ("$stream_out" 3 :PI 2)
-    ("$stream_char" 3 :PI 2) ("$stream_read_term" 7 :PI 6) ("$stream_read_term_pos" 12 :PI 11)))
+    ("$stream_open_text" 3 :PI 2) ("$stream_read_string" 5 :PI 4) ("$stream_read_sep" 7 :PI 6)
+    ("$stream_char" 3 :PI 2) ("$stream_read_term" 7 :PI 6) ("$stream_read_term_pos" 13 :PI 12)))
 
 ;;; `coco_ectx_row': which row a name and arity are, or -1. A name the
 ;;; engine interns at start-up (the builtins' and the constructs') is
@@ -851,8 +852,7 @@
     ("domain_error" 2 "error") ("instantiation_error" 1 "error")
     ;; must_be/2's table and its helpers (3.29.0), by swipl's names
     ("has_type" 2 "error") ("$is_not" 2 "error" "is_not")
-    ("$existence_error" 2 "error" "existence_error")
-    ("$uninstantiation_error" 1 "error" "uninstantiation_error")
+    ("existence_error" 2 "error") ("uninstantiation_error" 1 "error")
     ("$not_a_list" 2 "error" "not_a_list") ("$element_is_not" 2 "error" "element_is_not")
     ("$element_types" 2 "error" "element_types") ("$element_types_" 2 "error" "element_types_")
     ("$ground_type" 1 "error" "ground_type") ("$current_type" 1 "error" "current_type" 3)

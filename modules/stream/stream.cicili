@@ -228,6 +228,11 @@
 ;;;   read_line_to_codes(+Stream, -Codes)              SWI's; end_of_file at the end
 ;;;   read_line_to_string(+Stream, -String)
 ;;;   read_stream_to_codes(+Stream, -Codes)
+;;;   read_line_to_codes/3, read_stream_to_codes/3    with a tail, and swipl's
+;;;   read_file_to_codes/3, read_file_to_string/3, read_file_to_terms/3  (4.10.0)
+;;;   open_string(+Text, -Stream)                      SWI's (4.10.0): reads the text
+;;;   read_string(+Stream, ?Length, -String)           the next Length characters, or all
+;;;   read_string(+Stream, +Seps, +Pads, -Sep, -String)   to one of Seps, or the end (-1)
 ;;;   -- and the engine's own, given a stream or an alias as the sink --
 ;;;   format(+Stream, +Format, +Args)                  the engine's format/3
 ;;;   with_output_to(+Stream, :Goal)                   the engine's with_output_to/2
@@ -240,6 +245,7 @@
   ;; its last argument, and a row of the engine's `*error-contexts*' (:PI)
   ;; names it (3.16.0): put_code/2's error is put_code/2's, not this table's
   '(("$stream_open"          7 st_p_open)
+    ("$stream_open_text"     3 st_p_open_text)
     ("$stream_enc"           4 st_p_enc)
     ("$stream_set"           5 st_p_set)
     ("$stream_close"         2 st_p_close)
@@ -278,9 +284,11 @@
     ("$stream_peek_code"     4 st_p_peek_code)
     ("$stream_put_code"      4 st_p_put_code)
     ("$stream_read_line"     4 st_p_read_line)
+    ("$stream_read_string"   5 st_p_read_string)
+    ("$stream_read_sep"      7 st_p_read_sep)
     ("$stream_write_text"    4 st_p_write_text)
     ("$stream_read_term"     7 st_p_read_term)
-    ("$stream_read_term_pos" 12 st_p_read_term_pos)))
+    ("$stream_read_term_pos" 13 st_p_read_term_pos)))
 
 ;;;; ------------------------------------------------------------------
 ;;;; The Coco half: the handle, the names, the formatted writers
@@ -464,7 +472,7 @@
            ;; ---- the properties, ISO's, enumerable over the table ----
            "stream_property(S, P) :- nonvar(S), !, ( var(P) -> PI = '$stream_properties'/2 ; PI = '$stream_property'/2 ), stream_slot(S, N, PI), stream_prop('$stream'(N), N, P)."
            "stream_property(S, P) :- '$stream_slots'(Ns), member(N, Ns), S = '$stream'(N), stream_prop(S, N, P)."
-           "stream_prop(S, N, file_name(Path)) :- N >= 3, '$stream_info'(S, N, Path, _, _)."
+           "stream_prop(S, N, file_name(Path)) :- N >= 3, '$stream_info'(S, N, Path0, _, _), Path0 \\== '', Path = Path0."
            ;; the names read the other way round, by tables: stream_mode/3 checks its
            ;; argument first, which is right for open/4 and wrong for a property
            "stream_prop(S, N, mode(Mode)) :- '$stream_info'(S, N, _, M, _), stream_mode_name(M, Mode)."
@@ -531,6 +539,8 @@
            "open(F, M, S) :- stream_open(F, M, [], S, open/3)."
            "open(F, M, S, O) :- stream_open(F, M, O, S, open/4)."
            "close(S) :- stream_close(S, close/1)."
+           ;; swipl's (4.10.0)
+           "open_string(T, S) :- '$stream_open_text'(T, N, open_string/2), stream_bind(S, N, _, open_string/2)."
            "close(S, O) :- stream_close_opts(O, close/2), stream_close(S, close/2)."
            ;; a stream given is compared with the current one, as swipl's
            "current_input(S) :- '$stream_cur'(0, N), ( var(S) -> S = '$stream'(N) ; stream_slot(S, M, current_input/1), M =:= N )."
@@ -572,31 +582,50 @@
            "read_term(S, T, O) :- stream_slot(S, N, read_term/3), stream_rt(S, N, T, O, read_term/3)."
            ;; the options are checked before a byte is read, as swipl checks
            ;; them; every byte is counted, and the positions are built only when
-           ;; an option asks for them; end_of_file spans its name from the end
-           "stream_rt(S, N, T, O, PI) :- stream_read_opts(O, PI), ( stream_wants_pos(O) -> '$stream_read_term_pos'(S, N, K, T0, Ns0, Msg, P, C, L, LP, B, PI), W = '$stream_position'(C, L, LP, B), ( K == end_of_file -> E is C + 11, P = C-E ; true ) ; '$stream_read_term'(S, N, K, T0, Ns0, Msg, PI) ), stream_read_result(K, N, T0, Ns0, Msg, T1, Ns), stream_read_options(O, r(T1, Ns, P, W)), T = T1."
+           ;; an option asks for them; end_of_file stands a character before the
+           ;; end, as swipl's (4.10.0; at the end through 4.9.0)
+           ;; WITH NO OPTION, the read alone. With some, 4.10.0: double_quotes(Q) is
+           ;; the flag for this read; syntax_errors(H) swipl's -- error raises,
+           ;; quiet fails, dec10 says it and reads the next term, anything else
+           ;; says it and fails; singletons(warning) says them as a load does
+           "stream_rt(S, N, T, O, PI) :- O == [], !, '$stream_read_term'(S, N, K, T0, Ns0, Msg, PI), stream_read_result(K, N, T0, Ns0, Msg, T1, _), T = T1."
+           "stream_rt(S, N, T, O, PI) :- stream_read_opts(O, PI), stream_read_word(double_quotes(Q), O, PI), stream_read_word(syntax_errors(H), O, PI), stream_rt_q(Q, H, S, N, O, R, PI), stream_read_options(O, R), R = r(T1, _, _, _, _, _), T = T1."
+           "stream_read_word(W, O, PI) :- functor(W, F, 1), functor(W0, F, 1), ( memberchk(W0, O) -> arg(1, W0, V), stream_must(V, PI), ( atom(V) -> true ; stream_err(type_error(atom, V), PI) ), W = W0 ; true )."
+           "stream_rt_q(Q, H, S, N, O, R, PI) :- var(Q), !, stream_rt_h(H, S, N, O, R, PI)."
+           "stream_rt_q(Q, H, S, N, O, R, PI) :- ( memberchk(Q, [codes, chars, atom, string]) -> true ; stream_err(domain_error(double_quotes, Q), PI) ), current_prolog_flag(double_quotes, Q0), set_prolog_flag(double_quotes, Q), ( catch(stream_rt_h(H, S, N, O, R, PI), E, true) -> set_prolog_flag(double_quotes, Q0), ( nonvar(E) -> throw(E) ; true ) ; set_prolog_flag(double_quotes, Q0), fail )."
+           "stream_rt_h(H, S, N, O, R, PI) :- ( var(H) ; H == error ), !, stream_rt_one(S, N, O, R, PI)."
+           "stream_rt_h(H, S, N, O, R, PI) :- catch(stream_rt_one(S, N, O, R, PI), error(syntax_error(Id), C), Bad = yes), ( Bad == yes -> ( H == quiet -> true ; print_message(error, error(syntax_error(Id), C)) ), H == dec10, stream_rt_h(H, S, N, O, R, PI) ; true )."
+           "stream_rt_one(S, N, O, r(T1, Ns, P, W, Cs, F), PI) :- ( stream_wants_pos(O) -> ( memberchk(comments(_), O) -> true ; Cs = [] ), '$stream_read_term_pos'(S, N, K, T0, Ns0, Msg, P, C, L, LP, B, Cs, PI), ( K == end_of_file -> C1 is C - 1, LP1 is LP - 1, E is C + 10, P = C1-E, W = '$stream_position'(C1, L, LP1, B) ; W = '$stream_position'(C, L, LP, B) ) ; '$stream_read_term'(S, N, K, T0, Ns0, Msg, PI) ), stream_read_result(K, N, T0, Ns0, Msg, T1, Ns), ( N >= 3, '$stream_info'(S, N, F0, _, _), F0 \\== '' -> F = F0 ; F = [] )."
            "stream_read_opts(Os, PI) :- var(Os), !, stream_err(instantiation_error, PI)."
            "stream_read_opts([], _) :- !."
            "stream_read_opts([O|Os], PI) :- !, ( var(O) -> stream_err(instantiation_error, PI) ; compound(O), functor(O, _, 1) -> true ; stream_err(type_error(option, O), PI) ), stream_read_opts(Os, PI)."
            "stream_read_opts(Os, PI) :- stream_err(type_error(list, Os), PI)."
-           "stream_wants_pos(Os) :- Os = [O|Rest], ( ( O = term_position(_) ; O = subterm_positions(_) ) -> true ; stream_wants_pos(Rest) )."
+           "stream_wants_pos(Os) :- Os = [O|Rest], ( ( O = term_position(_) ; O = subterm_positions(_) ; O = comments(_) ; O = singletons(W), W == warning ) -> true ; stream_wants_pos(Rest) )."
            "stream_read_result(term, _, T, Ns, _, T, Ns) :- !."
            "stream_read_result(end_of_file, _, _, _, _, end_of_file, []) :- !."
            "stream_read_result(syntax_error, N, _, _, '$syntax'(Id, L, LP, C), _, _) :- stream_syntax_context(N, L, LP, C, Ctx), throw(error(syntax_error(Id), Ctx))."
-           "stream_syntax_context(N, L, LP, C, file(F, L, LP, C)) :- L > 0, N >= 3, '$stream_info'('$stream'(N), N, F, _, _), !."
+           "stream_syntax_context(N, L, LP, C, file(F, L, LP, C)) :- L > 0, N >= 3, '$stream_info'('$stream'(N), N, F, _, _), F \\== '', !."
            "stream_syntax_context(N, L, LP, C, stream(S1, L, LP, C)) :- ( stream_std_alias(N, A) -> S1 = A ; S1 = '$stream'(N) )."
            "stream_read_options([], _)."
            "stream_read_options([O|Os], R) :- stream_read_option(O, R), stream_read_options(Os, R)."
-           "stream_read_option(variable_names(V), r(_, Ns, _, _)) :- !, V = Ns."
-           "stream_read_option(variables(V), r(T, _, _, _)) :- !, term_variables(T, V)."
-           "stream_read_option(singletons(V), r(T, Ns, _, _)) :- !, stream_singletons(Ns, T, V)."
-           "stream_read_option(subterm_positions(V), r(_, _, P, _)) :- !, V = P."
-           "stream_read_option(term_position(V), r(_, _, _, W)) :- !, V = W."
+           "stream_read_option(variable_names(V), r(_, Ns, _, _, _, _)) :- !, V = Ns."
+           "stream_read_option(variables(V), r(T, _, _, _, _, _)) :- !, term_variables(T, V)."
+           ;; singletons(V): swipl's, each named variable that stands once, `_' alone
+           ;; none; singletons(warning) says those a load would (4.10.0; V left an
+           ;; underscore's names out through 4.9.0, and the word failed)
+           "stream_read_option(singletons(V), r(T, Ns, _, W, _, F)) :- !, stream_singletons(Ns, T, Ss), ( V == warning -> stream_singles_said(Ss, W, F) ; V = Ss )."
+           "stream_read_option(subterm_positions(V), r(_, _, P, _, _, _)) :- !, V = P."
+           "stream_read_option(term_position(V), r(_, _, _, W, _, _)) :- !, V = W."
+           "stream_read_option(comments(V), r(_, _, _, _, Cs, _)) :- !, V = Cs."
            ;; an option SWI or a later ISO revision knows and this reader does
-           ;; not (syntax_errors, comments, ...) is accepted and has no
+           ;; not (back_quotes, cycles, dotlists, ...) is accepted and has no
            ;; effect, so a program written for SWI reads the same terms
            "stream_read_option(_, _)."
            "stream_singletons([], _, [])."
-           "stream_singletons([Name = V|Ns], T, Out) :- stream_occurs(T, V, 0, K), atom_codes(Name, [C0|_]), ( K =:= 1, ( C0 < 95 ; C0 > 95 ) -> Out = [Name = V|Rest] ; Out = Rest ), stream_singletons(Ns, T, Rest)."
+           "stream_singletons([Name = V|Ns], T, Out) :- stream_occurs(T, V, 0, K), ( K =:= 1, Name \\== '_' -> Out = [Name = V|Rest] ; Out = Rest ), stream_singletons(Ns, T, Rest)."
+           ;; a load's rule: `_X' and `__x' ask for no word, `_x' does
+           "stream_singles_said(Ss, W, F) :- findall(N, ( member(N = _, Ss), stream_single_said(N) ), Ns), ( Ns == [] -> true ; F == [] -> print_message(warning, format('Singleton variables: ~w', [Ns])) ; arg(2, W, L), print_message_lines(user_error, kind(warning), ['~w:~w:'-[F, L], nl, '   Singleton variables: ~w'-[Ns], nl]) )."
+           "stream_single_said(N) :- ( sub_atom(N, 0, 1, _, '_') -> sub_atom(N, 1, 1, _, C), char_type(C, lower) ; true )."
            "stream_occurs(X, V, K0, K) :- var(X), !, ( X == V -> K is K0 + 1 ; K = K0 )."
            "stream_occurs(X, V, K0, K) :- compound(X), !, X =.. [_|As], stream_occurs_list(As, V, K0, K)."
            "stream_occurs(_, _, K, K)."
@@ -623,9 +652,26 @@
 
            ;; ---- SWI's library(readutil), which ported programs call constantly ----
            ;; named as swipl's: read_util's, and read_string/5 for a string
+           "read_string(S, L, Str) :- stream_slot(S, N, read_string/3), ( var(L) -> '$stream_read_string'(S, N, -1, Str0, read_string/3), string_length(Str0, L) ; stream_length(L, K), '$stream_read_string'(S, N, K, Str0, read_string/3) ), Str = Str0."
+           "stream_length(L, K) :- ( integer(L) -> K = L ; stream_err(type_error(integer, L), read_string/3) ), ( K >= 0 -> true ; stream_err(domain_error(not_less_than_zero, L), read_string/3) )."
+           "read_string(S, Seps, Pads, Sep, Str) :- stream_slot(S, N, read_string/5), '$stream_read_sep'(S, N, Seps, Pads, Sep0, Str0, read_string/5), Sep = Sep0, Str = Str0."
            "read_line_to_codes(S, L) :- stream_slot(S, N, read_util:read_line_to_codes/2), '$stream_read_line'(S, N, L, read_util:read_line_to_codes/2)."
            "read_line_to_string(S, Str) :- stream_slot(S, N, read_string/5), '$stream_read_line'(S, N, L, read_string/5), ( L == end_of_file -> Str = end_of_file ; string_codes(Str, L) )."
-           "read_stream_to_codes(S, Cs) :- stream_slot(S, N, read_util:read_stream_to_codes/2), '$stream_read_all'(S, N, Cs, read_util:read_stream_to_codes/2).")))
+           "read_stream_to_codes(S, Cs) :- stream_slot(S, N, read_util:read_stream_to_codes/2), '$stream_read_all'(S, N, Cs, read_util:read_stream_to_codes/2)."
+           ;; the rest of swipl's library(readutil) (4.10.0), its clauses. A line with a
+           ;; tail keeps its newline; at the end both lists are []
+           "read_line_to_codes(S, Cs, T) :- get_code(S, C), stream_line_codes(C, S, Cs0, T), Cs = Cs0."
+           "stream_line_codes(-1, _, T, T) :- !, T = []."
+           "stream_line_codes(10, _, [10|T], T) :- !."
+           "stream_line_codes(C, S, [C|Cs], T) :- get_code(S, C1), stream_line_codes(C1, S, Cs, T)."
+           "read_stream_to_codes(S, Cs, T) :- read_stream_to_codes(S, Cs0), append(Cs0, T, Cs)."
+           "read_file_to_codes(F, Cs, Os) :- must_be(list, Os), option(tail(T), Os, []), stream_with_file(F, S, Os, read_stream_to_codes(S, Cs, T))."
+           "read_file_to_string(F, Str, Os) :- must_be(list, Os), stream_with_file(F, S, Os, read_string(S, _, Str))."
+           "read_file_to_terms(F, Ts, Os) :- must_be(list, Os), option(tail(T), Os, []), stream_with_file(F, S, Os, stream_file_terms(S, Ts, T, Os))."
+           "stream_with_file(F, S, Os, G) :- absolute_file_name(F, P, [access(read)|Os]), setup_call_cleanup(open(P, read, S, Os), G, close(S))."
+           "stream_file_terms(S, Ts, T, Os) :- read_term(S, X, Os), stream_file_terms(X, S, Ts0, T, Os), Ts = Ts0."
+           "stream_file_terms(end_of_file, _, T, T, _) :- !."
+           "stream_file_terms(X, S, [X|Ts], T, Os) :- read_term(S, Y, Os), stream_file_terms(Y, S, Ts, T, Os).")))
 
 ;;; A READ THAT MAY WAIT IS A FOREIGN CALL (3.64.4). A pipe, a terminal, a
 ;;; FIFO or a socket (`st_block', asked of a stream's descriptor at its
@@ -674,7 +720,9 @@
      (set (nth ,s st_kind) 0)
      (set (nth ,s st_mode) 0)
      (set (nth ,s st_npush) 0)
-     (if (!= (nth ,s st_path) nil) (block (free (nth ,s st_path)) (set (nth ,s st_path) nil)))))
+     (if (!= (nth ,s st_path) nil) (block (free (nth ,s st_path)) (set (nth ,s st_path) nil)))
+     (free (nth ,s st_mem))
+     (set (nth ,s st_mem) nil)))
 
 ;;;; ------------------------------------------------------------------
 ;;;; The C half
@@ -705,6 +753,7 @@
   (static) (var int st_kind [256])          ; 0 free, 1 text, 2 binary
   (static) (var int st_mode [256])          ; 1 read, 2 write, 3 append, 4 update
   (static) (var char * st_path [256])
+  (static) (var char * st_mem [256])        ; open_string/2's text, read from
   (static) (var u8 st_push [256][8])
   (static) (var int st_npush [256])
   (static) (var char * st_alias [256])      ; open(..., [alias(A)]), or null
@@ -1405,6 +1454,33 @@
                         (if (!= rcb 1) (return rcb)))))))
           (return (coco_m_unify_int e (coco_m_arg e g 5) (cast i64 s)))))
 
+  ;;; OPEN_STRING/2 (4.10.0), swipl's: a text stream over the bytes of a text, kept
+  ;;; until it is closed. '$stream_open_text'(Text, N, PI). It reads as a file of
+  ;;; those bytes does, a seek and a position too, has no name, and never waits. (An
+  ;;; empty text is /dev/null: fmemopen(3) of no bytes is an error on some systems.)
+  (func st_p_open_text ((coco_engine * e) (size_t g)) (out int)
+        (let ((char * text . nil) (size_t n . 0) (int s . -1) (FILE * f . nil))
+          (st_setup)
+          (let ((int rct . #'(coco_m_text_get e (coco_m_arg e g 0) 29 (aof text) (aof n)))) (if (!= rct 1) (return rct)))
+          (for ((int i . 3)) (< i 256) ((++ i))
+               (if (== (nth i st_kind) 0) (block (set s i) break)))
+          (if (< s 0) (block (free text) (return (coco_m_resource_error e "max_files"))))
+          (set f (? (== n 0) (fopen "/dev/null" "rb") (fmemopen text n "rb")))
+          (if (== f nil) (block (free text) (return (coco_m_resource_error e "memory"))))
+          (set (nth s st_file) f)
+          (set (nth s st_mem) text)
+          (set (nth s st_kind) 1)
+          (set (nth s st_mode) 1)
+          (set (nth s st_path) nil)
+          (set (nth s st_block) 0)
+          (set (nth s st_npush) 0)
+          (set (nth s st_bom) 0)
+          (set (nth s st_bomlen) 0)
+          (set (nth s st_lc1) 0)
+          (st_set_enc s 0)
+          (st_pos_reset s)
+          (return (coco_m_unify_int e (coco_m_arg e g 1) (cast i64 s)))))
+
   (func st_p_close ((coco_engine * e) (size_t g)) (out int)
         (let ((int s . -1))
           (let ((int rc4 . #'(st_slot e g 1 (aof s)))) (if (!= rc4 1) (return rc4)))
@@ -1931,6 +2007,86 @@
             (free buf)
             (return (coco_m_unify e (coco_m_arg e g 2) lst)))))
 
+  ;;; ONE UNIT OF THE PROGRAM'S TEXT (4.10.0): a character's UTF-8 -- of a stream
+  ;;; whose characters are its bytes, the character's of that code -- or, where the
+  ;;; program counts bytes, a byte. Its length in OUT, 0 at the end.
+  (static)
+  (func st_text_unit ((int s) (int chars) (u8 * out)) (out int)
+        (if (or (not chars) (== (nth s st_cls) 1))
+            (let ((int c . #'(st_getc s)))
+              (if (< c 0) (return 0))
+              (if (or (not chars) (< c 128)) (block (set (nth 0 out) (cast u8 c)) (return 1)))
+              (return (coco_m_utf8_enc (cast (char *) out) (cast i64 c)))))
+        (return (st_read_char s out)))
+
+  ;;; Where UNIT, N bytes, stands among the units of SET, a text
+  (static)
+  (func st_unit_in ((const char * set) (size_t len) (int chars) (const u8 * unit) (int n)) (out int)
+        (let ((size_t i . 0))
+          (while (< i len)
+            (let ((size_t k . #'(? chars (cast size_t (st_utf8_len (bitand (cast int (nth i set)) 255))) 1)))
+              (if (> k (- len i)) (set k (- len i)))
+              (if (and (== k (cast size_t n)) (== 0 (memcmp (+ set i) unit k))) (return 1))
+              (set i (+ i k))))
+          (return 0)))
+
+  ;;; READ_STRING/3 (4.10.0), swipl's: '$stream_read_string'(S, N, Length, String,
+  ;;; PI), the next Length units, or -1 for all there are; fewer at the end.
+  (func st_p_read_string ((coco_engine * e) (size_t g)) (out int)
+        (let ((int s . -1) (i64 want . 0) (i64 k . 0) (u8 * buf . nil) (size_t cap . 0) (size_t n . 0) (int nomem . 0)
+              (int chars . #'(coco_m_text_chars e)))
+          (let ((int rcs . #'(st_slot e g 1 (aof s)))) (if (!= rcs 1) (return rcs)))
+          (let ((int rcr . #'(st_readable e g 0 s))) (if (!= rcr 1) (return rcr)))
+          (let ((int rcl . #'(st_iarg e g 2 (aof want)))) (if (!= rcl 1) (return rcl)))
+          (st-away s
+            (while (or (< want 0) (< k want))
+              (if (not (st_grow (aof buf) (aof cap) (+ n 8))) (block (set nomem 1) break))
+              (let ((int u . #'(st_text_unit s chars (+ buf n))))
+                (if (== u 0) break)
+                (set n (+ n (cast size_t u)))
+                (set k (+ k 1)))))
+          (if nomem (block (free buf) (return (coco_m_resource_error e "memory"))))
+          (let ((size_t t . #'(coco_m_new_string e (cast (const char *) buf) n)))
+            (free buf)
+            (return (coco_m_unify e (coco_m_arg e g 3) t)))))
+
+  ;;; READ_STRING/5 (4.10.0), swipl's: '$stream_read_sep'(S, N, Seps, Pads, Sep,
+  ;;; String, PI) reads to the first unit among Seps, taken and not given, Sep its
+  ;;; code, -1 at the end; the units among Pads go from both ends.
+  (func st_p_read_sep ((coco_engine * e) (size_t g)) (out int)
+        (let ((int s . -1) (u8 * buf . nil) (size_t cap . 0) (size_t n . 0) (size_t from . 0) (int nomem . 0) (i64 sep . -1)
+              (char * seps . nil) (size_t nseps . 0) (char * pads . nil) (size_t npads . 0) (int chars . #'(coco_m_text_chars e)))
+          (let ((int rcs . #'(st_slot e g 1 (aof s)))) (if (!= rcs 1) (return rcs)))
+          (let ((int rcr . #'(st_readable e g 0 s))) (if (!= rcr 1) (return rcr)))
+          (let ((int rc1 . #'(coco_m_text_get e (coco_m_arg e g 2) 29 (aof seps) (aof nseps)))) (if (!= rc1 1) (return rc1)))
+          (let ((int rc2 . #'(coco_m_text_get e (coco_m_arg e g 3) 29 (aof pads) (aof npads))))
+            (if (!= rc2 1) (block (free seps) (return rc2))))
+          (st-away s
+            (while 1
+              (if (not (st_grow (aof buf) (aof cap) (+ n 8))) (block (set nomem 1) break))
+              (let ((int u . #'(st_text_unit s chars (+ buf n))) (size_t i . 0))
+                (if (== u 0) break)
+                (if (st_unit_in seps nseps chars (+ buf n) u)
+                    (block (set sep (? chars (coco_m_utf8_get (cast (const char *) (+ buf n)) (cast size_t u) (aof i)) (cast i64 (nth n buf))))
+                           break))
+                (set n (+ n (cast size_t u))))))
+          (while (and (not nomem) (< from n))
+            (let ((int u . #'(? chars (st_utf8_len (cast int (nth from buf))) 1)))
+              (if (> (cast size_t u) (- n from)) (set u (cast int (- n from))))
+              (if (not (st_unit_in pads npads chars (+ buf from) u)) break)
+              (set from (+ from (cast size_t u)))))
+          (while (and (not nomem) (> n from))
+            (let ((size_t b . #'(- n 1)))
+              (while (and chars (and (> b from) (== (bitand (cast int (nth b buf)) 192) 128))) (set b (- b 1)))
+              (if (not (st_unit_in pads npads chars (+ buf b) (cast int (- n b)))) break)
+              (set n b)))
+          (free seps) (free pads)
+          (if nomem (block (free buf) (return (coco_m_resource_error e "memory"))))
+          (let ((size_t t . #'(coco_m_new_string e (cast (const char *) (+ buf from)) (- n from))))
+            (free buf)
+            (if (not (coco_m_unify_int e (coco_m_arg e g 4) sep)) (return 0))
+            (return (coco_m_unify e (coco_m_arg e g 5) t)))))
+
   ;;; Text as its characters: an atom, an integer, a string, a code or a
   ;;; char list, which is what `coco_m_text' already turns into bytes. A
   ;;; text with a NUL in it is refused there and is a type error here. A
@@ -1966,7 +2122,7 @@
   ;;; `coco_m_read_clause', the reader `consult' uses. Answers 1 with the
   ;;; text -- a clause the end of the stream cut short as well, whose error
   ;;; the reader gives as a load's -- 0 at a clean end (layout and comments
-  ;;; only), -2 when memory ran out.
+  ;;; only, the text too, or nil), -2 when memory ran out.
   ;;; Layout: the space and tab to return, the vertical tab and the form
   ;;; feed among them (3.35.0), as the engine's reader takes them
   (static)
@@ -2024,7 +2180,7 @@
                           (if (== w -2) (block (free buf) (return -2)))
                           (if (== w 1) (block (set (cof out) buf) (set (cof len) n) (return 1)))))))))
           (if (== (coco_m_raw_walk (cast (const char *) buf) n (aof end)) 2)
-              (block (free buf) (return 0)))
+              (block (set (cof out) buf) (set (cof len) n) (return 0)))
           (set (cof out) buf)
           (set (cof len) n)
           (return 1)))
@@ -2079,6 +2235,31 @@
           (set (cof n) k)
           (return 1)))
 
+  ;;; THE COMMENTS IN A CLAUSE'S TEXT, and before it (4.10.0), argument 11 of
+  ;;; '$stream_read_term_pos' where it is unbound: swipl's list of Position-String,
+  ;;; the byte of a position 0 as its is. C, L and P are where BUF begins.
+  (static)
+  (func st_comments ((coco_engine * e) (size_t g) (const u8 * buf) (size_t n) (i64 c) (i64 l) (i64 p)) (out int)
+        (let ((size_t * at . nil) (size_t k . 0) (size_t from . 0) (size_t acc . #'(coco_m_nil e)) (size_t * cells . nil) (int rc . 0))
+          (if (not (coco_m_is_var e (coco_m_arg e g 11))) (return 1))
+          (if (and (!= buf nil) (> n 0))
+              (if (not (coco_m_comments (cast (const char *) buf) n (aof at) (aof k))) (return (coco_m_resource_error e "memory"))))
+          (set cells (cast (size_t *) (calloc (+ k 1) (sizeof size_t))))
+          (if (== cells nil) (block (free at) (return (coco_m_resource_error e "memory"))))
+          (for ((size_t i . 0)) (< i k) ((++ i))
+            (let ((size_t a . #'(nth (* 2 i) at)) (size_t b . #'(nth (+ (* 2 i) 1) at)) (size_t w [4]) (size_t pr [2]))
+              (st_pos_walk (+ buf from) (- a from) 0 (aof c) (aof l) (aof p))
+              (set from a)
+              (set (nth 0 w) (coco_m_new_int e c)) (set (nth 1 w) (coco_m_new_int e l))
+              (set (nth 2 w) (coco_m_new_int e p)) (set (nth 3 w) (coco_m_new_int e 0))
+              (set (nth 0 pr) (coco_m_compound e "$stream_position" 4 w))
+              (set (nth 1 pr) (coco_m_new_string e (cast (const char *) (+ buf a)) (- b a)))
+              (set (nth i cells) (coco_m_compound e "-" 2 pr))))
+          (for ((size_t i . k)) (> i 0) ((-- i)) (set acc (coco_m_cons e (nth (- i 1) cells) acc)))
+          (free at) (free cells)
+          (set rc (coco_m_unify e (coco_m_arg e g 11) acc))
+          (return rc)))
+
   (static)
   (func st_read_term ((coco_engine * e) (size_t g) (int want)) (out int)
         (let ((int s . -1) (u8 * buf . nil) (size_t n . 0) (int rc . 0)
@@ -2094,13 +2275,17 @@
           (set l0 (nth s st_nl)) (set p0 (nth s st_lp))
           (st-away s (set rc (st_read_clause s (aof buf) (aof n))))
           (if (== rc -2) (return (coco_m_resource_error e "memory")))
+          (if (and (== (nth s st_cls) 1) (and (!= buf nil) (not (st_octets_utf8 (aof buf) (aof n)))))
+              (block (free buf) (return (coco_m_resource_error e "memory"))))
           (if (== rc 0)
               (block
+                (if want
+                    (let ((int rcc . #'(st_comments e g buf n c0 l0 p0)))
+                      (if (!= rcc 1) (block (free buf) (return rcc)))))
+                (free buf)
                 (if (not (coco_m_unify_atom e (coco_m_arg e g 2) "end_of_file")) (return 0))
                 (if (not want) (return 1))
                 (return (st_unify_where e g (nth s st_nc) (nth s st_nl) (nth s st_lp) (nth s st_nb)))))
-          (if (and (== (nth s st_cls) 1) (not (st_octets_utf8 (aof buf) (aof n))))
-              (block (free buf) (return (coco_m_resource_error e "memory"))))
           ;; the scanner grows its buffer to two past every byte it keeps (the
           ;; octets' copy too), so the NUL that makes it a C string has its slot
           (set (nth n buf) (cast u8 0))
@@ -2122,6 +2307,9 @@
           ;; stream standing after its full stop, as swipl's read_term/3,
           ;; read/1,2 do
           (if (== rc -2) (block (free buf) (return (coco_m_resource_error e "c_stack"))))
+          (if want
+              (let ((int rcc . #'(st_comments e g buf n c0 l0 p0)))
+                (if (!= rcc 1) (block (free buf) (return rcc)))))
           ;; where the term begins: a stream of one byte a character's bytes
           ;; are its characters, and a UTF-16 or UCS-4 one's are counted from
           ;; its UTF-8, a character's first byte by `st_rawn'

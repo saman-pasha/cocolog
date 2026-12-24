@@ -16,6 +16,8 @@ the notice, the conditions and the disclaimer travel with it.
 | `aggregate.pl` | `library/aggregate.pl` | BSD-2-Clause |
 | `ugraphs.pl` | `library/ugraphs.pl` | BSD-2-Clause |
 | `sort.pl` | `library/sort.pl` | BSD-2-Clause |
+| `random.pl` | `library/random.pl` | BSD-2-Clause |
+| `option.pl` | `library/option.pl` | BSD-2-Clause |
 
 Copyright (c) Jan Wielemaker, University of Amsterdam, VU University Amsterdam,
 SWI-Prolog Solutions b.v. All rights reserved. cocolog is BSD-2-Clause too, so
@@ -37,6 +39,8 @@ there are no two licences to reconcile — see `../../LICENSE`.
 | `aggregate.pl` | md5 `a4628e5414a10e58b32d365a9909fa49`, 721 lines |
 | `ugraphs.pl` | md5 `d98ed91adeaf7c3426ea4c5b949c8df7`, 627 lines |
 | `sort.pl` | md5 `2ee15f29b98c719ec841506d5dfb4fee`, 116 lines (taken on 2026-11-22, for 3.76.0) |
+| `random.pl` | md5 `b5d175acd70051d72a140d5d9fffaa66`, 452 lines (for 3.84.0) |
+| `option.pl` | md5 `94113c19950230061343da9fdbf9af31`, 380 lines (taken on 2026-12-24, for 4.10.0) |
 
 The checksums are here so a later reader can tell a clean copy from an edited
 one, and diff either against a newer upstream without first having to work out
@@ -66,9 +70,9 @@ meaningful. Everything these files needed was built in cocolog instead:
 | `collation_key/2`, and `'$skip_list'/3`, `plus/3`, `must_be/2` | sort.pl's: `collation_key/2` in `lib/builtins-db.cicili` (3.76.0), the text itself as a string, which is swipl's key under LC_COLLATE C and C.UTF-8 -- cocolog has no locales (COMPAT.md); the other three were here already. sort.pl's own `must_be(L, list)`, its arguments the other way round, answers a list that is no proper list with swipl's existence_error(type, L) |
 | `:- module`, `:- use_module`, `:- autoload`, `:- meta_predicate`, `:- multifile` | accepted and ignored by `coco_directive` in `lib/kb-pred.cicili` |
 | `:- set_prolog_flag(generate_debug_info, false)` | accepted and ignored: cocolog never generates what it asks to switch off |
-| `random.pl` | `library/random.pl` | BSD-2-Clause |
 
-**sort.pl is not read at start-up** (3.76.0), where the eight above are: it is
+**sort.pl, random.pl and option.pl are not read at start-up** (3.76.0, 3.84.0,
+4.10.0), where the eight others are. sort.pl, as the other two, is
 read when a program asks, by a `use_module(library(sort))`, which finds it on
 the library path (`<exedir>/lib/swipl` is its last entry), or by a first
 call of `predsort/3` or `locale_sort/2`, which lib/autoload.cicili rows

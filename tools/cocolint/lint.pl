@@ -319,9 +319,25 @@ cl_module_of(Pairs, m(M, Ex)) :-
     member(cc_clause(_, _, directive(module, 2))-Text, Pairs),
     atom_codes(A, Text),
     catch(term_to_atom(T, A), _, fail),
-    nonvar(T), T = (:- D), nonvar(D), D = module(M, Ex),
-    atom(M), M \== user, is_list(Ex), !.
+    nonvar(T), T = (:- D), nonvar(D), D = module(M, Ex0),
+    atom(M), M \== user, is_list(Ex0), !,
+    findall(PI, cl_multifile(Pairs, PI), Ms), append(Ex0, Ms, Ex).
 cl_module_of(_, none).
+
+%% WHAT THE FILE DECLARES multifile IS NO MODULE'S OWN (4.10.0): a hook that it
+%% gives clauses to, `:- multifile prolog:message//1.', is everybody's in swipl too
+cl_multifile(Pairs, PI) :-
+    member(cc_clause(_, _, directive(multifile, 1))-Text, Pairs),
+    atom_codes(A, Text),
+    catch(term_to_atom(T, A), _, fail),
+    nonvar(T), T = (:- D), nonvar(D), D = multifile(Spec),
+    cl_spec_of(Spec, PI).
+
+cl_spec_of(S, _) :- var(S), !, fail.
+cl_spec_of(_:S, PI) :- !, cl_spec_of(S, PI).
+cl_spec_of((A, B), PI) :- !, ( cl_spec_of(A, PI) ; cl_spec_of(B, PI) ).
+cl_spec_of(L, PI) :- is_list(L), !, member(S, L), cl_spec_of(S, PI).
+cl_spec_of(PI, PI).
 
 cl_exported(N, A, Ex) :- member(E, Ex), nonvar(E), E = N/A, !.
 cl_exported(N, A, Ex) :- member(E, Ex), nonvar(E), E = N//B, integer(B), A =:= B + 2, !.

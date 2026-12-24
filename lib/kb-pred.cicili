@@ -1699,6 +1699,13 @@
           (if (and (<= n 2) (== 0 (strcmp name "autoload")))
               (block (if (!= coco_import_hook nil) (coco_import_hook st m g))
                      (return 1)))
+          ;; `predicate_options/3' (4.10.0), which nine of swipl's own libraries
+          ;; say of themselves: what options a predicate's list may hold, for a
+          ;; checker to read. Nothing here reads it
+          (if (and (== n 3) (and (== 0 (strcmp name "predicate_options"))
+                                 (and (coco_is_compound2 m (coco_deref m (coco_arg m g 0)) "/")
+                                      (coco-is-int (nth (coco_deref m (coco_arg m g 1)) (-> m heap))))))
+              (block (set (-> m ldefs) (+ (-> m ldefs) 1)) (return 1)))
           ;; its specs noted for predicate_property/2 (3.41.0) and for the
           ;; step, which qualifies the arguments they mark (3.45.0). ONE
           ;; THAT meta_predicate/1 WOULD REFUSE IS LEFT TO THE GOAL BELOW

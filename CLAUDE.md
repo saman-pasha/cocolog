@@ -681,8 +681,13 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
   `optimise_unify` (swipl's booleans, the process's: whether a store moves
   the unifications that begin a body into its head) and `stack_limit` (the
   machine's and the process's default; the bullet on the stack limit,
-  below), as a goal since 2.2.2, and refuses every other flag in swipl's
-  words. `library(main)` parses the tail.
+  below), as a goal since 2.2.2. **A name that is nobody's is a flag of the
+  program's own** (4.10.0, `lb_pf_set` in lib/library.cicili: the process's
+  table under a lock, values kept as TEXT, `create_prolog_flag/3`'s type and
+  access with them); one of swipl's that cocolog has not got
+  (`lb_swi_flags`) is refused by both in swipl's words: **a flag cocolog
+  learns to answer goes from that list into `lb_own_flags`**.
+  `library(main)` parses the tail.
 * **Exit status is SWI's**: 0 proved, 1 failed, 2 threw. A failed `-s main`
   or `run FILE GOAL` says swipl's `ERROR: -s main: false` / `ERROR: -g GOAL:
   false` on stderr (3.63.0; silent through 3.62.7, swipl -q's), and `-q`
@@ -1935,7 +1940,12 @@ eight preloaded vendored libraries are (`lb_always`), so no start pays for
 it; a new such library goes into `at_libraries/1`, and into the `modules`
 and `library_module` lists of tools/det/tables.pl and tools/props/tables.pl
 (run both again under the reference swipl), never into `lb_always` or
-cocolint's tier-1 list (`cl_tier1/1`): a use_module/1 of it loads it. What
+cocolint's tier-1 list (`cl_tier1/1`): a use_module/1 of it loads it.
+Since 3.84.0 library(random) is one, and since 4.10.0 library(option),
+and three in `library/` that are cocolog's files of swipl's clauses,
+gensym, strings and debug: a swipl file that keeps its state in facts is
+no candidate for lib/swipl, as a knowledge base would keep the facts too
+(library(debug)'s topics are a global of the store). What
 a session must keep:
 - **The step asks where it is about to raise the unknown procedure**, inside
   the function its last arm already calls (`coco_unknown_error`, which
@@ -5605,7 +5615,9 @@ a session must keep:
   on what a clause is stored as, below): its conjunctions one. The two hooks
   print_message/2 reads, `prolog:message//1` and `prolog:error_message//1`,
   are stored as `'$prolog_message'/3` and `'$prolog_error_message'/3`
-  (`coco_hook_head`), apart from a program's own message/3 -- **and every
+  (`coco_hook_head`), apart from a program's own message/3, and asked by a call
+  since 4.10.0 (through 4.9.0 of current_predicate/1 first, which answers for
+  the program's clauses and no library's) -- **and every
   way a program names them reaches the hook** (3.78.1,
   test/files/message_hooks.pl): a dynamic, discontiguous or multifile
   declaration, a directive's or a goal's, under any qualifiers
@@ -6000,7 +6012,13 @@ a session must keep:
   back (`st-slot-clear`; test/stream.pl's `pushback_refused`). The console's
   position is the engine's (`coco_out_note` counts user_output and
   user_error as one, read by
-  `coco_m_out_where`). Not swipl's: `text` is UTF-8, swipl's `io_warning`
+  `coco_m_out_where`). **A text is a stream** (4.10.0, `open_string/2`, fmemopen(3) over the
+  slot's own bytes, `st_mem`): never a stream that may wait, and of no file
+  name. **read_term/2's comments are the raw walk's** (`coco_raw_cmts` in
+  lib/syntax.cicili, thread-local, filled as it passes each), read with the
+  positions (`'$stream_read_term_pos'/13`), and what the options ask of a
+  read (`stream_rt`) is asked before a byte is read; with no option the read
+  is the C half's alone. Not swipl's: `text` is UTF-8, swipl's `io_warning`
   for a malformed unit is not said, and a quoted write of a character past
   255 into a binary stream raises where swipl's escapes it (COMPAT.md).
 
@@ -6468,7 +6486,7 @@ SPKI's contents; `der_wrap(48, K, S)` puts the header back.
 
 ## Tutorials are documentation that runs
 
-`tutorials/` holds 135 files -- `basics/` 13, `library/` 57, `opencv/` 23,
+`tutorials/` holds 138 files -- `basics/` 13, `library/` 60, `opencv/` 23,
 `tensor/` 42 -- and `test/tutorials.pl` runs them all (300 s a lesson, 600 s
 for opencv). **Every claim is a `must/3`**,
 repeated at the bottom of each file so a lesson can be copied anywhere; a

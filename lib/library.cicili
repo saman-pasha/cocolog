@@ -46,6 +46,8 @@
     ("ensure_loaded"      1 lb_use_module1 :declines)
     ("current_prolog_flag" 2 lb_current_flag :declines)
     ("set_prolog_flag"     2 lb_set_flag)
+    ("create_prolog_flag"  3 lb_create_flag)
+    ("$pflags"             1 lb_flags)
     ;; the two primitives the Coco half below is built from (2.13.0)
     ("$lf_file"            2 lb_lf_file)
     ("$lf_say"             1 lb_say)
@@ -81,7 +83,7 @@
            ":- set_prolog_flag(generate_debug_info, false)."
            ;; the flags current_prolog_flag/2 answers, for a flag it was not
            ;; given (3.0.0): its C half declines that goal to this clause
-           "current_prolog_flag(F, V) :- var(F), member(F, [bounded, max_integer, min_integer, max_tagged_integer, min_tagged_integer, float_overflow, float_zero_div, float_undefined, float_underflow, float_min, float_max, float_max_integer, double_quotes, text_units, verbose, optimise_unify, stack_limit, exit_status, argv, os_argv, executable]), current_prolog_flag(F, V)."
+           "current_prolog_flag(F, V) :- var(F), '$pflags'(Fs), member(F, Fs), current_prolog_flag(F, V)."
            ;; swipl's exists_source/1,2 (4.5.0): whether a load of S finds
            ;; something, and its path -- for a library, what the loader
            ;; itself finds (`$lf_source'/2), as swipl's have a file each and
@@ -390,6 +392,205 @@
   ;;; `verbose' (2.16.0) is the process's, as swipl's: empty is `normal'.
   (static) (var char lb_verbose [64])
 
+  ;;; THE FLAGS A PROGRAM MAKES (4.10.0): create_prolog_flag/3's, and what
+  ;;; set_prolog_flag/2 is given that is nobody's name, as swipl makes it. The
+  ;;; process's, as `verbose' is, under a lock and as text, since each machine has
+  ;;; atoms of its own: a thread sees one whenever it was made, where swipl's has a copy
+  ;;; of what there was as the thread began. TYPE is 1 a boolean, 2 an atom, 3 an
+  ;;; integer, 4 a float, 5 any term; RO a flag that only reads.
+  (struct lb_pflag
+    (member char * name)
+    (member char * text)
+    (member int    type)
+    (member int    ro))
+  (static) (var lb_pflag * lb_pfs . nil)
+  (static) (var size_t lb_npf . 0)
+  (static) (var size_t lb_pfcap . 0)
+  (static) (var pthread_mutex_t lb_pfmx . PTHREAD_MUTEX_INITIALIZER)
+
+  ;; the ones cocolog answers for itself, in the order an unbound flag walks
+  (static) (var const char * lb_own_flags []
+                . '{"bounded" "max_integer" "min_integer" "max_tagged_integer"
+                    "min_tagged_integer" "float_overflow" "float_zero_div"
+                    "float_undefined" "float_underflow" "float_min"
+                    "float_max" "float_max_integer" "double_quotes"
+                    "text_units" "verbose" "optimise_unify" "stack_limit"
+                    "exit_status" "argv" "os_argv" "executable"})
+  ;; AND swipl's THAT COCOLOG HAS NOT GOT, a program's to ask for and not to make:
+  ;; `set_prolog_flag(occurs_check, true)' that succeeded and changed nothing would be a
+  ;; wrong answer, so each is existence_error(prolog_flag, F) as it was
+  (static) (var const char * lb_swi_flags []
+                . '{"abi_version" "access_level" "address_bits"
+                    "agc_close_streams" "agc_margin" "allow_dot_in_atom"
+                    "allow_variable_name_as_functor" "answer_format"
+                    "answer_write_options" "apple" "arch" "autoload"
+                    "back_quotes" "c_cc" "c_cflags" "c_ldflags" "c_libplso"
+                    "c_libs" "char_conversion" "character_escapes"
+                    "character_escapes_unicode" "cmake_build_type"
+                    "colon_sets_calling_context" "compile_meta_arguments"
+                    "compiled_at" "cpu_count" "debug" "debug_on_error"
+                    "debug_on_interrupt" "debug_term_position"
+                    "debugger_show_context" "debugger_write_options"
+                    "determinism_error" "dialect" "editor"
+                    "emacs_inferior_process" "emulated_dialect" "encoding"
+                    "error_ambiguous_stream_pair" "executable_format"
+                    "file_name_case_handling" "file_name_variables"
+                    "file_search_cache_time" "fileerrors" "float_rounding"
+                    "gc" "gc_thread" "gmp_version" "heartbeat" "home"
+                    "integer_rounding_function" "iso" "large_files"
+                    "last_call_optimisation" "libswipl" "malloc"
+                    "max_answers_for_subgoal_action" "max_arity"
+                    "max_char_code" "max_procedure_arity"
+                    "max_rational_size_action" "max_table_answer_size_action"
+                    "max_table_subgoal_size_action" "message_context"
+                    "message_language" "mitigate_spectre" "occurs_check"
+                    "on_error" "on_warning" "open_shared_object" "optimise"
+                    "optimise_debug" "packs" "path_max" "pid" "pipe"
+                    "portable_vmi" "posix_shell" "prefer_rationals"
+                    "print_write_options" "prompt_alternatives_on"
+                    "protect_static_code" "qcompile" "quasi_quotations"
+                    "query_debug_settings" "rational_float" "rational_syntax"
+                    "report_error" "resource_database" "sandboxed_load"
+                    "shared_home" "shared_object_extension"
+                    "shared_object_search_path" "shared_table_space"
+                    "shift_check" "signals" "stream_type_check" "suspended"
+                    "system_thread_id" "table_incremental" "table_monotonic"
+                    "table_shared" "table_space" "table_subsumptive" "threads"
+                    "timezone" "tmp_dir" "toplevel_extra_white_line"
+                    "toplevel_goal" "toplevel_list_wfs_residual_program"
+                    "toplevel_mode" "toplevel_name_variables"
+                    "toplevel_print_anon" "toplevel_print_factorized"
+                    "toplevel_prompt" "toplevel_residue_vars"
+                    "toplevel_var_size" "trace_gc" "traditional" "tty_control"
+                    "unix" "unknown" "unload_foreign_libraries" "user_flags"
+                    "var_prefix" "verbose_autoload" "verbose_file_search"
+                    "verbose_load" "version" "version_data" "vmi_builtin"
+                    "warn_override_implicit_import" "windows"
+                    "write_attributes"})
+
+  (static)
+  (func lb_flag_in ((const char ** names) (size_t n) (const char * f)) (out int)
+        (for ((size_t i . 0)) (< i n) ((++ i)) (if (== 0 (strcmp (nth i names) f)) (return 1)))
+        (return 0))
+
+  ;; NAME's row, the lock held; the count where there is none
+  (static)
+  (func lb_pf_at ((const char * name)) (out size_t)
+        (let ((size_t i . 0))
+          (while (and (< i lb_npf) (!= 0 (strcmp ($ (nth i lb_pfs) name) name))) (set i (+ i 1)))
+          (return i)))
+
+  ;;; What V is by itself: 1 to 5
+  (static)
+  (func lb_pf_kind ((coco_engine * e) (size_t v)) (out int)
+        (let ((i64 n . 0) (double d . 0.0))
+          (if (coco_m_is_atom e v)
+              (let ((const char * a . #'(coco_m_atom e v)))
+                (return (? (or (or (== 0 (strcmp a "true")) (== 0 (strcmp a "false")))
+                               (or (== 0 (strcmp a "on")) (== 0 (strcmp a "off")))) 1 2))))
+          (if (coco_m_int e v (aof n)) (return 3))
+          ;; a rational is a float flag's value, as swipl's is_number() leaves it
+          (if (coco-tag-is RAT (nth (coco_deref (coco_m_machine e) v) (-> (coco_m_machine e) heap))) (return 4))
+          (if (coco_m_float e v (aof d))
+              (return (? (and (and (>= d -9223372036854775808.0) (< d 9223372036854775808.0)) (== (cast double (cast i64 d)) d)) 3 4)))
+          (return 5)))
+
+  ;;; V as a flag of TYPE keeps it, its text the caller's at *TEXT: 1, or the raise's
+  ;;; answer. AS_IS is a flag made of its value alone, whose `on' stays `on'; MADE one
+  ;;; that is there already, whose term may hold a variable, as swipl's may
+  (static)
+  (func lb_pf_text ((coco_engine * e) (size_t v) (int type) (int as_is) (int made) (char ** text)) (out int)
+        (let ((i64 n . 0) (double d . 0.0) (int k . 0))
+          (set (cof text) nil)
+          (if (coco_m_is_var e v) (return (coco_m_instantiation_error e)))
+          (set k (lb_pf_kind e v))
+          (cond
+            ((== type 1)
+             (if (and (== k 3) (and (coco_m_int e v (aof n)) (or (== n 0) (== n 1))))
+                 (set v (coco_m_new_atom e (? n "true" "false")))
+               (block
+                 (if (!= k 1) (return (coco_m_type_error e "bool" v)))
+                 (if (not as_is)
+                     (let ((const char * a . #'(coco_m_atom e v)))
+                       (set v (coco_m_new_atom e (? (or (== 0 (strcmp a "true")) (== 0 (strcmp a "on"))) "true" "false"))))))))
+            ((== type 2) (if (and (!= k 1) (!= k 2)) (return (coco_m_type_error e "atom" v))))
+            ((== type 3)
+             (if (!= k 3) (return (coco_m_type_error e "integer" v)))
+             (if (not (coco_m_int e v (aof n))) (block (coco_m_float e v (aof d)) (set v (coco_m_new_int e (cast i64 d))))))
+            ((== type 4)
+             (let ((coco_machine * m . #'(coco_m_machine e)) (u64 c . #'(nth (coco_deref m v) (-> m heap))))
+               (if (coco-tag-is RAT c)
+                   (set d (coco_rat_double ($ (nth (cast size_t (coco-payload c)) (-> m rats)) n)
+                                           ($ (nth (cast size_t (coco-payload c)) (-> m rats)) d)))
+                 (if (not (coco_m_float e v (aof d))) (return (coco_m_type_error e "float" v)))))
+             (set v (coco_m_new_float e d)))
+            (#t (if (and (not made) (not (coco_b_is_ground (coco_m_machine e) v))) (return (coco_m_instantiation_error e)))))
+          (set (cof text) (coco_m_term_text e v))
+          (return (? (== (cof text) nil) (coco_m_resource_error e "memory") 1))))
+
+  ;; a flag of the program's asked for: 1, 0 where there is none or it is another, 2
+  (static)
+  (func lb_pf_get ((coco_engine * e) (size_t f) (size_t out)) (out int)
+        (let ((char * text . nil) (size_t i . 0) (int is . 0) (size_t t . 0))
+          (pthread_mutex_lock (aof lb_pfmx))
+          (set i (lb_pf_at (coco_m_atom e f)))
+          (if (< i lb_npf) (block (set is 1) (set text (strdup ($ (nth i lb_pfs) text)))))
+          (pthread_mutex_unlock (aof lb_pfmx))
+          (if (not is) (return 0))
+          (if (== text nil) (return (coco_m_resource_error e "memory")))
+          (set t (coco_m_read_term e text))
+          (free text)
+          (if (== t 0) (return (coco_m_resource_error e "memory")))
+          (return (coco_m_unify e out t))))
+
+  ;;; V set in the program's flag F: 1, 2 raised, 0 where there is none. MAKE makes one
+  ;;; there is none of, of the type NTYPE -- 0, what V is -- and read-only where RO; KEEP
+  ;;; leaves one that is there as it is
+  (static)
+  (func lb_pf_set ((coco_engine * e) (size_t f) (size_t v) (int make) (int ntype) (int ro) (int keep)) (out int)
+        (let ((const char * name . #'(coco_m_atom e f)) (char * text . nil) (size_t i . 0) (int is . 0) (int type . 0) (int locked . 0) (int rc . 0))
+          (pthread_mutex_lock (aof lb_pfmx))
+          (set i (lb_pf_at name))
+          (if (< i lb_npf) (block (set is 1) (set type ($ (nth i lb_pfs) type)) (set locked ($ (nth i lb_pfs) ro))))
+          (pthread_mutex_unlock (aof lb_pfmx))
+          (if (and (not is) (not make)) (return 0))
+          (if (and is keep) (return 1))
+          (if (and is locked) (return (coco_m_permission_error e "modify" "flag" f)))
+          (if (not is) (set type (? (!= ntype 0) ntype (? (coco_m_is_var e v) 5 (lb_pf_kind e v)))))
+          (set rc (lb_pf_text e v type (and (not is) (== ntype 0)) is (aof text)))
+          (if (!= rc 1) (return rc))
+          (pthread_mutex_lock (aof lb_pfmx))
+          (set i (lb_pf_at name))
+          (if (>= i lb_npf)
+              (let ((char * own . #'(strdup name)))
+                (if (and (!= own nil) (>= lb_npf lb_pfcap))
+                    (let ((size_t cap . #'(+ (* lb_pfcap 2) 16))
+                          (lb_pflag * grown . #'(cast (lb_pflag *) (realloc lb_pfs (* cap (sizeof lb_pflag))))))
+                      (if (== grown nil) (block (free own) (set own nil))
+                        (block (set lb_pfs grown) (set lb_pfcap cap)))))
+                (if (== own nil)
+                    (block (pthread_mutex_unlock (aof lb_pfmx)) (free text) (return (coco_m_resource_error e "memory"))))
+                (set ($ (nth i lb_pfs) name) own)
+                (set ($ (nth i lb_pfs) text) nil)
+                (set ($ (nth i lb_pfs) type) type)
+                (set ($ (nth i lb_pfs) ro) ro)
+                (set lb_npf (+ lb_npf 1))))
+          (free ($ (nth i lb_pfs) text))
+          (set ($ (nth i lb_pfs) text) text)
+          (pthread_mutex_unlock (aof lb_pfmx))
+          (return 1)))
+
+  (static)
+  (func lb_flags ((coco_engine * e) (size_t g)) (out int)
+        (let ((size_t acc . #'(coco_m_nil e)))
+          (pthread_mutex_lock (aof lb_pfmx))
+          (for ((size_t i . lb_npf)) (> i 0) ((-- i))
+            (set acc (coco_m_cons e (coco_m_new_atom e ($ (nth (- i 1) lb_pfs) name)) acc)))
+          (pthread_mutex_unlock (aof lb_pfmx))
+          (for ((size_t i . 21)) (> i 0) ((-- i))
+            (set acc (coco_m_cons e (coco_m_new_atom e (nth (- i 1) lb_own_flags)) acc)))
+          (return (coco_m_unify e (coco_m_arg e g 0) acc))))
+
   (static)
   (func lb_current_flag ((coco_engine * e) (size_t g) (int * found)) (out int)
         (let ((char flag [64]))
@@ -401,7 +602,7 @@
               (block (coco_m_decline e) (set (cof found) 0) (return 0)))
           (if (not (coco_m_is_atom e (coco_m_arg e g 0)))
               (return (coco_m_type_error e "atom" (coco_m_arg e g 0))))
-          (if (not (coco_m_text e (coco_m_arg e g 0) flag 64)) (return 0))
+          (if (not (coco_m_text e (coco_m_arg e g 0) flag 64)) (return (lb_pf_get e (coco_m_arg e g 0) (coco_m_arg e g 1))))
           ;; ARGV IS ALWAYS AN ANSWER, and the empty tail is the empty
           ;; tail: a program run with no `--' gets [Executable], never a
           ;; failure. `current_prolog_flag(argv, V)' failing would read as
@@ -487,7 +688,7 @@
               (let ((int s . 0))
                 (if (not (coco_b_exit_status (aof s))) (return 0))
                 (return (coco_m_unify_int e (coco_m_arg e g 1) (cast i64 s)))))
-          (if (!= 0 (strcmp flag "executable")) (return 0))
+          (if (!= 0 (strcmp flag "executable")) (return (lb_pf_get e (coco_m_arg e g 0) (coco_m_arg e g 1))))
           (lb_exe_resolve)
           (if (== (nth 0 lb_exe_path) (cast char 0)) (return 0))
           (return (coco_m_unify_atom e (coco_m_arg e g 1) lb_exe_path))))
@@ -508,10 +709,10 @@
   ;;; SET_PROLOG_FLAG/2 AS A GOAL (2.2.2), swipl's, which through 2.2.1 was
   ;;; only a directive. The flag is asked about first, then the value, each
   ;;; refused in swipl's words: an unbound one instantiation_error; a flag
-  ;;; that is no atom type_error(atom, F); one cocolog does not have
-  ;;; existence_error(prolog_flag, F) -- swipl's answer under its
-  ;;; user_flags `error', where by default it makes the flag, and cocolog
-  ;;; has no table to make one in --; one current_prolog_flag/2 answers and
+  ;;; that is no atom type_error(atom, F); one of swipl's that cocolog does not
+  ;;; have existence_error(prolog_flag, F), and since 4.10.0 a name that is
+  ;;; neither's MADE, as swipl makes it (`lb_pf_set'; through 4.9.0 refused as
+  ;;; the first is); one current_prolog_flag/2 answers and
   ;;; nothing sets permission_error(modify, flag, F) (argv and os_argv
   ;;; among them, which swipl lets a program set); a value that is no atom
   ;;; type_error(atom, V); and one the flag does not take
@@ -536,7 +737,7 @@
               (coco_machine * mm . #'(coco_m_machine e)))
           (if (coco_m_is_var e f) (return (coco_m_instantiation_error e)))
           (if (not (coco_m_is_atom e f)) (return (coco_m_type_error e "atom" f)))
-          (if (not (coco_m_text e f flag 64)) (return (coco_m_existence_error e "prolog_flag" f)))
+          (if (not (coco_m_text e f flag 64)) (return (lb_pf_set e f v 1 0 0 0)))
           (if (or (== 0 (strcmp flag "argv")) (== 0 (strcmp flag "os_argv"))
                   (== 0 (strcmp flag "executable")) (== 0 (strcmp flag "bounded"))
                   (== 0 (strcmp flag "max_integer")) (== 0 (strcmp flag "min_integer"))
@@ -645,7 +846,61 @@
                         (or (== 0 (strcmp val "false")) (== 0 (strcmp val "off"))))
                    (block (set (-> mm nodbg) 1) (return 1)))
                (return (coco_m_type_error e "bool" v))))
-          (return (coco_m_existence_error e "prolog_flag" f))))
+          (if (lb_flag_in lb_swi_flags 134 flag) (return (coco_m_existence_error e "prolog_flag" f)))
+          (return (lb_pf_set e f v 1 0 0 0))))
+
+  ;;; CREATE_PROLOG_FLAG/3 (4.10.0), swipl 9.0.4's: its options first -- type(T),
+  ;;; access(A) and keep(B), `Name = Value' as well, any other of one argument passed
+  ;;; by -- then the flag. One that is there is set as set_prolog_flag/2 sets it, its
+  ;;; type and its access its own; the other options are a new one's.
+  (static)
+  (func lb_create_flag ((coco_engine * e) (size_t g)) (out int)
+        (let ((size_t f . #'(coco_m_arg e g 0)) (size_t v . #'(coco_m_arg e g 1)) (size_t os . #'(coco_m_arg e g 2))
+              (coco_machine * m . #'(coco_m_machine e))
+              (size_t topt . 0) (size_t aopt . 0) (size_t kopt . 0) (int type . 0) (int ro . 0) (int keep . 0)
+              (int ht . 0) (int ha . 0) (int hk . 0))
+          (while (coco_is_cons m (coco_deref m os))
+            (let ((size_t o . #'(coco_deref m (coco_m_arg e (coco_deref m os) 0))) (u32 ar . 0) (const char * nm . nil) (size_t val . 0))
+              (if (coco_m_is_var e o) (return (coco_m_instantiation_error e)))
+              (if (coco-tag-is FUN (nth o (-> m heap))) (set nm (coco_m_functor e o (aof ar))))
+              (if (== ar 1) (set val (coco_m_arg e o 0)))
+              (if (and (== ar 2) (and (== 0 (strcmp nm "=")) (coco_m_is_atom e (coco_m_arg e o 0))))
+                  (block (set nm (coco_m_atom e (coco_m_arg e o 0))) (set val (coco_m_arg e o 1)) (set ar 1)))
+              (if (!= ar 1) (return (coco_m_type_error e "option" o)))
+              ;; of two of a name the last counts, as swipl's scan leaves it
+              (if (== 0 (strcmp nm "type")) (block (set topt val) (set ht 1)))
+              (if (== 0 (strcmp nm "access")) (block (set aopt val) (set ha 1)))
+              (if (== 0 (strcmp nm "keep")) (block (set kopt val) (set hk 1))))
+            (set os (coco_m_arg e (coco_deref m os) 1)))
+          (if (coco_m_is_var e os) (return (coco_m_instantiation_error e)))
+          (if (not (coco_is_nil m (coco_deref m os))) (return (coco_m_type_error e "list" (coco_deref m os))))
+          (if ht
+              (let ((const char * a . nil))
+                (if (coco_m_is_var e topt) (return (coco_m_instantiation_error e)))
+                (if (not (coco_m_is_atom e topt)) (return (coco_m_type_error e "atom" topt)))
+                (set a (coco_m_atom e topt))
+                (cond ((== 0 (strcmp a "boolean")) (set type 1)) ((== 0 (strcmp a "atom")) (set type 2))
+                      ((== 0 (strcmp a "integer")) (set type 3)) ((== 0 (strcmp a "float")) (set type 4))
+                      ((== 0 (strcmp a "term")) (set type 5))
+                      (#t (return (coco_m_domain_error e "prolog_flag_type" topt))))))
+          (if ha
+              (let ((const char * a . nil))
+                (if (coco_m_is_var e aopt) (return (coco_m_instantiation_error e)))
+                (if (not (coco_m_is_atom e aopt)) (return (coco_m_type_error e "atom" aopt)))
+                (set a (coco_m_atom e aopt))
+                (if (== 0 (strcmp a "read_only")) (set ro 1)
+                  (if (!= 0 (strcmp a "read_write")) (return (coco_m_domain_error e "prolog_flag_access" aopt))))))
+          (if hk
+              (block
+                (if (coco_m_is_var e kopt) (return (coco_m_instantiation_error e)))
+                (if (and (coco_m_is_atom e kopt) (== (lb_pf_kind e kopt) 1))
+                    (let ((const char * a . #'(coco_m_atom e kopt))) (set keep (or (== 0 (strcmp a "true")) (== 0 (strcmp a "on")))))
+                  (return (coco_m_type_error e "bool" kopt)))))
+          (if (coco_m_is_var e f) (return (coco_m_instantiation_error e)))
+          (if (not (coco_m_is_atom e f)) (return (coco_m_type_error e "atom" f)))
+          (if (or (lb_flag_in lb_own_flags 21 (coco_m_atom e f)) (lb_flag_in lb_swi_flags 134 (coco_m_atom e f)))
+              (return (? keep 1 (lb_set_flag e g))))
+          (return (lb_pf_set e f v 1 type ro keep))))
 
   ;;; A directory under the binary's own: <exedir>/SUB.
   (static)
