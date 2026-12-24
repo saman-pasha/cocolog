@@ -4,7 +4,7 @@
 %%   - WHAT A ROLLBACK TAKES FROM THE STORE IT TAKES FROM THE PROGRAM. A
 %%     predicate goals have changed since the last commit is read again after
 %%     zigurat_rollback/0, or after the toplevel's or a server's own, as it is
-%%     committed. A predicate is written back whole, so through 4.1.1 what a
+%%     committed. A predicate was written back whole, so through 4.1.1 what a
 %%     rollback had taken back came with the predicate's next change, and a
 %%     retract that was rolled back was made after all. The program's own text
 %%     stays, and a call that is open goes on over what it began with. What a

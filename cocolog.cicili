@@ -90,8 +90,10 @@
     (FAILED   1 "the program is wrong -- running it again goes wrong again")
     (MORE     2 "suspended with work left, and committed")
     (LOST     3 "the connection ended mid-turn, or (3.64.6) memory was refused
-                 the machine on the way. NOTHING was committed, so the turn
-                 did not happen and may simply be done again")
+                 the machine on the way, or (4.3.0) another session took a
+                 clause the turn meant to take (`turn_met'). NOTHING was
+                 committed, so the turn did not happen and may simply be done
+                 again")
     (MISSED   4 "claimed, then the load said `no suspended machine' or
                  `missing chunk' -- the window a mid-save partner leaves;
                  nothing was committed, so look again rather than give up")))
@@ -366,6 +368,13 @@
   ;;; machine as this worker's own (`by:WORKER@TIME' in the note), and the
   ;;; piece a split makes is the hungry worker's it was made for.
   (thread-local) (var char pool_worker [64])
+  ;; whether the last turn was LOST to another session's commit (4.3.0), and
+  ;; how many of this worker's were, running
+  (thread-local) (var int turn_met . 0)
+  (thread-local) (var int turns_met . 0)
+  ;; the worker that claimed the machine the next turn runs, empty for `step',
+  ;; which claims none (4.3.0, `claim')
+  (thread-local) (var char claimed_by [256])
 
   ;;; Where this thread's worker narrates -- answers, took/suspended lines,
   ;;; the closing summary. stdout, until a swarm thread points it at the
@@ -480,7 +489,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.2.1"))
+  (func coco_version_text () (out const char *) (return "4.3.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -670,6 +679,12 @@
                            (return 0)))
                 (return 1)))
           (set db (zg_open ($ opts host) ($ opts port) ($ opts timeout) err (sizeof err)))
+          ;; a server of an older cocolog's procedures ends the connection that
+          ;; asks it for a new one (4.3.0)
+          (if (and (!= db nil) (not (coco_zg_probe db)))
+              (block
+                (zg_close db)
+                (set db (zg_open ($ opts host) ($ opts port) ($ opts timeout) err (sizeof err)))))
           (if (== db nil)
               (block (fprintf stderr "cocolog: no server at %s:%s -- %s\n"
                               ($ opts host) ($ opts port) err)
@@ -772,7 +787,7 @@
           (gate_vacuum (aof st))
           (gate_halt (aof st))
           ;; batched: each consulted predicate is written ONCE, at the end,
-          ;; instead of being re-synced whole on every clause -- which was
+          ;; instead of being gone through at every clause -- which was
           ;; quadratic, and 61 measured seconds for one 150-clause file
           (if (!= db nil) (coco_zg_batch (aof z) 1))
           (for ((int i . from)) (< i argc) ((++ i))
@@ -849,11 +864,12 @@
 
   ;;; ---- the turn's writes, batched ---------------------------------------
   ;;;
-  ;;; ONE SYNC PER PREDICATE PER TURN, INSTEAD OF ONE PER CLAUSE. Writing a
-  ;;; clause through re-sends the WHOLE predicate -- forget the clauses, send
-  ;;; them all again -- which is right for one assert and quadratic for a run
-  ;;; of them. Batching was already open for a consult and closed before the
-  ;;; goal ran, so a file of clauses was cheap and the same clauses asserted
+  ;;; ONE SYNC PER PREDICATE PER TURN, INSTEAD OF ONE PER CLAUSE. A sync goes
+  ;;; through every clause and every row it knows (and through 4.2.1 it sent
+  ;;; the WHOLE predicate -- forgot the clauses, sent them all again), which
+  ;;; is right for one assert and quadratic for a run of them. Batching was
+  ;;; already open for a consult and closed before the goal ran, so a file of
+  ;;; clauses was cheap and the same clauses asserted
   ;;; BY THE GOAL were not: 200 `assertz' measured 16.9 seconds and 400
   ;;; measured 85.4, roughly N^2.4, on the arrangement a ledger uses.
   ;;;
@@ -1734,6 +1750,16 @@
         (if (== (cof coco_repl_cell) 0)
             (set (cof coco_repl_cell) (+ 3 signo))))
 
+  ;;; THE NEXT GOAL'S TRANSACTION after one that did not stand: a rollback, or
+  ;;; another connection where the server ended this one (4.3.0). Asked again
+  ;;; where the connection was lost under a commit, which `zg_renew' says once
+  ;;; and dials nothing: the goal after it has a connection to run on, and who
+  ;;; sits here is told that the one before may have been kept
+  (func repl_renew () (out int)
+        (if (zg_renew db) (return 1))
+        (fprintf stderr "cocolog: %s\n" (zg_error db))
+        (return (zg_renew db)))
+
   (func cmd_repl () (out int)
         (let ((coco_machine m) (coco_store st) (coco_engine e) (coco_zg z) (coco_zt zt)
               (int tty . #'(isatty 0)) (int quit . 0) (int session_rc . 0)
@@ -1906,7 +1932,7 @@
                             ;; from the session (4.2.0, `coco_zg_rolled_back')
                             (if (== grc -1)
                                 (block (batch_drop (aof z) batched)
-                                       (if (zg_rollback db) (coco_zg_rolled_back (aof z))))
+                                       (if (repl_renew) (coco_zg_rolled_back (aof z))))
                               ;; a goal whose commit is refused is rolled back,
                               ;; or the store would refuse the next goal's for
                               ;; this one (4.1.0)
@@ -1915,8 +1941,7 @@
                                     (fprintf stderr "cocolog: commit failed: %s\n"
                                              (zg_error db))
                                     (batch_drop (aof z) batched)
-                                    (if (zg_is_open db)
-                                        (if (zg_rollback db) (coco_zg_rolled_back (aof z)))))
+                                    (if (repl_renew) (coco_zg_rolled_back (aof z))))
                                 (coco_zg_committed (aof z))))
                             ;; and the next goal gets a batch of its own
                             (set batched (batch_open (aof z))))))))
@@ -2565,6 +2590,62 @@
         (if (and (!= why nil) (!= (strstr why "out of memory") nil)) (return 1))
         (return (and (!= db nil) (!= (strstr (zg_error db) "out of memory") nil))))
 
+  ;;; WHO HOLDS MACHINE NAME, `suspended' for nobody, into WHO; 0 where it is
+  ;;; not there, or the call broke
+  (func machine_holder ((const char * name) (char * who) (size_t cap)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (int rows . 0))
+          (set (nth 0 who) (cast char 0))
+          (if (not (and (zg_call db "cocolog::machine_find") (zg_write_string db name))) (return 0))
+          (while 1
+            (if (not (zg_result db (aof r))) (return 0))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (return 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((i64 id . 0) (char kb [128]) (i32 chunks . 0))
+                 (if (not (and (zg_read_long db (aof id) nil)
+                               (and (zg_read_string db kb (sizeof kb) nil)
+                                    (and (zg_read_string db who cap nil) (zg_read_int db (aof chunks) nil)))))
+                     (return 0))
+                 (set rows (+ rows 1))))
+              ((== r ZG_RETURN_VALUE) (zg_skip_field db))
+              (#t (block))))
+          (return (> rows 0))))
+
+  (decl) (func claim ((const char * worker) (const char * wanted) (char * name) (size_t cap)) (out int))
+
+  ;;; THE MACHINE OF THE TURN THAT RUNS, TAKEN AGAIN after its program rolled
+  ;;; back for itself (4.3.0, `coco_zg' RETAKE): the claim rides the turn's one
+  ;;; transaction, so that a worker that dies gives it up, and a rollback gave it
+  ;;; up as well. Through 4.2.1 nobody took it again: another worker that had
+  ;;; waited for it ran the machine from its start beside this one, and all it
+  ;;; does was done twice. 1 it is this worker's, and as it was loaded; 0
+  ;;; another has had it since. Its state is looked at, and not its owner alone:
+  ;;; the claim waits for the other's turn, and then stands on a machine that is
+  ;;; further on than the one that runs here
+  (func step_retake ((void * zp)) (out int)
+        (let ((coco_zg * z . #'(cast (coco_zg *) zp)) (char got [256]) (char by [256]))
+          (snprintf by (sizeof by) "%s" claimed_by)
+          (if (and (>= (claim by ($ (cof z) mname) got (sizeof got)) 0) (coco_zg_machine_same z by)) (return 1))
+          (if (not (zg_renew db)) (zg_renew db))
+          (return 0)))
+
+  ;;; A MACHINE WHOSE TURN DID NOT STAND, HANDED BACK where its program had
+  ;;; committed for itself (4.3.0): that commit was the claim's as well, and the
+  ;;; rollback takes it from nobody. Through this release's first cut the
+  ;;; machine stayed its worker's, which waited a minute for itself and went home
+  (func hand_back ((const char * name) (const char * worker))
+        (let ((char who [256]) (i64 done . 0))
+          (if (not (zg_is_open db)) (if (not (zg_renew db)) (zg_renew db)))
+          (if (machine_holder name who (sizeof who))
+              (if (== 0 (strcmp who worker))
+                  (block
+                    (if (and (and (zg_call db "cocolog::machine_release") (zg_write_string db name))
+                             (and (db_long_result (aof done)) (zg_commit db)))
+                        (return))
+                    (fprintf stderr "cocolog: %s: stays claimed by %s: %s\n" name worker (zg_error db)))))
+          (if (zg_is_open db) (zg_rollback db))))
+
   (func cmd_step ((const char * name) (int to_the_end)) (out int)
         (let ((coco_machine m) (coco_store st) (coco_engine e) (coco_zg z) (coco_strbuf out)
               (int n . 0) (int rc . 1) (int done . 0)
@@ -2573,6 +2654,7 @@
               ;; the turn's answers, held for its transaction (3.79.0), the
               ;; query they belong to, and what a split made, said
               (turn_answers ans) (int unnoted . 0) (char grp [256]) (char piece [512]))
+          (set turn_met 0)
           (memset (aof ans) 0 (sizeof turn_answers))
           (group_of name grp (sizeof grp))
           (set (nth 0 piece) (cast char 0))
@@ -2595,8 +2677,8 @@
           ;; resumes this one may be another worker's
           (zg_set_commit_each db 0)
           ;; A TURN IS WHERE THE ASSERTING HAPPENS, so this is the path the
-          ;; batch matters most on: a machine that accumulates clauses used
-          ;; to pay a whole-predicate rewrite per clause, every turn.
+          ;; batch matters most on: a machine that accumulates clauses paid
+          ;; a whole-predicate rewrite per clause through 4.2.1.
           (set batched (batch_open (aof z)))
           (set outcome (turn FAILED))
 
@@ -2663,6 +2745,7 @@
                                        (turn MISSED) (turn FAILED))
                                     (turn LOST))))
                  break))
+            (if (!= (nth 0 claimed_by) (cast char 0)) (set ($ z retake) step_retake))
 
             ;; The budget is counted from where this machine already was, so a
             ;; machine resumed after a million inferences gets its own slice
@@ -2693,6 +2776,26 @@
             ;; the answers asked for are written, and the proof is done:
             ;; what it left is cut, a cleanup run with `!' (3.1.0)
             (if (and done (== rc 1)) (coco_engine_cut (aof e)))
+
+            ;; ANOTHER WORKER HAS THE MACHINE: the program rolled its claim back
+            ;; (4.3.0, `step_retake'), and what it does is that worker's to do
+            (if ($ z taken)
+                (block (set turn_met 1)
+                       (fprintf stderr "cocolog: %s: another worker has it since the goal rolled back; the turn is given up\n" name)
+                       (set outcome (turn LOST))
+                       break))
+
+            ;; A TURN THAT MET ANOTHER SESSION'S IS MADE AGAIN (4.3.0), from
+            ;; what is there now, by whoever takes the machine next: a clause it
+            ;; meant to take was gone. Whether the program commits for itself
+            ;; and was told, or caught the ball and went on, nothing of it is
+            ;; kept
+            (if (!= ($ z clash) 0)
+                (block (set turn_met 1)
+                       (fprintf stderr "cocolog: %s: %s; the turn is to be made again\n"
+                                name (? (!= (nth 0 ($ z err)) (cast char 0)) ($ z err) (zg_error db)))
+                       (set outcome (turn LOST))
+                       break))
 
             ;; A proof with no clauses left to try is finished. So is one that
             ;; broke -- but that is the program's fault and it will break the
@@ -2770,9 +2873,13 @@
             ;; refer to them: a suspended machine names its predicates and
             ;; expects the clauses to be in the order it left them.
             (if (not (batch_close (aof z) batched))
-                (block (fprintf stderr "cocolog: %s: writing the turn's clauses: %s\n"
-                                name (zg_error db))
-                       (set outcome (turn-failed (zg_error db)))
+                (block (if (!= ($ z clash) 0)
+                           (block (set turn_met 1)
+                                  (fprintf stderr "cocolog: %s: %s; the turn is to be made again\n" name ($ z err))
+                                  (set outcome (turn LOST)))
+                         (block (fprintf stderr "cocolog: %s: writing the turn's clauses: %s\n"
+                                         name (zg_error db))
+                                (set outcome (turn-failed (zg_error db)))))
                        break))
             ;; THE TURN'S ANSWERS, IN ITS TRANSACTION (3.79.0): in the store
             ;; exactly when the turn is
@@ -2870,7 +2977,12 @@
                ;; whatever the turn noted goes with it, and the list itself is
                ;; freed -- a worker runs one of these per turn
                (batch_drop (aof z) batched)
-               (if (zg_is_open db) (zg_rollback db))))
+               (if (zg_is_open db) (zg_rollback db))
+               ;; what the program committed for itself, its claim among it,
+               ;; no rollback takes back
+               (if (and (> ($ z ncommits) 0) (!= (nth 0 claimed_by) (cast char 0)))
+                   (hand_back name claimed_by))))
+          (set (nth 0 claimed_by) (cast char 0))
 
           (turn_answers_free (aof ans))
           (coco_sb_free (aof out))
@@ -2984,6 +3096,7 @@
                (char * name) (size_t cap)) (out int)
         (let ((zg_result_t r) (char cols [256]) (int got . 0))
           (set (nth 0 name) (cast char 0))
+          (snprintf claimed_by (sizeof claimed_by) "%s" worker)
           (if (== wanted nil)
               (block (if (not (zg_call db "cocolog::machine_claim")) (return -1))
                      (if (not (zg_write_string db ($ opts kb))) (return -1)))
@@ -3024,6 +3137,20 @@
   ;;; and only a bounded number of times, so a worker facing a server that has
   ;;; genuinely gone away says so and exits instead of spinning.
   ;;;
+  ;;; A TURN THAT MET ANOTHER SESSION'S (4.3.0) is no fault of the
+  ;;; connection's: it is not counted among those a worker gives up over. A
+  ;;; little time first, longer while it goes on, and never the same for two
+  ;;; workers, or two that met once meet again; and another connection where a
+  ;;; server ended this one with its refusal, as it does of two that waited for
+  ;;; each other
+  (func met_pause ()
+        (let ((timespec ts) (int most . 0))
+          (if (< turns_met 6) (set turns_met (+ turns_met 1)))
+          (set most (* 2000 (<< 1 turns_met)))
+          (clock_gettime CLOCK_MONOTONIC (aof ts))
+          (usleep (cast useconds_t (+ 500 (% (cast int (bitand (/ ($ ts tv_nsec) 64) 1048575)) most))))
+          (if (not (zg_is_open db)) (if (not (zg_renew db)) (zg_renew db)))))
+
   ;;; HANDING IT BACK RATHER THAN RETRYING IT is deliberate. A worker that
   ;;; insisted on redoing its own lost turn would be the one thing that can
   ;;; starve the other member of the group; giving the machine up means the
@@ -3056,8 +3183,8 @@
                  (if (> hurt 40)
                      (block (fprintf stderr "%s: giving up after %d lost connection(s)\n"
                                      worker hurt)
-                            break))
-                 (if (not (recover worker hurt)) break)
+                            (set quit 2) break))
+                 (if (not (recover worker hurt)) (block (set quit 2) break))
                  continue))
             (set got (? (== look 2) (claim worker wanted name (sizeof name)) 0))
 
@@ -3069,8 +3196,8 @@
                  (if (> hurt 40)
                      (block (fprintf stderr "%s: giving up after %d lost connection(s)\n"
                                      worker hurt)
-                            break))
-                 (if (not (recover worker hurt)) break)
+                            (set quit 2) break))
+                 (if (not (recover worker hurt)) (block (set quit 2) break))
                  continue))
 
             (if (== got 0)
@@ -3121,7 +3248,7 @@
                  (if (> idle COCO_IDLE_LIMIT)
                      (block (fprintf stderr "%s: '%s' stayed claimed by somebody else\n"
                                      worker wanted)
-                            break))
+                            (set quit 3) break))
                  (usleep COCO_POLL_US)
                  continue))
 
@@ -3133,14 +3260,15 @@
 
             (if (turn-is LOST rc)
                 (block
+                 (if turn_met (block (met_pause) continue))
                  (set hurt (+ hurt 1))
                  (fprintf stderr "%s: lost the turn of '%s' (the connection, or memory); rolled back\n"
                           worker name)
                  (if (> hurt 40)
                      (block (fprintf stderr "%s: giving up after %d lost connection(s)\n"
                                      worker hurt)
-                            break))
-                 (if (not (recover worker hurt)) break)
+                            (set quit 2) break))
+                 (if (not (recover worker hurt)) (block (set quit 2) break))
                  ;; Nothing to put back: the claim rode the turn's one
                  ;; transaction, and the server rolled the whole thing --
                  ;; claim included -- back when the connection went. The
@@ -3163,6 +3291,10 @@
             ;; will be wrong again, so the machine is left where cmd_step left
             ;; it and this worker stops.
             (set turns (+ turns 1))
+            ;; forty-one lost connections RUNNING are what a worker gives up
+            ;; over (4.3.0; through 4.2.1 that many over its whole life)
+            (set hurt 0)
+            (set turns_met 0)
             (if (turn-is FAILED rc) (block (set quit 1) break))
             ;; Stand back and let somebody else have the next one.
             (if (turn-is MORE rc) (usleep COCO_YIELD_US)))
@@ -3182,6 +3314,17 @@
           ;; it read as the first for as long as anybody looked at this line.
           ;; The load's own message went to stderr, which a caller collecting
           ;; per-worker logs does not read.
+          ;; ...and one that lost its connection for good says that, and is no
+          ;; success (4.3.0): through 4.2.1 it said `nothing left to do' over a
+          ;; machine it had left suspended
+          (if (== quit 2)
+              (block (fprintf (wout) "%s: STOPPED after %d turn(s): the connection was lost for good\n" worker turns)
+                     (return 1)))
+          ;; nor is one that waited its minute for a machine another holds
+          (if (== quit 3)
+              (block (fprintf (wout) "%s: STOPPED after %d turn(s): '%s' stayed claimed by somebody else\n"
+                              worker turns wanted)
+                     (return 1)))
           (if quit
               (fprintf (wout) "%s: STOPPED after %d turn(s): a turn failed -- see stderr\n"
                       worker turns)
@@ -3219,7 +3362,7 @@
               (char inc [192]) (char hrow [256])
               (int turns . 0) (int hurt . 0) (int polls . 0) (int hungry . 0)
               (int rc . 0) (int c . 0) (int n . 0) (int kind . 0) (int bad . 0)
-              (llong age . 0))
+              (int quit . 0) (llong age . 0))
           (if ($ opts local)
               (block (fprintf stderr "cocolog: work needs a database\n") (return 1)))
           (set (nth 0 cur) (cast char 0))
@@ -3262,8 +3405,8 @@
                  (set hurt (+ hurt 1))
                  (if (> hurt 40)
                      (block (fprintf stderr "%s: giving up after %d lost connection(s)\n" worker hurt)
-                            break))
-                 (if (not (recover worker hurt)) break)
+                            (set quit 2) break))
+                 (if (not (recover worker hurt)) (block (set quit 2) break))
                  continue))
             ;; gone, or not free: look again
             (if (== c 0)
@@ -3275,7 +3418,7 @@
             ;; fresh note, and lets the machine go
             (if (not (machine_note cur note (sizeof note)))
                 (block (set (nth 0 cur) (cast char 0)) (set hurt (+ hurt 1))
-                       (if (not (recover worker hurt)) break)
+                       (if (not (recover worker hurt)) (block (set quit 2) break))
                        continue))
             (set kind (note_owner note who (sizeof who) (aof age) inc (sizeof inc)))
             (if (and (!= kind 0) (!= 0 (strcmp who worker)) (not (owner_gone kind age inc)))
@@ -3291,23 +3434,28 @@
             (set rc (cmd_step cur 0))
             (if (turn-is LOST rc)
                 (block
+                 (if turn_met (block (met_pause) continue))
                  (set hurt (+ hurt 1))
                  (fprintf stderr "%s: lost the turn of '%s' (the connection, or memory); rolled back\n"
                           worker cur)
                  (if (> hurt 40)
                      (block (fprintf stderr "%s: giving up after %d lost connection(s)\n" worker hurt)
-                            break))
-                 (if (not (recover worker hurt)) break)
+                            (set quit 2) break))
+                 (if (not (recover worker hurt)) (block (set quit 2) break))
                  continue))
             (if (turn-is MISSED rc)
                 (block (usleep COCO_POLL_US) continue))
             (set turns (+ turns 1))
+            (set hurt 0)
+            (set turns_met 0)
             (if (or (turn-is FINISHED rc) (turn-is FAILED rc))
                 (set (nth 0 cur) (cast char 0))))
           (set (nth 0 pool_worker) (cast char 0))
-          (fprintf (wout) "%s: nothing left to do after %d turn(s)\n" worker turns)
+          (if quit
+              (fprintf (wout) "%s: STOPPED after %d turn(s): the connection was lost for good\n" worker turns)
+            (fprintf (wout) "%s: nothing left to do after %d turn(s)\n" worker turns))
           (fflush (wout))
-          (return 0)))
+          (return (? quit 1 0))))
 
   ;;; ---- the swarm: cmd_work, one worker per thread ------------------------
   ;;;
@@ -3879,6 +4027,7 @@
     (member i32  dyn))
 
   (struct copy_row
+    (member i64    id)
     (member i64    ord)
     (member char * body))
 
@@ -3935,13 +4084,23 @@
               (#t (block))))
           (return ok)))
 
-  ;;; One predicate's rows of KB, (ordinal, text), into *V; 0 when the call
+  ;;; Rows in the order of the clauses they hold: by their ordinals, and two
+  ;;; of one ordinal, which two sessions gave them at one moment, by their ids
+  ;;; (4.3.0) -- so that written one after another somewhere else they stand in
+  ;;; the same order there
+  (func copy_row_cmp ((const void * x) (const void * y)) (out int)
+        (let ((const copy_row * a . #'(cast (const copy_row *) x))
+              (const copy_row * b . #'(cast (const copy_row *) y)))
+          (if (!= (-> a ord) (-> b ord)) (return (? (< (-> a ord) (-> b ord)) -1 1)))
+          (return (? (< (-> a id) (-> b id)) -1 (? (> (-> a id) (-> b id)) 1 0)))))
+
+  ;;; One predicate's rows of KB, (id, ordinal, text), into *V; 0 when the call
   ;;; broke. A growth refused reads the rest past and sets *OOM.
   (func copy_rows ((const char * kb) (const copy_pred * p) (copy_row ** v)
                    (size_t * n) (size_t * cap) (int * oom)) (out int)
         (let ((zg_result_t r) (char cols [256]) (int ok . 1))
           (set (cof n) 0)
-          (if (not (and (zg_call db "cocolog::clauses_of")
+          (if (not (and (zg_call db (? coco_zg_old "cocolog::clauses_of" "cocolog::clause_rows"))
                         (and (zg_write_string db kb)
                              (and (zg_write_string db (-> p name)) (zg_write_int db (-> p arity))))))
               (return 0))
@@ -3951,9 +4110,10 @@
             (cond
               ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
               ((== r ZG_CURSOR_FETCH)
-               (let ((i64 ord . 0) (char * body . nil))
-                 (if (not (and (zg_read_long db (aof ord) nil)
-                               (zg_read_text_alloc db (aof body) nil nil)))
+               (let ((i64 id . 0) (i64 ord . 0) (char * body . nil))
+                 (if (not (and (or coco_zg_old (zg_read_long db (aof id) nil))
+                               (and (zg_read_long db (aof ord) nil)
+                                    (zg_read_text_alloc db (aof body) nil nil))))
                      (block (free body) (set ok 0) break))
                  (if (and (not (cof oom)) (== (cof n) (cof cap)))
                      (let ((size_t c2 . #'(? (== (cof cap) 0) 64 (* 2 (cof cap))))
@@ -3965,7 +4125,8 @@
                          (block (set (cof v) grown) (set (cof cap) c2)))))
                  (if (or (cof oom) (== body nil))
                      (block (free body) (if (== body nil) (set (cof oom) 1)))
-                   (block (set ($ (nth (cof n) (cof v)) ord) ord)
+                   (block (set ($ (nth (cof n) (cof v)) id) id)
+                          (set ($ (nth (cof n) (cof v)) ord) ord)
                           (set ($ (nth (cof n) (cof v)) body) body)
                           (set (cof n) (+ (cof n) 1))))))
               ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
@@ -4035,7 +4196,8 @@
           (for ((size_t i . 0)) (and ok (not oom) (< i np)) ((++ i))
             (set ok (copy_rows ($ opts kb) (aof (nth i preds)) (aof rows) (aof nr) (aof rcap) (aof oom)))
             (if (and ok (not oom))
-                (block (set ok (copy_write to (aof (nth i preds)) rows nr))
+                (block (if (> nr 1) (qsort (cast (void *) rows) nr (sizeof copy_row) copy_row_cmp))
+                       (set ok (copy_write to (aof (nth i preds)) rows nr))
                        (set clauses (+ clauses nr))))
             (for ((size_t k . 0)) (< k nr) ((++ k)) (free ($ (nth k rows) body)))
             (set nr 0))
@@ -4078,7 +4240,7 @@
   ;;; over the two: a dump of one store restored into another.
   ;;;
   ;;; THE FILE IS CANONICAL: each section in one order (predicates by name
-  ;;; and arity, clauses by ordinal, machines by name, chunks by seq,
+  ;;; and arity, clauses in their order, machines by name, chunks by seq,
   ;;; answers by query, place, seq and part, tensors by name and seq), no
   ;;; row's id, no knowledge base's name, and a machine with no claim and no
   ;;; owner's note: the workers those name are the old store's. So two
@@ -4095,7 +4257,8 @@
   ;;; before anything is written.
   ;;;
   ;;;   P ARITY DYNAMIC LEN        a predicate: its NAME; its clauses follow
-  ;;;   C ORDINAL LEN              a clause: its stored TEXT
+  ;;;   C ORDINAL LEN              a clause: its place from 0 (the last clause of
+  ;;;                              rules past every one) and its stored TEXT
   ;;;   M CHUNKS LEN LEN           a machine: its NAME and NOTE; its chunks follow
   ;;;   S SEQ LEN                  a CHUNK of its frozen state, from 0
   ;;;   G LEN                      a query: its NAME; its answer rows follow
@@ -4227,12 +4390,6 @@
               ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
               (#t (block))))
           (return ok)))
-
-  (func copy_row_cmp ((const void * x) (const void * y)) (out int)
-        (let ((const copy_row * a . #'(cast (const copy_row *) x))
-              (const copy_row * b . #'(cast (const copy_row *) y)))
-          (if (!= (-> a ord) (-> b ord)) (return (? (< (-> a ord) (-> b ord)) -1 1)))
-          (return 0)))
 
   ;;; V's N predicates sorted and each once, dynamic where any of its rows
   ;;; said so; the count left
@@ -4600,6 +4757,12 @@
                       (set ok (copy_rows kb p (aof rows) (aof nr) (aof rcap) (aof oom)))
                       (if (and ok (not oom) (> nr 1))
                           (qsort (cast (void *) rows) nr (sizeof copy_row) copy_row_cmp))
+                      ;; by their places, and not their ordinals (4.3.0): a
+                      ;; clause added at the end has its row's id for one,
+                      ;; which is no other store's. The last clause of rules
+                      ;; keeps its own (`coco-zg-far')
+                      (for ((size_t q . 0)) (< q nr) ((++ q))
+                        (if (< ($ (nth q rows) ord) (coco-zg-far)) (set ($ (nth q rows) ord) (cast i64 q))))
                       (for ((size_t q . 0)) (and ok (and (not oom) (< q nr))) ((++ q))
                         (snprintf head (sizeof head) "C %lld %llu" (cast llong ($ (nth q rows) ord))
                                   (cast ullong (strlen ($ (nth q rows) body))))
@@ -5819,6 +5982,8 @@
         (coco_out_away_install coco_g_out_away)
         ;; and whether a Zeytun request is one (3.93.3)
         (coco_zt_away_install coco_g_away)
+        ;; and what a task's own calls of procedures wrote, as it ends (4.3.0)
+        (coco_g_settle_install coco_zg_task_ended)
         (if (not (coco_dcg_module))
             (block (fprintf stderr "cocolog: the dcg module would not register\n")
                    (return 0)))

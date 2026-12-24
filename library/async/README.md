@@ -756,9 +756,19 @@ host state to leave.
   session, made on the host, and the engine's transaction is
   thread-local). The client keeps a session per thread now, and a thread
   that is not the connection's owner commits its own write in the
-  store's hook, so a task may fetch and write under `--embed`; against a
-  server the one socket is still shared, and a task's write through it
-  is untested.
+  store's hook, so a task may fetch and write under `--embed`; and against a
+  server, where a thread that did not open the connection dials one of its
+  own at its first use (4.3.0; through 4.2.1 all of them shared the one
+  socket, and one transaction). A task whose write is refused, because
+  another session was first, reads the predicate again by its next call.
+  Each clause a task writes is committed as it is written; what it does by
+  zigurat_call/2,3 or outbox_put/2,3 is committed as the task ends, and
+  rolled back where it failed or raised. None of it is its host's, and what
+  the host has changed and not committed is none of the task's. BUT THE
+  TASKS OF WORKER 0 ARE THE HOST'S: they run on its thread, over its
+  connection, so what the N-th child and every N-th after it write is in the
+  host's transaction, to commit or to roll back, and a clause that another
+  session took first refuses the host's commit.
 * SHORT OF MEMORY (3.62.3) a program sees its answer,
   `resource_error(memory)` or the end of its run, in what the sweeps reach:
   the world's own builtins, and the engine's puts, copies, unifications,

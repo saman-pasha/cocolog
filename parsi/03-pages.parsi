@@ -48,6 +48,7 @@ INCLUDE '"httpresponse.hpp"';
 --
 --   COCOLOG 1
 --   O <name> <arity>
+--   I <id>
 --   C <arity> <ordinal> <clause>
 --   ...
 --   END
@@ -79,7 +80,7 @@ PUBLIC:
         SELECT 'O ', name, ' ', arity, nl
         FROM cocolog::props
         WHERE kb == p_kb AND name LIKE '$own:%';
-        SELECT 'C ', arity, ' ', ordinal, ' ', body, nl
+        SELECT 'I ', id, nl, 'C ', arity, ' ', ordinal, ' ', body, nl
         FROM cocolog::clauses
         WHERE kb == p_kb AND name == p_name;
         ECHO 'END', nl;

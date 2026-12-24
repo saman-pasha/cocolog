@@ -257,6 +257,10 @@ raised_tail(_, Text) :-
 %%           commit, and the dispatcher, the visitor and the turn after it (4.2.0);
 %%           and the program's text is as it was, random changes held to a
 %%           model (4.2.1)
+%%   writers  several sessions that write one predicate at the same moment
+%%           (4.3.0): facts, jobs, counters, a server's visitors; the ball
+%%           that refuses a commit; the clauses' order against a model; what a
+%%           file consulted again writes. Embedded, and over the wire
 %%   turns   a suspended machine's turns ending inside a findall/3, a
 %%           forall/2 and their kin (4.2.1): the answers `run' finds, and
 %%           what they write written once
@@ -266,7 +270,7 @@ pl_names([files, trace, backtrace, cyclic, window, journal, vacuum, repl, script
           curl, ray, clay, stream, numpy, opencv, hex, astar, andpar, serialize, flowchart, flowdebug, httpd, 'httpd-tls', websocket, crypto,
           cowork,
           tls, 'zigurat-tls', tutorials, colab, lint, static, argv, string, units, langs, tokens,
-          directives, groups, distribute, replicate, standby, ruler, template, rationals, 'store-lock', 'store-kill', rollback, turns]).
+          directives, groups, distribute, replicate, standby, ruler, template, rationals, 'store-lock', 'store-kill', rollback, turns, writers]).
 
 pl_cases(Only, Red0, Red) :-
     pl_names(All),

@@ -1116,9 +1116,9 @@
     ;; `assertz' does. What is common to every library clause and to no
     ;; program clause is that the store was MUTED when it arrived.
     ;;
-    ;; The backend reads it. `coco_zg_sync_pred' rewrites a dirty predicate
-    ;; WHOLESALE, and without this it wrote the module's own clauses into the
-    ;; knowledge base beside the program's: one `assertz(member(foo,[a]))'
+    ;; The backend reads it. `coco_zg_sync_pred' gives a row to every clause
+    ;; that has none, and without this it wrote the module's own clauses into
+    ;; the knowledge base beside the program's: one `assertz(member(foo,[a]))'
     ;; left THREE rows, and every later process fetched library(lists)'s two
     ;; on top of the copy it already had -- `member(X,[p,q])' answering
     ;; [p,q,q,p,q,q]. Muted clauses never write through, so they must never
@@ -1405,14 +1405,47 @@
     (member size_t   n)
     (member size_t   cap))
 
+  ;;; ONE ROW OF THE KNOWLEDGE BASE THAT A SESSION KNOWS (4.3.0): its id, its
+  ;;; place among the predicate's (ORD, and by their ids the ones of one ORD),
+  ;;; the file its clause says it is of, and the clause, by its cell -- of the
+  ;;; store, which no other clause ever has until a compaction moves them all
+  ;;; (`coco_store_compact' moves these with them); (size_t) -1 for one whose
+  ;;; clause is gone and compacted. AT is the clause's place plus one, 0 for
+  ;;; none, as `coco_rows_tie' last found it. BYFILE: a file's load took the
+  ;;; clause, and no goal did, so that one who finds the row gone already is
+  ;;; where the file says it should be; RESAID: the file has said it again
+  ;;; since, and CELL is what it says (`coco_zg_say_again_of'). H1 and H2 are
+  ;;; the text the row says (`coco_zg_text_hash'), where HASHED: a file's
+  ;;; clause's, as it is read, and before a compaction takes its cell.
+  (struct coco_dbrow
+    (member size_t cell)
+    (member i64    id)
+    (member i64    ord)
+    (member u64    origin)
+    (member size_t at)
+    (member u64    h1)
+    (member u64    h2)
+    (member int    hashed)
+    (member int    byfile)
+    (member int    resaid))
+
+  ;;; CLAUSES THAT A FILE'S RE-READ GAVE ANOTHER CELL (4.3.0,
+  ;;; `coco_reload_relocate'): N of them, FROM each one's place, in their
+  ;;; order, WAS its cell there and TO its new one
+  (struct coco_moved
+    (member const size_t * from)
+    (member const size_t * was)
+    (member const size_t * to)
+    (member size_t n))
+
   ;;; WHAT THE KNOWLEDGE BASE'S ROWS HOLD OF A PREDICATE (3.63.1, read and
   ;;; set by lib/zigurat-kb.cicili alone, `coco_zg_rows_hold'): OK while the
   ;;; backend knows its rows are the clauses of the slots before W that are
   ;;; no module's and not dead, in their order, every ordinal no more than
   ;;; MAX, and every slot from W on an assertz it was told of -- so long as
   ;;; the predicate's TVER is VER, its NCLAUSES N and the connection's
-  ;;; `zg_unsure' RB. A sync then writes the slots from W alone, where it
-  ;;; wrote the whole predicate again.
+  ;;; `zg_unsure' RB. A sync then looks at the slots from W alone, and
+  ;;; otherwise at every clause and every row it knows (ROWS, below).
   ;;;
   ;;; TURN is what the connection's transaction holds of it, for a rollback
   ;;; (4.2.0, `coco_zg_rolled_back'): 1 a goal changed it, UNDO saying how it
@@ -1430,7 +1463,38 @@
     (member u32      rb)
     (member size_t   n)
     (member size_t   w)
-    (member i64      max))
+    (member i64      max)
+    ;; EACH ROW BY ITS ID (4.3.0; appended): ROWS, of NROWS, in the order of
+    ;; the clauses they hold, and what CROWS and NCROWS say stands in a commit:
+    ;; CROWS the rows as they were at the last one, nil while they are the
+    ;; first NCROWS of ROWS still. LOOK: the program itself called a procedure
+    ;; that takes rows of the predicate (`coco_zg_called'), and STALE: the next
+    ;; call of the predicate reads the rows again (`coco_zg_refresh'), because
+    ;; a rollback gave it back out of memory (1) or a green task's write found
+    ;; a row gone (2).
+    (member coco_dbrow * rows)
+    (member size_t   nrows)
+    (member size_t   rcap)
+    (member coco_dbrow * crows)
+    (member size_t   ncrows)
+    (member int      look)
+    (member int      stale)
+    ;; ROWS AS THEY WERE before a write of a thread that is not the
+    ;; connection's owner, where the owner's open transaction holds rows of its
+    ;; own (`coco_rows_hold'): what that write changed, and no more, is what
+    ;; its commit makes of CROWS, and its rollback gives these back
+    (member coco_dbrow * held)
+    (member size_t   nheld)
+    ;; the clauses asserta/1 has put in since the last commit, by their cells
+    ;; and no more of a row than that: they go before every clause others have
+    ;; added, and where none of the rows this session read is left nothing else
+    ;; says so (`coco_zg_plan_order'). 65536 of them at most
+    (member coco_dbrow * fr)
+    (member size_t   nfr)
+    (member size_t   frcap)
+    ;; a file's load has taken what it said of the predicate, and which of its
+    ;; rows it says again is not asked yet (`coco_zg_say_again_of')
+    (member int      reread))
 
   ;;; Forward-declared, because the two hooks below are members of the store
   ;;; and take a pointer to it -- the typedef has to exist before the struct
@@ -1615,9 +1679,8 @@
 
     ;; And when one is retracted. It takes the PREDICATE rather than the clause,
     ;; because by the time it runs the clause is no longer in the predicate's
-    ;; list and there is nothing left to hand over -- and because a backend that
-    ;; stores clauses by ordinal has to rewrite the whole predicate anyway, which
-    ;; is what `on_assert' already does.
+    ;; list and there is nothing left to hand over -- the backend finds which
+    ;; of the rows it knows has no clause any more.
     ;;
     ;; WITHOUT IT A RETRACT WAS LOCAL. It came out of the store in memory and the
     ;; database never heard: the clause was back the next time the predicate was
@@ -1753,6 +1816,10 @@
     ;; 3.0.2 the callers said `out of memory', which every later process
     ;; over a damaged store printed (cicilang 0.240).
     (member char      write_err [256])
+    ;; ...AND WHOSE ROW IT WAS (4.3.0): the predicate, plus one, of which
+    ;; another session had taken a row that the write refused last meant to
+    ;; take, 0 for any other reason
+    (member size_t    wclash)
     ;; HOW MANY OF ITS PREDICATES A PROGRAM FILE HAS TAKEN OVER (3.1.0,
     ;; `taken' on the predicate): 0 in nearly every store, which is all the
     ;; questions about a name ask first.
@@ -1844,11 +1911,22 @@
     ;; A GOAL IS ABOUT TO CHANGE PREDICATE PI (4.2.1), told to a backend whose
     ;; transactions the program can roll back, before anything of it moves:
     ;; WHAT 1 clause I goes, 2 more than one may, 0 no clause does (one is
-    ;; added, or it is declared). Asked by `coco-note-change', of a store
+    ;; added, or it is declared). And told of what no goal does (4.3.0): 3 a
+    ;; file's load is about to take the clauses of origin I; 4, PI none, the
+    ;; store is about to be compacted; 5 clauses have moved, I the address of
+    ;; a `coco_moved'; and 6, PI none, a program file's text has been read, and
+    ;; the goals it put off are about to run. Asked by `coco-note-change', of a store
     ;; that is not muted. NUNDO is how many predicates have clauses kept for
     ;; a rollback (`coco_undo', KEPT). Appended.
     (member func on_change ((coco_store * st) (void * ctx) (size_t pi) (int what) (size_t i)) (out void))
-    (member size_t nundo))
+    (member size_t nundo)
+    ;; whether the clause `on_assert' is told of went in at the front (4.3.0).
+    ;; Appended
+    (member int wfront)
+    ;; A PROGRAM FILE'S READ BEGINS (1), the outermost, or has ended (0): 0
+    ;; where what it wrote could not be (`write_err' says so). Appended (4.3.0,
+    ;; `coco_zg_on_load')
+    (member func on_load ((coco_store * st) (void * ctx) (int begin)) (out int)))
 
   (decl) (func coco_store_init ((coco_store * st)))
   (decl) (func coco_store_free ((coco_store * st)))
@@ -1892,6 +1970,7 @@
   (decl) (func coco_g_write_end () (out void))
   (decl) (func coco_g_write_end_cleanup ((int * began)) (out void))
   (decl) (func coco_g_here () (out int))
+  (decl) (func coco_g_write_no () (out u64))
   (decl) (func coco_store_get ((coco_machine * m) (coco_store * st) (size_t t)) (out size_t))
   ;;; WHAT A PROGRAM PUT, READ BACK (1.10.19): `coco_store_get', and -- once
   ;;; a cyclic term has been put as its factors (`cyc_puts' on the machine)
@@ -2688,7 +2767,26 @@
   (decl) (func coco_undo_stale ((coco_store * st) (size_t pi)))
   (decl) (func coco_undo_tie ((coco_machine * m) (coco_pred * p) (coco_undo * u) (char * here)))
   (decl) (func coco_undo_free ((coco_store * st) (size_t pi)))
-  (decl) (func coco_pred_rolled_twin ((coco_store * st) (coco_machine * m) (size_t pi) (size_t ix)
+  ;;; What is known of a predicate's rows (4.3.0, `coco_dbrow'; lib/kb-pred
+  ;;; .cicili): let go; the rows as they are now standing in a commit; as they
+  ;;; were at the last one again; N of them, V's, from here on; and where the
+  ;;; clause of each stands in P (0 no memory)
+  (decl) (func coco_rows_drop ((coco_wrows * r)))
+  (decl) (func coco_rows_settle ((coco_wrows * r)))
+  (decl) (func coco_rows_revert ((coco_wrows * r)))
+  (decl) (func coco_rows_put ((coco_wrows * r) (coco_dbrow * v) (size_t n) (size_t cap)))
+  (decl) (func coco_rows_tie ((coco_machine * m) (coco_pred * p) (coco_dbrow * v) (size_t n)) (out int))
+  (decl) (func coco_rows_tie_kept ((coco_machine * m) (coco_pred * p) (coco_undo * u) (coco_dbrow * v) (size_t n)))
+  (decl) (func coco_rows_hold ((coco_wrows * r)) (out int))
+  (decl) (func coco_rows_moved ((coco_store * st) (coco_machine * m) (size_t pi) (coco_moved * mv)))
+  (decl) (func coco_rows_ended ((coco_wrows * r) (int rc)) (out int))
+  (decl) (func coco_dbrow_ord_cmp ((const void * a) (const void * b)) (out int))
+  (decl) (func coco_dbrow_id_cmp ((const void * a) (const void * b)) (out int))
+  (decl) (func coco_dbrow_there ((const coco_dbrow * v) (size_t n) (i64 id)) (out size_t))
+  (decl) (func coco_ssu_last_ix ((coco_store * st) (coco_machine * m) (size_t pi)) (out size_t))
+  (decl) (func coco_pred_cell_at ((coco_pred * p) (size_t cell)) (out size_t))
+  (decl) (func coco_pred_last_to ((coco_store * st) (coco_machine * m) (size_t pi) (size_t k)) (out int))
+  (decl) (func coco_pred_rolled_twin ((coco_store * st) (coco_machine * m) (size_t pi) (size_t cell) (u64 key)
                                       (size_t * span)) (out size_t))
   (decl) (func coco_pred_forget_where ((coco_store * st) (coco_machine * m) (size_t pi)
                                        (u64 origin) (int mute)) (out int))
@@ -3534,7 +3632,9 @@
           (free ($ (nth i (-> st loads)) path)))
         (free (cast (void *) (-> st loads)))
         ;; and what the backend knew of their rows
-        (for ((size_t i . 0)) (< i (-> st wrcap)) ((++ i)) (coco_undo_free st i))
+        (for ((size_t i . 0)) (< i (-> st wrcap)) ((++ i))
+          (coco_undo_free st i)
+          (coco_rows_drop (aof (nth i (-> st wr)))))
         (free (cast (void *) (-> st wr)))
         (memset st 0 (sizeof coco_store)))
 
@@ -3631,6 +3731,8 @@
                       . #'(-> st on_halt))
                 (func keep_change ((coco_store * s) (void * c) (size_t pi) (int w) (size_t i)) (out void)
                       . #'(-> st on_change))
+                (func keep_load ((coco_store * s) (void * c) (int begin)) (out int)
+                      . #'(-> st on_load))
                 (func keep_own ((coco_store * s) (void * c) (const char * nm) (u32 a) (int on)) (out int)
                       . #'(-> st own))
                 (func keep_owned ((coco_store * s) (void * c)) (out int)
@@ -3644,6 +3746,7 @@
             (set (-> st warm) keep_warm)
             (set (-> st on_dynamic) keep_dynamic)
             (set (-> st on_change) keep_change)
+            (set (-> st on_load) keep_load)
             (set (-> st tensor_put) keep_tput)
             (set (-> st tensor_row) keep_trow)
             (set (-> st tensor_forget) keep_tforget)

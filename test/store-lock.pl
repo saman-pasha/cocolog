@@ -498,8 +498,12 @@ lim_iso_bad(V, Text, _, Back, refused(V, Text, Back)) :-
 %% neither: the run answered nothing of itself, nor said why
 lim_iso_bad(V, Text, Exit, _, nothing(V, Exit, Text)) :-
     \+ sub_atom(Text, _, _, _, 'iso('),
-    \+ sub_atom(Text, _, _, _, 'out of memory'),
-    \+ sub_atom(Text, _, _, _, 'could not grow').
+    \+ ( member(Word, ['out of memory', 'could not grow', 'resource_error(memory)']),
+         sub_atom(Text, _, _, _, Word) ).
+%% ...and such a run, ended by an error none of it caught, keeps nothing
+lim_iso_bad(V, Text, _, Back, part(V, Text, Back)) :-
+    \+ sub_atom(Text, _, _, _, 'iso('),
+    \+ sub_atom(Back, _, _, _, 'back([],0)').
 
 %% the least limit, to 256 KB, past F under which the run's forty rows are
 %% written (`status(true,'), the first status of `reads')
@@ -916,30 +920,31 @@ rr_hint(D, Shim) :-
     rr_rd_fixture(Fd),
     findall(Said, ( member(Kind-Fx-World-Want, [rw-Fw-'COCOLOG_GREEN_WORKERS=2'-'rows(2)', rd-Fd-''-'rows(1)']),
                     member(Size, [56, 112]), between(1, 4, N),
-                    rr_hint_said(C, Shim, D, Kind, Fx, World, Size, N, Want, Said) ), Runs),
+                    rr_named(bt_tail_put, C, Shim, D, Kind, Fx, World, Size, N, Want, Said) ), Runs),
     check('each of a B-tree hint''s requests refused, the writes are made and read back', Runs,
           [made(rw, 56), made(rw, 112), made(rd, 56)]).
 
 %% the run of fixture FX with its N-th request of SIZE bytes refused, where
-%% that is a hint's: made(Kind, Size), or what it said and what its store
+%% it is BY that asks: made(Kind, Size), or what it said and what its store
 %% reads back as
-rr_hint_said(C, Shim, D, Kind, Fx, World, Size, N, Want, Said) :-
+rr_named(By, C, Shim, D, Kind, Fx, World, Size, N, Want, Said) :-
     format(atom(KB), '~w/kbi_~w_~w_~w', [D, Kind, Size, N]),
     format(atom(Cmd), 'env ~w LD_PRELOAD=~w REFUSE_BT=1 REFUSE_SIZE=~w REFUSE_N=~w REFUSE_RUN=1 ~w --embed ~w query "use_module(''~w''), main" 2>&1',
            [World, Shim, Size, N, C, KB, Fx]),
     shell(Cmd, Text, _, 15000),
-    once(sub_atom(Text, _, _, _, bt_tail_put)),
+    once(sub_atom(Text, _, _, _, By)),
     rr_read_back(C, KB, Back),
     ( sub_atom(Back, 0, _, _, Want) -> Said = made(Kind, Size) ; Said = said(Kind, Size, Text, Back) ).
 
 %% A COMMIT'S TAIL THERE IS NO MEMORY FOR REFUSES NO COMMIT (3.62.7,
 %% ZiguratIP 1.0.4, `log_after_sync'): once a commit's intention is on disk
 %% nothing throws, and the list of the store's log indexes it makes there is
-%% the one request of 8 bytes and the one of 16 that a green task's second
-%% write to a predicate makes; each refused, the write is made and reads
-%% back. Unguarded, its throw came after the intention: the commit was
-%% refused and rolled back, and through 3.62.6, which caught nothing at a
-%% commit, the process aborted
+%% two of the requests a green task's second write to a predicate makes, of
+%% 8 bytes and of 16, told from the others of those sizes by the function
+%% that makes them; each refused, the write is made and reads back.
+%% Unguarded, its throw came after the intention: the commit was refused and
+%% rolled back, and through 3.62.6, which caught nothing at a commit, the
+%% process aborted
 rr_tail(D, Shim) :-
     cocolog(C),
     atom_concat(D, '/rwt.pl', Ft),
@@ -947,9 +952,10 @@ rr_tail(D, Shim) :-
                  'rf_off :- rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF''), rf_mark(''REFUSE_OFF'').',
                  'w :- assertz(gw1(0)), rf_mark(''REFUSE_ON''), catch(( assertz(gw1(1)), R = ok ), E, R = E), rf_off, format("rt(~q)~n", [R]).',
                  'main :- async_run(( go(w, T), await(T) )).']),
-    findall(Why, ( member(Size, [8, 16]),
-                   rr_size_bad(C, Shim, D, rt, Ft, 'COCOLOG_GREEN_WORKERS=2', Size, 'rows(2)', Why) ), Bad),
-    check('each of a commit tail''s two requests refused after its intention, the write is made and read back', Bad, []).
+    findall(Said, ( member(Size, [8, 16]), between(1, 4, N),
+                    rr_named(log_after_sync, C, Shim, D, rt, Ft, 'COCOLOG_GREEN_WORKERS=2', Size, N, 'rows(2)', Said) ), Runs),
+    check('each of a commit tail''s two requests refused after its intention, the write is made and read back',
+          Runs, [made(rt, 8), made(rt, 16)]).
 
 %% A COMMIT THE STORE REFUSED IS NO SUCCESS (3.64.6). test/refuse.c refuses
 %% each request a `-s' script's writes and the commit after them make, in
@@ -1257,16 +1263,6 @@ rst_sweep(Path) :-
               'elif [ $refused = 1 ]; then echo clean',
               'else echo "none refused of $n"; fi' ]).
 
-%% the run of fixture FX with every request of SIZE bytes refused, when its
-%% store does not read back WANT
-rr_size_bad(C, Shim, D, Kind, Fx, World, Size, Want, sized(Kind, Size, Text, Back)) :-
-    format(atom(KB), '~w/kbh_~w_~w', [D, Kind, Size]),
-    format(atom(Cmd), 'env ~w LD_PRELOAD=~w REFUSE_SIZE=~w REFUSE_N=1 REFUSE_RUN=1 ~w --embed ~w query "use_module(''~w''), main" 2>&1',
-           [World, Shim, Size, C, KB, Fx]),
-    shell(Cmd, Text, _, 15000),
-    rr_read_back(C, KB, Back),
-    \+ sub_atom(Back, 0, _, _, Want).
-
 %% how many clauses of the fixtures' three predicates a second process reads
 rr_read_back(C, KB, Back) :-
     format(atom(Rd), '~w --embed ~w query "findall(P, ( member(P, [gw1(_), gw2(_), gd(_)]), catch(P, _, fail) ), L), length(L, N), write(rows(N)), nl" 2>&1',
@@ -1450,9 +1446,8 @@ tw_current(D) :-
 
 %% A PROGRAM'S OWN CALL OF A PROCEDURE MAY CHANGE ANY ROW (`zg_unsettle'):
 %% the task's first assertz is a row of its own, its zigurat_call/2 takes the
-%% predicate's rows away, and its second assertz writes the whole predicate
-%% again -- a row of its own there would have left zc(1) in this process and
-%% in no row
+%% predicate's rows away, and its second assertz writes every clause that has
+%% none -- its own alone would have left zc(1) in this process and in no row
 tw_call(D) :-
     cocolog(C),
     atom_concat(D, '/kbzc', KB),

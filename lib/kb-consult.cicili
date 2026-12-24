@@ -399,6 +399,14 @@
                 (set j (+ j 1)))
               (if (and (< j (-> rl n)) (== (nth j (-> rl cell)) old))
                   (block (set (nth j (-> rl cell)) (nth x cps)) (set j (+ j 1))))))
+          ;; and the knowledge base's rows know them by their new cells (4.3.0)
+          (let ((size_t * old . #'(cast (size_t *) (malloc (* (+ nl 1) (sizeof size_t))))) (coco_moved mv))
+            (if (== old nil) (coco_oom m)
+              (block
+                (for ((size_t x . 0)) (< x nl) ((++ x)) (set (nth x old) (nth (nth x ls) (-> p clauses))))
+                (set ($ mv from) ls) (set ($ mv was) old) (set ($ mv to) cps) (set ($ mv n) nl)
+                (coco_rows_moved st m pi (aof mv))
+                (free old))))
           (free (cast (void *) ls))
           (set (-> rl at) (+ n0 1))
           (return 1)))
@@ -413,8 +421,6 @@
   ;;; 4096: a goal of the read put it there, or it stood at the read's
   ;;; first sight) keep it after them: a place past it is its own, as an
   ;;; assert's rule goes in before it (`coco_ssu_add').
-  (static) (decl) (func coco_ssu_last_ix ((coco_store * st) (coco_machine * m) (size_t pi))
-                        (out size_t))
   (static)
   (func coco_reload_insert ((coco_store * st) (coco_machine * m) (coco_reload * rl)
                             (size_t pi) (size_t clause) (u64 key) (u64 origin) (int muted))
@@ -912,7 +918,7 @@
   ;;; ORIGIN put there are taken out, in place, and the rest close up. The
   ;;; cells stay in the store, orphaned, as a retract leaves them; the
   ;;; positions have shifted, so the index is dropped; and the backend hears
-  ;;; once, through the retract hook, which rewrites the predicate whole.
+  ;;; once, through the retract hook.
   ;;;
   ;;; ONLY THE CLAUSES OF THE STORE'S OWN MUTE (2.14.0): a muted forget --
   ;;; a module read again -- takes the module's clauses, which never reached
@@ -943,6 +949,10 @@
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
               (size_t kept . 0) (int gone . 0) (size_t swept . 0) (int ug . 0)
               (int tell . #'(and (not (coco_store_is_muted st)) (!= (-> st on_retract) nil))))
+          ;; the backend is told what a file's load takes, and a green task's
+          ;; what is its host's, before it goes (4.3.0)
+          (if (and tell (!= (-> st on_change) nil))
+              ((-> st on_change) st (-> st ctx) pi 3 (? (== mute 0) (cast size_t origin) 0)))
           ;; no goal's change, and so no rollback's to give back (4.2.1)
           (if (and (!= (-> st nundo) 0) (coco_store_is_muted st))
               (coco_undo_forget st pi origin mute))
@@ -1363,21 +1373,21 @@
           (free here)
           (coco_undo_release u)))
 
-  ;;; WHERE CLAUSE IX OF PI, which a rollback took, STANDS NOW: the first live
-  ;;; clause of the program's that is a variant of it, the predicate read again
+  ;;; WHERE THE CLAUSE AT CELL (its key KEY), which a rollback took from PI,
+  ;;; STANDS NOW: the first live clause of the program's that is a variant of it, the predicate read again
   ;;; where nobody has yet; its cells in SPAN. NCLAUSES where there is none --
   ;;; it was never committed, or another process has taken it -- and -1 where
   ;;; the knowledge base could not be read
-  (func coco_pred_rolled_twin ((coco_store * st) (coco_machine * m) (size_t pi) (size_t ix)
+  (func coco_pred_rolled_twin ((coco_store * st) (coco_machine * m) (size_t pi) (size_t cell) (u64 key)
                                (size_t * span)) (out size_t)
         (if (not (coco_pred_ensure st pi)) (return (cast size_t -1)))
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
               (size_t mark . #'(-> m heap_len))
-              (size_t was . #'(coco_store_get_span m st (nth ix (-> p clauses)) span))
-              (u64 h . #'(coco_reload_hash m st (nth ix (-> p clauses)) 1))
+              (size_t was . #'(coco_store_get_span m st cell span))
+              (u64 h . #'(coco_reload_hash m st cell 1))
               (size_t at . #'(-> p nclauses)))
           (for ((size_t i . 0)) (and (< i (-> p nclauses)) (== at (-> p nclauses))) ((++ i))
-            (if (and (== (nth i (-> p keys)) (nth ix (-> p keys)))
+            (if (and (== (nth i (-> p keys)) key)
                      (and (== (nth i (-> p muted)) 0) (not (coco_pred_dead p i))))
                 (if (== (coco_reload_hash m st (nth i (-> p clauses)) 1) h)
                     (if (coco_reload_variant m st was (nth i (-> p clauses))) (set at i)))))
@@ -2827,7 +2837,6 @@
 
   ;;; WHERE THE RULES' LAST CLAUSE STANDS (3.64.7): the index of PI's last
   ;;; live clause where that is `H :- '$ssu_none'(M, G)', else -1
-  (static)
   (func coco_ssu_last_ix ((coco_store * st) (coco_machine * m) (size_t pi)) (out size_t)
         (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
               (size_t i . #'(-> p nclauses))
@@ -3415,7 +3424,7 @@
             ;; not an optimisation -- it is what makes `assertz' mean append
             ;; when the predicate lives in a shared store. Marking it loaded
             ;; instead (which is what this did) left the local store holding
-            ;; ONLY the new clause, and a backend that writes a predicate back
+            ;; ONLY the new clause, and a backend that (through 4.2.1) wrote a predicate back
             ;; wholesale then replaced the shared one with it. Five facts in
             ;; the database became one.
             ;;
@@ -3440,10 +3449,10 @@
             ;; over the network.
             ;;
             ;; AND A PREDICATE THAT COULD NOT BE READ IS NOT WRITTEN (2.11.1).
-            ;; The backend writes a predicate back whole (`coco_zg_sync_pred'),
-            ;; so a clause added over a read that failed -- or over the part
-            ;; of it that arrived -- took every unread row out of the
-            ;; database. The clause is refused, the store's `fetch_err' says
+            ;; The backend wrote a predicate back whole (`coco_zg_sync_pred';
+            ;; through 4.2.1), so a clause added over a read that failed -- or
+            ;; over the part of it that arrived -- took every unread row out of
+            ;; the database. The clause is refused, the store's `fetch_err' says
             ;; why, `coco_assert_goal' raises it, and a consult reports it as
             ;; it reports a clause too long for a row and goes on.
             (if (not (coco_store_is_muted st))
@@ -3686,6 +3695,7 @@
             ;; `ulimit -v' (an unbatched store's, run_isolated/2's) and the
             ;; assert succeeded, its clause in this process and in no row. A
             ;; re-read's place (RL) keeps it, said all the same.
+            (set (-> st wfront) (and (not at_end) (== rl nil)))
             (if (and (not (coco_store_is_muted st)) (!= (-> st on_assert) nil))
                 (if (not ((-> st on_assert) st (-> st ctx) stored))
                     (block
@@ -3963,9 +3973,12 @@
   (func coco_consult_oid ((coco_store * st) (coco_machine * m) (const char * text)
                           (const char * origin) (u64 oid) (int reread) (int again)
                           (char * err) (size_t errlen)) (out int)
-        (let ((coco_origin_seen seen) (int n . 0))
+        (let ((coco_origin_seen seen) (int n . 0)
+              ;; a program file's, that a knowledge base keeps (4.3.0)
+              (int kept . #'(and (!= oid 0) (and (!= (-> st on_load) nil) (not (coco_store_is_muted st))))))
           (memset (aof seen) 0 (sizeof coco_origin_seen))
           (set ($ seen again) again)
+          (if kept ((-> st on_load) st (-> st ctx) 1))
           ;; the loop registers its `initialization/1' goals as roots and
           ;; leaves on several paths, so the registration is dropped HERE,
           ;; whichever way it came out -- and so are the heap roots it holds
@@ -4064,6 +4077,14 @@
                           (set n -1))))))
           (if (and reread (!= oid 0) (>= n 0))
               (coco_consult_forget_rest st m oid (aof seen)))
+          ;; what a connection that writes each change where it is made held
+          ;; till here, so that what the file still says keeps its rows
+          (if (and kept (not ((-> st on_load) st (-> st ctx) 0)))
+              (if (>= n 0)
+                  (block (snprintf err errlen "%s: %s" (? (== origin nil) "the text" origin)
+                                   (? (== (nth 0 (-> st write_err)) (cast char 0))
+                                      "the knowledge base refused the write" (-> st write_err)))
+                         (set n -1))))
           ;; and the read is over (4.2.1): what it defined, and what the file
           ;; no longer says, are the load's to a rollback. Through 4.2.0 the
           ;; count went back before the two, and a rollback after a file read
@@ -6551,6 +6572,10 @@
                                           (? (== (nth i ($ inits files)) nil) origin
                                              (nth i ($ inits files))))
                          (set (nth i ($ inits modes)) 3)))))))
+          ;; what the file says of the knowledge base's is decided before its
+          ;; goals take any of it (4.3.0)
+          (if (and (!= oid 0) (and (!= (-> st on_change) nil) (not (coco_store_is_muted st))))
+              ((-> st on_change) st (-> st ctx) (-> st npreds) 6 0))
           (let ((int halt_after . 0) (int halt_code . 0) (size_t lastmain . 0) (int hasmain . 0)
                 (int ran . 0))
             (for ((size_t k . 0)) (<= k ($ inits len)) ((++ k))

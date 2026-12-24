@@ -112,7 +112,7 @@ rollback(W) :-
     sh_join([W, ' query "catch(( zlib_r(_) -> write(seen) ; write(clean) ), error(existence_error(_, _), _), write(clean)), nl"'], A2),
     lines(A2, '^clean$', N),
     check('an explicit rollback is invisible to a second process', N, 1),
-    %% and to the program (4.2.0): a predicate is written back whole, so what
+    %% and to the program (4.2.0): a predicate was written back whole, so what
     %% the rollback had taken back came with the next change to it
     sh_join([W, ' query "assertz(zlib_rb(1)), zigurat_commit, assertz(zlib_rb(2)), retract(zlib_rb(1)), zigurat_rollback, findall(X, zlib_rb(X), L), assertz(zlib_rb(3)), writeq(L), nl"'], A3),
     lines(A3, '^\\[1\\]$', N3),
@@ -200,8 +200,8 @@ dml(W) :-
     check('with the fields readable in place', N3, 1).
 
 %% A ROW THIS BINARY CANNOT READ IS NO REASON TO LOSE IT (2.11.1). The backend
-%% writes a predicate back whole -- every row out, every clause the store
-%% holds back in -- so through 2.11.0, which read a predicate as far as its
+%% wrote a predicate back whole -- every row out, every clause the store
+%% held back in -- so through 2.11.0, which read a predicate as far as its
 %% first bad row and kept what it had, the next assertz rewrote zlib_b/1
 %% without the row, and a second process found it gone. Now the read fails,
 %% the write raises before it touches the predicate, and the row is still in
@@ -217,8 +217,8 @@ lost_nothing(W) :-
     sh_join([W, ' query "catch(assert(zlib_b(3)), error(F, _), true), write(F), nl"'], A2),
     lines(A2, '^resource_error\\(knowledge_base\\)$', N2),
     check('a write over the predicate raises resource_error(knowledge_base)', N2, 1),
-    sh_join([W, ' query "zigurat_call(''cocolog::clauses_of'', [ziglib_test, zlib_b, int(1)], Rows), msort(Rows, S), write(S), nl"'], A3),
-    lines(A3, '^\\[\\[0,zlib_b\\(1\\)\\],\\[1,zlib_b\\(2\\)\\],\\[1000,zlib_b\\(\\]\\]$', N3),
+    sh_join([W, ' query "zigurat_call(''cocolog::clauses_of'', [ziglib_test, zlib_b, int(1)], Rows), findall(B, member([_, B], Rows), Bs), msort(Bs, S), write(S), nl"'], A3),
+    lines(A3, '^\\[zlib_b\\(,zlib_b\\(1\\),zlib_b\\(2\\)\\]$', N3),
     check('and a second process finds all three rows, the unread one too', N3, 1).
 
 %% A COMMIT AFTER EACH CALL (4.0.5). Through 4.0.4 the setting went to the

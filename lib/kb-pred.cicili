@@ -18,6 +18,187 @@
 (generic impl-kb-pred
   ()
 
+  ;;; ---- the rows a session knows (4.3.0) ----------------------------------
+  ;;;
+  ;;; One `coco_dbrow' a row of the knowledge base, on the predicate's record
+  ;;; (`coco_wrows'), for lib/zigurat-kb.cicili to write by: it deletes and
+  ;;; inserts what the transaction changed and no other row.
+
+  (func coco_rows_drop ((coco_wrows * r))
+        (free (cast (void *) (-> r rows)))
+        (free (cast (void *) (-> r crows)))
+        (free (cast (void *) (-> r held)))
+        (free (cast (void *) (-> r fr)))
+        (set (-> r fr) nil) (set (-> r nfr) 0) (set (-> r frcap) 0)
+        (set (-> r held) nil) (set (-> r nheld) 0)
+        (set (-> r rows) nil) (set (-> r nrows) 0) (set (-> r rcap) 0)
+        (set (-> r crows) nil) (set (-> r ncrows) 0))
+
+  (func coco_rows_settle ((coco_wrows * r))
+        (free (cast (void *) (-> r crows)))
+        (set (-> r crows) nil)
+        (set (-> r ncrows) (-> r nrows)))
+
+  (func coco_rows_revert ((coco_wrows * r))
+        (set (-> r nfr) 0)
+        (if (!= (-> r crows) nil)
+            (block
+              (free (cast (void *) (-> r rows)))
+              (set (-> r rows) (-> r crows))
+              (set (-> r rcap) (-> r ncrows))
+              (set (-> r crows) nil)))
+        (set (-> r nrows) (-> r ncrows)))
+
+  (func coco_rows_put ((coco_wrows * r) (coco_dbrow * v) (size_t n) (size_t cap))
+        ;; the rows of the last commit are kept, while they are not these
+        (if (and (== (-> r crows) nil) (> (-> r ncrows) 0))
+            (set (-> r crows) (-> r rows))
+          (free (cast (void *) (-> r rows))))
+        (set (-> r rows) v)
+        (set (-> r nrows) n)
+        (set (-> r rcap) cap))
+
+  (func coco_rows_tie ((coco_machine * m) (coco_pred * p) (coco_dbrow * v) (size_t n)) (out int)
+        (let ((coco_varmap vm) (int ok . 1) (size_t k . 0))
+          (if (== n 0) (return 1))
+          (coco_varmap_take m (aof vm))
+          (for ((size_t j . 0)) (< j n) ((++ j))
+            (set ($ (nth j v) at) 0)
+            (if (and ok (!= ($ (nth j v) cell) (cast size_t -1)))
+                (if (not (coco_varmap_put (aof vm) ($ (nth j v) cell) j)) (set ok 0))))
+          (for ((size_t i . 0)) (and ok (< i (-> p nclauses))) ((++ i))
+            (if (coco_varmap_get (aof vm) (nth i (-> p clauses)) (aof k))
+                (set ($ (nth k v) at) (+ i 1))))
+          (coco_varmap_give m (aof vm))
+          (return ok)))
+
+  ;;; CLAUSES OF PI HAVE MOVED, those that go on after a file's new one under
+  ;;; a call that is open (`coco_reload_relocate'), and the rows that hold them
+  ;;; go with them. In 4.3.0's first cut they did not: each such row was taken
+  ;;; for one whose clause was gone, and one that another session had taken
+  ;;; meanwhile refused a commit that had nothing to do with it
+  (static)
+  (func coco_rows_move ((coco_machine * m) (coco_pred * p) (coco_dbrow * v) (size_t n) (coco_moved * mv)) (out int)
+        (if (or (== v nil) (== n 0)) (return 1))
+        (if (not (coco_rows_tie m p v n)) (return 0))
+        (for ((size_t j . 0)) (< j n) ((++ j))
+          (if (!= ($ (nth j v) at) 0)
+              (let ((size_t at . #'(- ($ (nth j v) at) 1)) (size_t lo . 0) (size_t hi . #'(-> mv n)))
+                (while (< lo hi)
+                  (let ((size_t mid . #'(+ lo (/ (- hi lo) 2))))
+                    (if (< (nth mid (-> mv from)) at) (set lo (+ mid 1)) (set hi mid))))
+                (if (and (< lo (-> mv n)) (== (nth lo (-> mv from)) at))
+                    (set ($ (nth j v) cell) (nth lo (-> mv to)))))))
+        (return 1))
+
+  (func coco_rows_moved ((coco_store * st) (coco_machine * m) (size_t pi) (coco_moved * mv))
+        (if (< pi (-> st wrcap))
+            (let ((coco_wrows * r . #'(aof (nth pi (-> st wr)))) (coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
+              (if (not (and (coco_rows_move m p (-> r rows) (-> r nrows) mv)
+                            (and (coco_rows_move m p (-> r crows) (? (== (-> r crows) nil) 0 (-> r ncrows)) mv)
+                                 (and (coco_rows_move m p (-> r held) (-> r nheld) mv)
+                                      (coco_rows_move m p (-> r fr) (-> r nfr) mv)))))
+                  (coco_oom m))))
+        (if (!= (-> st on_change) nil) ((-> st on_change) st (-> st ctx) pi 5 (cast size_t mv))))
+
+  ;;; ...AND THE ROWS OF CLAUSES THAT ONLY A ROLLBACK KEEPS (`coco_undo'), for
+  ;;; the compaction, which moves those too: AT past P's last, by their place
+  ;;; in U. Left out in 4.3.0's first cut, a clause that a goal had taken and
+  ;;; a rollback gave back after a compaction had a row nobody knew it by: the
+  ;;; next commit took the row for a clause that was gone
+  (func coco_rows_tie_kept ((coco_machine * m) (coco_pred * p) (coco_undo * u) (coco_dbrow * v) (size_t n))
+        (let ((coco_varmap vm) (size_t k . 0) (int ok . 1))
+          (if (or (== u nil) (or (not (-> u kept)) (== n 0))) (return))
+          (coco_varmap_take m (aof vm))
+          (for ((size_t j . 0)) (and ok (< j n)) ((++ j))
+            (if (and (== ($ (nth j v) at) 0) (!= ($ (nth j v) cell) (cast size_t -1)))
+                (set ok (coco_varmap_put (aof vm) ($ (nth j v) cell) j))))
+          (for ((size_t i . 0)) (and ok (< i (-> u n))) ((++ i))
+            (if (coco_varmap_get (aof vm) ($ (nth i (-> u c)) cell) (aof k))
+                (set ($ (nth k v) at) (+ (+ (-> p nclauses) 1) i))))
+          (coco_varmap_give m (aof vm))))
+
+  (func coco_dbrow_id_cmp ((const void * a) (const void * b)) (out int)
+        (let ((const coco_dbrow * x . #'(cast (const coco_dbrow *) a))
+              (const coco_dbrow * y . #'(cast (const coco_dbrow *) b)))
+          (return (? (< (-> x id) (-> y id)) -1 (? (> (-> x id) (-> y id)) 1 0)))))
+
+  ;; the order the rows stand in: by their ordinals, and by their ids where
+  ;; two sessions gave one
+  (func coco_dbrow_ord_cmp ((const void * a) (const void * b)) (out int)
+        (let ((const coco_dbrow * x . #'(cast (const coco_dbrow *) a))
+              (const coco_dbrow * y . #'(cast (const coco_dbrow *) b)))
+          (if (!= (-> x ord) (-> y ord)) (return (? (< (-> x ord) (-> y ord)) -1 1)))
+          (return (coco_dbrow_id_cmp a b))))
+
+  ;; where the row ID is among the N of V, which stand by their ids: N for
+  ;; nowhere
+  (func coco_dbrow_there ((const coco_dbrow * v) (size_t n) (i64 id)) (out size_t)
+        (let ((size_t lo . 0) (size_t hi . n))
+          (while (< lo hi)
+            (let ((size_t mid . #'(+ lo (/ (- hi lo) 2))))
+              (if (< ($ (nth mid v) id) id) (set lo (+ mid 1)) (set hi mid))))
+          (return (? (and (< lo n) (== ($ (nth lo v) id) id)) lo n))))
+
+  ;;; WHAT MADE ROWS OF WAS IS COMMITTED, and what else the owner's open
+  ;;; transaction holds is not: CROWS loses the rows that went and gains the
+  ;;; ones that came. WAS is put in the order of the ids. 1, or 0 no memory
+  (static)
+  (func coco_rows_carry ((coco_wrows * r) (coco_dbrow * was) (size_t nwas)) (out int)
+        (let ((size_t nn . #'(-> r nrows)) (size_t nc . #'(-> r ncrows)) (size_t k . 0)
+              (coco_dbrow * now . #'(cast (coco_dbrow *) (malloc (* (+ nn 1) (sizeof coco_dbrow)))))
+              (coco_dbrow * com . #'(cast (coco_dbrow *) (malloc (* (+ (+ nn nc) 1) (sizeof coco_dbrow))))))
+          (if (or (== now nil) (== com nil))
+              (block (free (cast (void *) now)) (free (cast (void *) com)) (return 0)))
+          (if (> nc 0)
+              (memcpy (cast (void *) com) (cast (const void *) (? (== (-> r crows) nil) was (-> r crows)))
+                      (* nc (sizeof coco_dbrow))))
+          (if (> nn 0) (memcpy (cast (void *) now) (cast (const void *) (-> r rows)) (* nn (sizeof coco_dbrow))))
+          (qsort (cast (void *) was) nwas (sizeof coco_dbrow) coco_dbrow_id_cmp)
+          (qsort (cast (void *) now) nn (sizeof coco_dbrow) coco_dbrow_id_cmp)
+          (for ((size_t j . 0)) (< j nc) ((++ j))
+            (let ((i64 id . #'($ (nth j com) id)))
+              (if (or (== (coco_dbrow_there was nwas id) nwas) (!= (coco_dbrow_there now nn id) nn))
+                  (block (set (nth k com) (nth j com)) (set k (+ k 1))))))
+          (for ((size_t j . 0)) (< j nn) ((++ j))
+            (if (== (coco_dbrow_there was nwas ($ (nth j now) id)) nwas)
+                (block (set (nth k com) (nth j now)) (set k (+ k 1)))))
+          (qsort (cast (void *) com) k (sizeof coco_dbrow) coco_dbrow_ord_cmp)
+          (free (cast (void *) now))
+          (free (cast (void *) (-> r crows)))
+          (set (-> r crows) com)
+          (set (-> r ncrows) k)
+          (return 1)))
+
+  ;;; A THREAD THAT IS NOT THE CONNECTION'S OWNER IS ABOUT TO WRITE PI: the
+  ;;; rows as they are kept, where the owner's open transaction has some of its
+  ;;; own among them. 0 no memory. In 4.3.0's first cut that thread's commit
+  ;;; made every row a committed one: an abolish/1 the host rolled back after a
+  ;;; task's assertz left the store with each clause twice
+  (func coco_rows_hold ((coco_wrows * r)) (out int)
+        (free (cast (void *) (-> r held)))
+        (set (-> r held) nil) (set (-> r nheld) 0)
+        (if (and (== (-> r crows) nil) (== (-> r nrows) (-> r ncrows))) (return 1))
+        (set (-> r held) (cast (coco_dbrow *) (malloc (* (+ (-> r nrows) 1) (sizeof coco_dbrow)))))
+        (if (== (-> r held) nil) (return 0))
+        (if (> (-> r nrows) 0)
+            (memcpy (cast (void *) (-> r held)) (cast (const void *) (-> r rows)) (* (-> r nrows) (sizeof coco_dbrow))))
+        (set (-> r nheld) (-> r nrows))
+        (return 1))
+
+  ;;; ...AND ITS TRANSACTION HAS ENDED, committed (RC 1) or rolled back. 0 no
+  ;;; memory
+  (func coco_rows_ended ((coco_wrows * r) (int rc)) (out int)
+        (let ((coco_dbrow * was . #'(-> r held)) (size_t n . #'(-> r nheld)) (int ok . 1))
+          (set (-> r held) nil) (set (-> r nheld) 0)
+          (if (== was nil)
+              (block (if rc (coco_rows_settle r) (coco_rows_revert r)) (return 1)))
+          (if rc
+              (block (set ok (coco_rows_carry r was n)) (free (cast (void *) was)))
+            (block (free (cast (void *) (-> r rows)))
+                   (set (-> r rows) was) (set (-> r nrows) n) (set (-> r rcap) n)))
+          (return ok)))
+
   ;;; ---- reclaiming the store ---------------------------------------------
   ;;;
   ;;; THE STORE NEVER SHRANK, and `nb_setval/2' was the bill. Every write
@@ -102,6 +283,19 @@
                   (set nroots (+ nroots (-> u n)))))
           (set roots (cast (size_t *) (malloc (* (+ nroots 1) (sizeof size_t)))))
           (if (== roots nil) (return 0))
+          ;; and the rows of the knowledge base that are known by the cell of
+          ;; the clause they hold (4.3.0)
+          (for ((size_t i . 0)) (and (< i (-> st wrcap)) (< i (-> st npreds))) ((++ i))
+            (let ((coco_wrows * r . #'(aof (nth i (-> st wr))))
+                  (coco_pred * p . #'(aof (coco-pred-at (-> st predp) i))))
+              (coco_rows_tie m p (-> r rows) (-> r nrows))
+              (coco_rows_tie_kept m p (-> r undo) (-> r rows) (-> r nrows))
+              (coco_rows_tie m p (-> r fr) (-> r nfr))
+              (if (!= (-> r crows) nil)
+                  (block (coco_rows_tie m p (-> r crows) (-> r ncrows))
+                         (coco_rows_tie_kept m p (-> r undo) (-> r crows) (-> r ncrows))))))
+          ;; ...and what a file's clause that is gone said, while it is there
+          (if (!= (-> st on_change) nil) ((-> st on_change) st (-> st ctx) (-> st npreds) 4 0))
           ;; ONE ALLOCATION, EXACTLY SIZED, AND THE REASON IS A FROZEN MACHINE.
           ;; The new array used to be grown by `coco_store_grow' as the copy
           ;; filled it -- doubling from 64 cells, which for a large store is a
@@ -190,6 +384,18 @@
                (if (== (-> c at) 0)
                    (block (set (-> c cell) (nth k roots)) (set k (+ k 1)))
                  (set (-> c cell) (nth (- (-> c at) 1) (-> p clauses)))))))
+          (for ((size_t i . 0)) (and (< i (-> st wrcap)) (< i (-> st npreds))) ((++ i))
+            (let ((coco_wrows * r . #'(aof (nth i (-> st wr))))
+                  (coco_pred * p . #'(aof (coco-pred-at (-> st predp) i))))
+              (for ((int which . 0)) (< which 3) ((++ which))
+                (let ((coco_dbrow * v . #'(? (== which 2) (-> r fr) (? which (-> r crows) (-> r rows))))
+                      (size_t n . #'(? (== which 2) (-> r nfr) (? which (-> r ncrows) (-> r nrows)))))
+                  (for ((size_t j . 0)) (and (!= v nil) (< j n)) ((++ j))
+                    (let ((size_t at . #'($ (nth j v) at)))
+                      (set ($ (nth j v) cell)
+                           (? (== at 0) (cast size_t -1)
+                              (? (<= at (-> p nclauses)) (nth (- at 1) (-> p clauses))
+                                 ($ (nth (- (- at (-> p nclauses)) 1) (-> (-> r undo) c)) cell))))))))))
           ;; and the slack the upper bound left over goes back: a SHRINKING
           ;; realloc trims the tail rather than copying, so the store really
           ;; does come down to what it holds, which is what the number
@@ -3438,6 +3644,24 @@
           (coco_pred_unindex p)
           (coco_frames_on m st pi 2 0 k)
           (return 1)))
+
+  ;;; where the live clause of CELL stands in P, NCLAUSES for nowhere
+  (func coco_pred_cell_at ((coco_pred * p) (size_t cell)) (out size_t)
+        (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+          (if (and (== (nth i (-> p clauses)) cell) (not (coco_pred_dead p i))) (return i)))
+        (return (-> p nclauses)))
+
+  ;;; PI'S LAST CLAUSE, just put in, moved to K (4.3.0, `coco_zg_refresh': a
+  ;;; row another session wrote before rows this one holds). A call open before
+  ;;; K may meet it
+  (func coco_pred_last_to ((coco_store * st) (coco_machine * m) (size_t pi) (size_t k)) (out int)
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (size_t l . #'(- (-> p nclauses) 1))
+              (size_t cl . #'(nth l (-> p clauses))) (u64 ky . #'(nth l (-> p keys)))
+              (u64 og . #'(nth l (-> p origins))) (int mu . #'(nth l (-> p muted))))
+          (if (>= k l) (return 1))
+          (set (-> p nclauses) l)
+          (return (coco_pred_insert_at st m pi k cl ky og mu))))
 
   ;;; Whether PI holds a live clause ORIGIN put there, of the store's mute
   ;;; MUTE.

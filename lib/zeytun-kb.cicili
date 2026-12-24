@@ -148,14 +148,20 @@
 
   (struct coco_zt_row
     (member i64    ordinal)
+    (member i64    id)
+    (member size_t came)
     (member char * body))
 
   (static)
   (func coco_zt_row_cmp ((const void * a) (const void * b)) (out int)
         (let ((const coco_zt_row * x . #'(cast (const coco_zt_row *) a))
               (const coco_zt_row * y . #'(cast (const coco_zt_row *) b)))
-          (return (? (< (-> x ordinal) (-> y ordinal)) -1
-                     (? (> (-> x ordinal) (-> y ordinal)) 1 0)))))
+          ;; two of one ordinal, which two sessions gave them at one moment
+          ;; (4.3.0), by their ids, as every reader of rows has them; a page
+          ;; compiled before it says none, and says the newest first
+          (if (!= (-> x ordinal) (-> y ordinal)) (return (? (< (-> x ordinal) (-> y ordinal)) -1 1)))
+          (if (!= (-> x id) (-> y id)) (return (? (< (-> x id) (-> y id)) -1 1)))
+          (return (? (> (-> x came) (-> y came)) -1 1))))
 
   (static) (decl) (func coco_zt_fetch ((coco_store * st) (void * ctx)
                                      (u64 name) (u32 arity)) (out int))
@@ -283,6 +289,7 @@
   ;;;
   ;;;   COCOLOG 1
   ;;;   O <name> <arity>
+  ;;;   I <id>
   ;;;   C <arity> <ordinal> <clause>
   ;;;   END
   ;;;
@@ -316,7 +323,7 @@
               (coco_zt_row * rows . nil)
               (size_t n . 0) (size_t cap . 0)
               (int ok . 1) (int oom . 0) (int ended . 0) (int told . 0)
-              (char why [192]))
+              (i64 id . 0) (char why [192]))
           (set m (-> z m))
           (set (nth 0 why) (cast char 0))
 
@@ -347,6 +354,9 @@
                             (if (== 0 (strncmp cur "$own:" 5))
                                 (block (coco_zg_own_keep (+ cur 5) (cast u32 ar))
                                        (set told 1)))))))
+                ;; "I <id>" is the id of the row the next line is (4.3.0)
+                (if (and (== (nth 0 p) (cast char 73)) (== (nth 1 p) (cast char 32)))
+                    (set id (cast i64 (strtoll (+ p 2) nil 10))))
                 ;; a record is "C <arity> <ordinal> <text>"
                 (if (and (== (nth 0 p) (cast char 67)) (== (nth 1 p) (cast char 32)))
                     (let ((char * cur . #'(+ p 2))
@@ -374,6 +384,8 @@
                                      (block (snprintf why 192 "%s" "no memory for a row's clause")
                                             (set ok 0) (set oom 1))
                                    (block (set ($ (nth n rows) ordinal) (cast i64 ord))
+                                          (set ($ (nth n rows) id) id)
+                                          (set ($ (nth n rows) came) n)
                                           (set ($ (nth n rows) body) copy)
                                           (set n (+ n 1))))))))))
                 (if (== eol nil) break)

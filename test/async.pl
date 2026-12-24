@@ -307,6 +307,7 @@ main :-
     deep_unbuild,
     reindex_barrier,
     retry_walks,
+    shared_jobs,
     portray_worlds,
     portray_wait,
     shared_lines,
@@ -3016,6 +3017,42 @@ barrier_run(Path, Out-Exit) :-
     cocolog(C),
     sh_join(['ulimit -v 4194304; COCOLOG_GREEN_WORKERS=4 ', C, ' run ', Path, ' main 2>&1'], Cmd),
     shell(Cmd, Out, Exit, 60000).
+
+%% ---- a job is one task's (4.3.0) ---------------------------------------
+
+%% `once(retract(job(X)))' matches a clause and then waits for the world to
+%% stand still, and what the others wrote meanwhile may have moved that
+%% clause, or taken it. What stood at its place by then was taken instead:
+%% four hundred jobs were done 560 times, a task took another's fact (and
+%% found its own gone), and past the last clause the process ended -- three
+%% runs in six, in every release that has green threads. swipl's threads
+%% share them, each done once
+shared_jobs :-
+    section('tasks that take jobs from one list'),
+    scratch(D),
+    atom_concat(D, '/jobs.pl', Path),
+    fixture(Path,
+            [ ':- dynamic sj/1, sq/2, sw/2.',
+              'sj_take(L0, L) :- ( once(retract(sj(X))) -> sj_take([X|L0], L) ; L = L0 ).',
+              'sj_jobs(N, S) :- numlist(1, 400, Js), forall(member(J, Js), assertz(sj(J))),',
+              '    findall(T, between(1, 8, T), Ts), sj_start(Ts, Hs), sj_all(Hs, L), length(L, N), sort(L, L1), length(L1, S).',
+              'sj_start([], []).',
+              'sj_start([_|Ts], [H|Hs]) :- go(sj_take([], _), H), sj_start(Ts, Hs).',
+              'sj_all([], []).',
+              'sj_all([H|Hs], L) :- await(H, sj_take(_, L1)), sj_all(Hs, L2), append(L1, L2, L).',
+              'sj_own(_, 0, F, F) :- !.',
+              'sj_own(T, N, F0, F) :- asserta(sq(T, N)), assertz(sw(T, N)), ( once(retract(sq(T, N))), once(retract(sw(T, X))), X == N -> F1 = F0 ; F1 is F0 + 1 ), M is N - 1, sj_own(T, M, F1, F).',
+              'sj_owns(Fs, Q) :- findall(T, between(1, 8, T), Ts), sj_ostart(Ts, Hs), sj_oall(Hs, Fs), findall(A-B, ( sq(A, B) ; sw(A, B) ), Q).',
+              'sj_ostart([], []).',
+              'sj_ostart([T|Ts], [H|Hs]) :- go(sj_own(T, 200, 0, _), H), sj_ostart(Ts, Hs).',
+              'sj_oall([], []).',
+              'sj_oall([H|Hs], [F|Fs]) :- await(H, sj_own(_, _, _, F)), sj_oall(Hs, Fs).',
+              'main :- async_run(( sj_jobs(N, S), sj_jobs(N2, S2), sj_owns(Fs, Q) ), W), W = (sj_jobs(N, S), sj_jobs(N2, S2), sj_owns(Fs, Q)), print([N-S, N2-S2, Fs, Q]), nl.' ]),
+    cocolog(C),
+    sh_join(['for i in 1 2 3; do COCOLOG_GREEN_WORKERS=4 timeout 60 ', C, ' run ', Path, ' main 2>&1 | tail -n 1; done'], Cmd),
+    shell(Cmd, Out, _, 200000),
+    check('each of four hundred is taken once, and each task takes its own, in three runs', Out,
+          '[400-400,400-400,[0,0,0,0,0,0,0,0],[]]\n[400-400,400-400,[0,0,0,0,0,0,0,0],[]]\n[400-400,400-400,[0,0,0,0,0,0,0,0],[]]').
 
 %% ---- the lines the workers share (3.78.17 to 3.78.19) ----------------------
 %%

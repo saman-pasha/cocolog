@@ -915,8 +915,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 73 `.pl` cases in `pl_names/1`
--- **80 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 74 `.pl` cases in `pl_names/1`
+-- **81 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -1388,23 +1388,112 @@ expansion can be read.
   `resource_error(clause_length)`; a consult reports and goes on. Over the
   wire the client assumes 65536; `$COCOLOG_PAGE_SIZE` says otherwise (8192
   for an older server or store).
-* **A writing process rewrites the whole predicate** (the backend flushes a
-  dirty predicate wholesale, ~360 bytes of new store per EXISTING row) and
-  the old rows stay dead; every later process is slower -- a predicate's
-  first call walks its dead rows at ~0.2 us each (1.13.7: five appends of
-  one lesson noun added ~10 ms to its 14-17). `cocolog vacuum` after the
-  write bounds it. `garbage_collect/0` is unrelated: it compacts this
-  process's cell array, not the disk. **A green task's assertz is its own
-  row** (3.63.1, Ambitious's finding 4): a worker that is not the
-  connection's owner has no turn and writes where each assert is made, and
-  through 3.63.0 each was a rewrite -- four tasks' 1 000 asserts took 21
-  to 27 s and 105 to 118 MB, now 1.4 s and 1.1 MB. The store keeps a
-  record a predicate of what its committed rows hold (`coco_zg_rows`, the
-  store's `wr`, NOT a field of `coco_pred`: 40 bytes more there cost every
-  predicate the step indexes, nrev +0.32 %), and where they are its
-  clauses up to W and every slot after W an assertz it was told of, the
-  worker writes those slots alone; the owner's sync is the turn's and the
-  whole predicate, as it always was. **Nothing flushes the owner's whole dirty list mid-turn**:
+* **A commit writes the clauses that changed, and a row it has not read is
+  another session's** (4.3.0; test/writers.pl; `coco_zg_sync_pred` and the
+  section before it in lib/zigurat-kb.cicili). Each session keeps the row of
+  every clause it read or wrote -- id, ordinal, the clause's cell
+  (`coco_dbrow`, on the store's record of the predicate, `wr`: NOT a field of
+  `coco_pred`, where 40 bytes more cost every predicate the step indexes,
+  nrev +0.32 %) -- deletes by id the rows whose clauses went
+  (`cocolog::forget_rows`, which answers how many THIS call took) and inserts
+  the clauses that have none. Through 4.2.1 a predicate was forgotten by its
+  name and written again whole from the session's copy: two sessions that
+  changed one at once lost and doubled each other's rows, and a thousand
+  facts committed one by one took 37 s, 0.2 now. What a session must keep:
+  - **A row another session took first refuses the commit**:
+    error(permission_error(commit, predicate, PI), _), `zg_bar` holding every
+    commit until a rollback, `st->wclash` and the owner's `z->clash` saying
+    whose. A new host or library that commits treats it as a turn to make
+    again (`cmd_step`'s LOST, library(httpd)'s again(N)).
+  - **A clause is known by its cell**, so a compaction moves the rows' cells
+    with the clauses' (`coco_rows_tie` before, the new cells after), and a new
+    thing that moves a clause to another cell does too, or the clause is
+    deleted and written anew (right, and dearer). What moves, drops or puts in
+    a clause's PLACE need tell nobody: the sync finds each row's place.
+  - **ROWS are what stands now and CROWS what stood at the last commit**
+    (`coco_rows_put`, `_settle`, `_revert`): a host that ends a transaction
+    says how, as for the rollback's undo. A thread that is not the
+    connection's owner writes between `coco_zg_begins` and `coco_zg_ended`:
+    what its commit changed goes into CROWS and nothing of the owner's open
+    transaction does (`held`).
+  - **A predicate a rollback gives back out of memory is level with the
+    store before it is used** (`coco_zg_level`: `stale`, `loaded` 0; the next
+    call's fetch, or the next sync, is `coco_zg_refresh`), as is one a green
+    task was refused over: what others committed since is not in the copy, and
+    the turn is refused for it for ever. **A new way to put clauses back from
+    memory says stale too.**
+  - **A sync that fails holds every commit until a rollback**, whatever
+    refused it (`coco_zg_sync_pred`, `zg_bar`), and a flush stops at the
+    first: half a turn was committed else.
+  - **A task's write is its own change** (`coco_zg_theirs`, noted by
+    `on_change` before a goal's first change in a write, `coco_g_write_no`, and
+    before a file a task consults takes a clause): what the owner has changed
+    and not written stays the owner's. **What is the owner's is asked of the
+    record's `turn`, never of the dirty list**, which a flush empties before it
+    writes: by the list, a task committed the turn its host had just been
+    refused. And **the program's rollback is one write barrier** from the list's
+    emptying to the memory given back (`zm_rollback`), or a task that waits
+    commits what is being taken back.
+  - **What a task does by a program's call is in its worker's transaction**
+    (`zigurat_call/2,3`, `outbox_put/2,3`), which `coco_g_settle` commits as
+    the task ends well and rolls back as it does not (`zg_owe`): a new call down
+    the connection that leaves something uncommitted says `zm_call_noted`.
+  - **`coco_zg_attach` knows nothing of the rows**: a load that thaws open
+    calls has read their predicates by then, and puts the records back
+    (`coco_zg_load`). Without it a suspended machine's next write doubled the
+    predicate; test/engine.pl's `update_view` is what found it.
+  - **`assertz/1`'s end is past every row, and `asserta/1`'s front before
+    them** (`coco_zg_plan_order`'s AT, `cocolog::add_clause`: the row's id, or
+    its negative, where that is further out than the session's own last); in
+    between the ordinals are exact. So an ordinal is no place: a dump writes
+    places (`cmd_dump`). The rules' last clause has one of its own
+    (`coco-zg-far`), and a second one's row is known and left (`coco_zg_spare`).
+  - **A file's clause is held against the rows as they are NOW, by what they
+    say** (`coco_zg_say_now`, `coco_zg_text_hash`: the row's text with its
+    variables numbered), whoever wrote them; matched in this session's memory
+    alone, one file that two sessions consulted stood twice. The rows a load
+    takes are BYFILE (`on_change` 3, before the predicate's forget) and refuse
+    nobody; once the file is read, BEFORE its initialization/1 goals (6,
+    `coco_zg_say_again_of`), a clause it says again has its own row back
+    (RESAID), so a goal's retract after it counts. **A goal's take is never a
+    file's to give back**: `retract(token), assertz(token)` writes, and so does
+    a retract and a consult that says it again, or of two sessions that hold a
+    token neither is told. A load on a connection that does not batch is held
+    till the file is read (`on_load`).
+  - **What gives a clause another cell tells the rows** (`coco_rows_moved`,
+    `on_change` 5; a compaction, 4 before it, hashes what is gone), or a clause
+    keeps a row it has lost sight of and the next commit is refused over it.
+  - **abolish/1 withdraws the declaration's row alone** (`cocolog::undeclare`)
+    and its clauses go as any: `cocolog::forget` by a name takes rows this
+    session never read.
+  - **A machine's claim is in its program's transaction**: `zm_rollback` claims
+    it again (`retake`), or the turn is given up (`taken`), and a turn that is
+    LOST after a commit of the program's own is handed back (`hand_back`). A
+    new way for a turn to end after a commit does the same, or the machine
+    stays claimed by nobody alive.
+  - **A green task takes a clause it finds again once the others stand still**
+    (`coco_db_take`, by the clause's cell, under the barrier): a new walk that
+    takes one does the same.
+  - **A server that refuses a call ends the connection**: a host that goes on
+    after a rollback calls `zg_renew`, never `zg_rollback`, which dials again
+    -- once refused where the connection was lost under a commit, which may
+    have been made.
+  - Rows go NEWEST FIRST: the engine keeps its place in the predicate's index
+    from one deletion to the next, and the other way about it walks past all
+    that are left each time (ten thousand of twenty: 16 s, 0.1).
+  - Two rows of one ordinal, which two sessions gave at one moment, stand by
+    their ids: **a new reader of rows sorts by (ordinal, id)**.
+  - **A server's procedures are to be this release's** (`make schema`, a
+    restart): `coco_zg_probe` asks once a process, says so of an older one
+    and writes to it the old way (`coco_zg_sync_whole`).
+  The rows of clauses that went stay dead till a vacuum, and a predicate's
+  first call walks its dead rows at ~0.2 us each. `garbage_collect/0` is
+  unrelated: it compacts this process's cell array, not the disk. **A green
+  task's write is its own transaction** (3.63.1): a worker that is not the
+  connection's owner has no turn and commits each change where it is made.
+  Where nothing but assertz's has touched a predicate since its rows were
+  read or written (`coco_zg_rows`), a sync looks at the clauses after them
+  alone. **Nothing flushes the owner's whole dirty list mid-turn**:
   a fetch writes only the predicate it reads, `warm` nothing -- through
   3.63.0 each wrote every predicate the turn had changed into the owner's
   open transaction, the rows it deleted stayed locked to the turn's
@@ -1413,8 +1502,10 @@ expansion can be read.
   runs of a host and its tasks writing one predicate). **What changes rows
   outside the hooks moves `zg_unsure`** (client/zigurat.c: a rollback, a
   failed commit, `zg_unsettle` -- zigurat_call/2's procedure): a new
-  writer of rows there calls `zg_unsettle`, or a worker's next write
-  appends to rows that are not the ones it believes.
+  writer of rows there calls `zg_unsettle` and, where it takes clause rows,
+  is named in `coco_zg_called`, or a sync believes rows that are gone
+  (`coco_zg_look_again` asks which are there still) -- and no other: a call
+  that takes none and is counted hides that another session was first.
 * **The first call of a big predicate under `--embed` is a fetch of all
   its clauses**, ~12 k instructions a clause after 1.13.7 (the row walk
   6 k, the parse 4 k): 30-60 ms for a lesson predicate of 10-30 k
@@ -5292,10 +5383,10 @@ a session must keep:
   context(Name/Arity, Why))` from it, or `resource_error(memory)`. **A new
   caller of `coco_pred_ensure` reads its 0**: it raises through
   `coco_fetch_error`, or answers -1 to a caller that does. **A new writer
-  refuses before it touches the predicate**: the backend writes a predicate
-  back whole, and through 2.11.0 a write over a partial read deleted the
-  unread rows from the database (an outside review's finding, reproduced on
-  the server).
+  refuses before it touches the predicate**: the backend wrote a predicate
+  back whole (through 4.2.1), and through 2.11.0 a write over a partial read
+  deleted the unread rows from the database (an outside review's finding,
+  reproduced on the server).
 * **A fetch's rows are the database's, whatever the store's mute** (3.82.1,
   `coco_assert_stored`: the store unmuted around each row, `muted` and
   `ownload`): a predicate first read by a directive of a muted load -- the
@@ -5993,14 +6084,17 @@ a session must keep:
   now keeps a session PER THREAD per connection (a registry keyed by the
   connection in a thread-local, freed by a pthread key's destructor on
   the exiting thread, where the rollback belongs; `zg_close` frees the
-  caller's). A thread that is not the connection's OWNER (`zg_owns`,
-  true for every socket handle) never batches: its write syncs the
+  caller's). A thread that is not the connection's OWNER (`zg_owns`)
+  never batches: its write syncs the
   predicate in the hook and commits its own session there
   (`lib/zigurat-kb.cicili`), and it never flushes the owner's dirty
-  list; the owner's batching is unchanged. A green task may now fetch
-  AND write under `--embed`; the server arrangement's socket is still
-  one connection for all threads, and a task's write through it is
-  untested. No table reclamation
+  list; the owner's batching is unchanged. **So it is over a server's
+  connection** (4.3.0; through 4.2.1 every thread was the owner of a
+  socket, and all of them shared it and its transaction): a thread that
+  did not dial it dials one of its own at its first use (`peer_of`, the
+  macro HERE in client/zigurat.c, once `coco_zg_attach` has said
+  `zg_each_thread`: a C program's connection is its threads' to share), so
+  **a new verb of the client's begins with HERE(c)**. No table reclamation
   (`tshared`) or store compaction (`st->machines`) runs while a world
   does. THE QUANTUM: the run sets `max_steps` to the task's steps +
   10,000; `coco_limit_go`'s GREENQ branch sets GSTOP, flushes the

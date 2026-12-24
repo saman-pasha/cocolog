@@ -93,8 +93,8 @@ two_spellings(D, _) :-
 
 %% A MODULE'S CLAUSES ARE NOT THE PROGRAM'S, AND THE STORE MUST NOT WRITE THEM.
 %%
-%% The backend rewrites a dirty predicate WHOLESALE -- every row of it
-%% forgotten and every clause the store holds sent back -- and the store holds
+%% The backend writes every clause of a changed predicate that has no row (and
+%% through 4.2.1 all of them, every row forgotten first), and the store holds
 %% a library's clauses beside the program's the moment anything asserts into a
 %% name a library defines. So one `assertz(member(foo,[a]))' used to put THREE
 %% rows in the knowledge base: the program's clause and both of

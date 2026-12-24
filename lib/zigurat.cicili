@@ -87,6 +87,8 @@
      (decl) (func zg_reopen ((zg_conn * c) (const char * host)
                              (const char * service) (int timeout_seconds))
                   (out int))
+     ;; a rollback, or the next connection where a refusal ended this one
+     (decl) (func zg_renew ((zg_conn * c)) (out int))
      ;; Makes this connection take turns with every other process using the
      ;; same file, so that no two of them are inside ZiguratIP's storage engine
      ;; at once. The reason it has to exist is in client/zigurat.h.
@@ -104,6 +106,10 @@
      (decl) (func zg_call_send ((zg_conn * c) (const char * procedure)) (out int))
      (decl) (func zg_call_wait ((zg_conn * c) (const char * procedure)) (out int))
      (decl) (func zg_owns ((zg_conn * c)) (out int))
+     (decl) (func zg_each_thread ((zg_conn * c)))
+     ;; what a thread that is not the owner has called and not committed
+     (decl) (func zg_owe ((zg_conn * c)))
+     (decl) (func zg_owed ((zg_conn * c)) (out int))
      (decl) (func zg_auto_commit ((zg_conn * c) (int on)) (out int))
      (decl) (func zg_set_commit_each ((zg_conn * c) (int on)))
      (decl) (func zg_commit_each ((zg_conn * c)) (out int))
@@ -114,6 +120,7 @@
      ;; rollback, failed commit and zg_unsettle moves it (client/zigurat.h)
      (decl) (func zg_unsure ((zg_conn * c)) (out u32))
      (decl) (func zg_unsettle ((zg_conn * c)))
+     (decl) (func zg_bar ((zg_conn * c) (const char * why)))
      (decl) (func zg_result ((zg_conn * c) (zg_result_t * out)) (out int))
      (decl) (func zg_columns ((zg_conn * c) (char * out) (size_t outcap)) (out int))
      (decl) (func zg_drain ((zg_conn * c) (unsigned row_fields)) (out int))

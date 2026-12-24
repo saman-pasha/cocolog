@@ -63,6 +63,14 @@
 %%     max_keep_alive(N)  requests one connection may make (default 100)
 %%     keep_alive_timeout(Ms)  idle wait for the next request  (default 2000)
 %%     page_limit(N)      inferences ONE page may spend    (default 1000000)
+%%     again(N)           times a page is run again, its writes rolled back,
+%%                        where another request took a fact it took: see TWO
+%%                        REQUESTS THAT TAKE ONE FACT below (default 3 for GET
+%%                        and HEAD, 0 for any other method; never in a green
+%%                        pool, nor for a request that asks for a websocket).
+%%                        What the page has committed for itself by then stands
+%%                        and is done again: give 0, or leave the commit to the
+%%                        server
 %%     max_file(Bytes)    larger is 413, not a slow 200  (default 1 MiB)
 %%     max_request(Bytes) larger is refused              (default 64 KiB)
 %%     read_timeout(Ms)   per read while a request arrives    (default 5000)
@@ -268,10 +276,9 @@
 %% port 80.
 %%
 %% WHAT IT IS NOT: there is no chunked encoding (library(http) refuses it
-%% on the way in too). And it is still one connection at a time,
-%% which is the honest shape for a server whose pages share one knowledge
-%% base: two requests mutating the same store concurrently is a question
-%% this file does not get to answer on its own.
+%% on the way in too). And it answers one connection at a time unless
+%% concurrency(thread(N)) or concurrency(green(N)) says otherwise; of two
+%% requests that then take one fact, the second is again(N)'s, above.
 
 %% BOTH HALVES ARE LOADABLE MODULES NOW. library(tcp) used to be compiled
 %% into the binary and always present; it lives in modules/tcp and is asked
@@ -604,12 +611,11 @@ httpd_accept_loop(_, _, _, _).
 %% what makes a pooled server correct at all. A worker's goal runs for the
 %% life of the server, and a store CACHES: the first time a proof asks for
 %% `visit/1' the store fetches its clauses, marks the predicate loaded and
-%% never asks again. Two workers each answering a write then hold two
-%% divergent pictures of the same predicate, and the Zigurat backend
-%% flushes a dirty predicate WHOLESALE -- so the second worker's commit
-%% writes its own stale copy over the first's row. MEASURED, before this:
-%% three sequential POSTs through a pool of three left TWO facts in the
-%% database, reproducibly, with no concurrency involved at all.
+%% never asks again. Two workers that each answer a write then hold two
+%% divergent pictures of the same predicate: what one's visitor wrote the
+%% other's never sees. (Through 4.2.1 the second's commit wrote its stale copy
+%% over the first's row as well: three POSTs one after another through a pool
+%% of three left TWO facts in the database.)
 %%
 %% `run_isolated/2' is library(thread)'s name for what a thread already
 %% does -- a fresh machine, a fresh store, a fresh connection through
@@ -787,8 +793,63 @@ httpd_settle(ok) :-
     !,
     nb_setval('$httpd_kept', true),
     ( catch(zigurat_commit, _, fail) -> true ; catch(zigurat_rollback, _, true) ).
-httpd_settle(ok)    :- httpd_commit(_).
+httpd_settle(ok) :-
+    httpd_commit(Kept),
+    ( Kept = refused(E) -> httpd_refused(E) ; true ).
 httpd_settle(broke) :- catch(( zigurat_rollback, zigurat_auto_commit(false) ), _, true).
+
+%% httpd_answered(+Options, +Request, +Extra, -Out) is det.
+%% The bytes that answer Request, its writes committed.
+%%
+%% TWO REQUESTS THAT TAKE ONE FACT, AND THE SECOND IS MADE AGAIN (4.3.0). A page
+%% that adds one to a count goes by the count it read; where another request's
+%% page has changed it since, nothing of this one can be committed (the ball is
+%% permission_error(commit, predicate, count/1)). It is rolled back and the page
+%% runs again, on what is there now, as often as again(N) says. GET AND HEAD ARE
+%% RUN AGAIN WITHOUT BEING TOLD TO, three times: whoever stands between a visitor
+%% and this server may send them twice as it is. Any other method's page may have
+%% done what no rollback takes back -- library(outbox) is for that -- and is
+%% answered 503 unless again(N) is given, for the visitor to ask again. What the
+%% page committed for itself (zigurat_commit/0) no rollback takes back either:
+%% a page that does so is to have again(0). Through
+%% 4.2.1 both were answered 200, and the count was one short, or was two counts.
+%%
+%% NOT IN A GREEN POOL, where each thing a page wrote before is committed
+%% already: it is run once. (Nor does a request there set a global: that is a
+%% write of the world's one store, and stops every other request to make it.)
+httpd_answered(Options, Request, Extra, Out) :-
+    httpd_option(settled(no), Options, yes),
+    !,
+    httpd_answer(Options, Request, Extra, Out).
+httpd_answered(Options, Request, Extra, Out) :-
+    httpd_agains(Options, Request, T),
+    httpd_answered(T, Options, Request, Extra, Out).
+
+httpd_answered(T, Options, Request, Extra, Out) :-
+    httpd_answer(Options, Request, Extra, Out0),
+    httpd_commit(Kept),
+    (   T > 0,
+        Kept = refused(E),
+        httpd_lost(E)
+    ->  T1 is T - 1,
+        httpd_answered(T1, Options, Request, Extra, Out)
+    ;   httpd_kept(Kept, Request, Extra, Out0, Out)
+    ).
+
+httpd_agains(Options, _, T) :-
+    memberchk(again(T), Options),
+    !.
+httpd_agains(_, request(Method, _, _, _, _, _), 3) :-
+    httpd_reads(Method),
+    !.
+httpd_agains(_, _, 0).
+
+%% whether Ball says that another session was first
+httpd_lost(Ball) :-
+    nonvar(Ball),
+    Ball = error(Formal, _),
+    nonvar(Formal),
+    Formal = permission_error(commit, predicate, _).
 
 %% A REQUEST IS COMMITTED BEFORE IT IS ANSWERED (4.2.0), in a pool's worker as
 %% in the single-threaded loop: the reply says that what it wrote is kept, so
@@ -797,31 +858,27 @@ httpd_settle(broke) :- catch(( zigurat_rollback, zigurat_auto_commit(false) ), _
 %% Through 4.1.1 the page's 200 was on its way before anybody asked, the
 %% refusal was dropped, and an order that was in no store had been confirmed.
 %% Not in a green pool, whose tasks commit each write as they make it.
-httpd_kept(Options, _, _, Out, Out) :-
-    httpd_option(settled(no), Options, yes),
-    !.
-httpd_kept(_, Request, Extra, Out0, Out) :-
-    httpd_commit(Kept),
-    nb_setval('$httpd_kept', Kept),
-    (   Kept == true
-    ->  Out = Out0
-    ;   httpd_response(Request, 503, Extra, 'the server could not keep what this request wrote', Out)
-    ).
+httpd_kept(true, _, _, Out, Out) :-
+    nb_setval('$httpd_kept', true).
+httpd_kept(refused(E), Request, Extra, _, Out) :-
+    nb_setval('$httpd_kept', false),
+    httpd_refused(E),
+    httpd_response(Request, 503, Extra, 'the server could not keep what this request wrote', Out).
 
-%% true, or false for a commit that was refused; and true where there is no
+%% true, or refused(Ball) for a commit that was; and true where there is no
 %% transaction to commit, under --local and --http
 httpd_commit(Kept) :-
     catch(zigurat_commit, E, true),
     (   var(E)
     ->  Kept = true
     ;   catch(zigurat_transaction_id(_), _, fail)
-    ->  httpd_refused(E),
-        catch(zigurat_rollback, _, true),
-        Kept = false
+    ->  catch(zigurat_rollback, _, true),
+        Kept = refused(E)
     ;   Kept = true
     ),
     catch(zigurat_auto_commit(false), _, true).
 
+%% every refusal that nothing is made again for has its line
 httpd_refused(E) :-
     (   nonvar(E), E = error(cocolog_error(Why), _) -> true ; Why = E ),
     catch(format(user_error, "httpd: a request's writes were refused and rolled back: ~w~n", [Why]), _, true).
@@ -881,8 +938,7 @@ httpd_conversation(C, Options, MR, RT, Buffered, N) :-
             %% last thing said on it as HTTP.
             httpd_route(Options, Identified, Reply),
             httpd_upgrade(C, Options, Identified, Rest, Reply)
-        ;   httpd_answer(Options, Identified, Extra, Out0),
-            httpd_kept(Options, Identified, Extra, Out0, Out),
+        ;   httpd_answered(Options, Identified, Extra, Out),
             httpd_sock_write(C, Out),
             (   Keep == keep
             ->  httpd_option(keep_alive_timeout(KT), Options, 2000),
@@ -965,17 +1021,30 @@ httpd_connection_is(Request, Token) :-
 %% AND IT IS ONE TRANSACTION, as a connection always is here: what a
 %% session writes is committed when it ends. A session that wants its
 %% writes seen sooner commits them itself (zigurat_commit/0).
-httpd_upgrade(C, _, Request, Rest, websocket(Goal)) :- !,
-    nb_setval('$httpd_kept', true),
+%% A page that answers such a request with an ordinary reply is run once, as
+%% one that takes the connection is
+httpd_upgrade(C, Options, Request, Rest, websocket(Goal)) :- !,
+    httpd_session(Options),
     ws_accept(C, Request, Rest, Goal, []).
-httpd_upgrade(C, _, Request, Rest, websocket(Goal, WOptions)) :- !,
-    nb_setval('$httpd_kept', true),
+httpd_upgrade(C, Options, Request, Rest, websocket(Goal, WOptions)) :- !,
+    httpd_session(Options),
     ws_accept(C, Request, Rest, Goal, WOptions).
 httpd_upgrade(C, Options, Request, _, Reply) :-
     httpd_plain_reply(Reply, reply(S, Hs, Body)),
     http_response(S, ['Connection'-close|Hs], Body, Out0),
-    httpd_kept(Options, Request, ['Connection'-close], Out0, Out),
+    (   httpd_option(settled(no), Options, yes)
+    ->  Out = Out0
+    ;   httpd_commit(Kept),
+        httpd_kept(Kept, Request, ['Connection'-close], Out0, Out)
+    ),
     httpd_sock_write(C, Out).
+
+%% what the session writes is to be settled when it ends
+httpd_session(Options) :-
+    (   httpd_option(settled(no), Options, yes)
+    ->  true
+    ;   nb_setval('$httpd_kept', true)
+    ).
 
 %% A websocket answer to a request that did not ask to upgrade is 426, the
 %% status that says which protocol the path wants -- and not a failure the
@@ -1072,8 +1141,13 @@ httpd_route(Options, Request, Reply) :-
     httpd_option(page_limit(Limit), Options, 1000000),
     Request = request(_, Path, _, _, _, _),
     catch(call_limited(httpd_page(Path, Request, R), Limit, Spent),
-          _,
-          ( R = reply(500, [], 'page raised'), Spent = true )),
+          Ball,
+          ( (   httpd_lost(Ball)
+            ->  R = reply(503, [], 'another request was first'),
+                ( httpd_option(settled(no), Options, yes) -> httpd_refused(Ball) ; true )
+            ;   R = reply(500, [], 'page raised')
+            ),
+            Spent = true )),
     !,
     (   Spent == inference_limit_exceeded
     ->  Reply = reply(500, [], 'page exceeded its inference limit')

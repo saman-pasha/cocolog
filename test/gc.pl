@@ -24,9 +24,10 @@
 %% * under `--embed' what was written through reads back from a second
 %%   process after one, and so does a retract; the same on the wire, when
 %%   there is a server;
-%% * a writing process REWRITES the whole predicate it touches, so an
-%%   unvacuumed store grows with every one of them and a vacuumed one does
-%%   not grow at all -- and the compaction above is this process's array
+%% * a clause that a writing process takes leaves its row dead (and through
+%%   4.2.1 every row of the predicate it touched), so an unvacuumed store
+%%   grows with every one of them and a vacuumed one does not grow at all
+%%   -- and the compaction above is this process's array
 %%   and not the store on disk, which is the distinction that cost
 %%   cicili-lang a cache;
 %% * the write itself WAS quadratic in the rows one process writes, and is
@@ -204,11 +205,12 @@ wire :-
 
 %% THE COMPACTION EVERYWHERE ABOVE IS THIS PROCESS'S CELL ARRAY, NOT THE
 %% STORE ON DISK -- a distinction cicili-lang lost, and gave up a C++ header
-%% cache over what one command takes back. The Zigurat backend flushes a
-%% dirty predicate WHOLESALE, so one assertz copies every row that predicate
-%% already held (~360 bytes of new store per EXISTING row) and the old rows
-%% stay dead: every process pays it again, an unvacuumed store grows without
-%% bound, and each build is slower than the one before.
+%% cache over what one command takes back. Through 4.2.1 the Zigurat backend
+%% flushed a dirty predicate WHOLESALE, so one assertz copied every row that
+%% predicate already held (~360 bytes of new store per EXISTING row) and the
+%% old rows stayed dead: every process paid it again, an unvacuumed store grew
+%% without bound, and each build was slower than the one before. Since 4.3.0 a
+%% commit leaves dead the rows of the clauses it took, and no others.
 %%
 %% What no vacuum took back was the write ITSELF, which was quadratic in the
 %% rows one process writes -- 16 000 rows 0.53 s and 128 000 26.9 s on the
@@ -302,7 +304,9 @@ write_shape(D) :-
           'inside the ceiling').
 
 %% THE VACUUM, which is the whole of the growth. Two stores seeded alike and
-%% written by the same processes, one vacuumed after each: the unvacuumed one
+%% written by the same processes, each of which takes every row and puts it
+%% back (one that adds a fact writes one row since 4.3.0, and nothing grows
+%% that could be seen), one vacuumed after each: the unvacuumed one
 %% grows every time and the vacuumed one does not grow at all. Its file does
 %% not SHRINK below its high-water mark and does not need to -- the space is
 %% reused, which is what `does not grow' is measuring.
@@ -311,7 +315,7 @@ vacuum_bounds(D, Counter) :-
     rows_fixture(D, '/rows2k.pl', 2000, FS),
     atom_concat(D, '/one.pl', F1),
     fixture(F1, [':- dynamic gc_w/3.',
-                 'main :- assertz(gc_w(999999, 1, payload)), write(wrote), nl.']),
+                 'main :- findall(gc_w(A, B, C), retract(gc_w(A, B, C)), L), forall(member(F, L), assertz(F)), assertz(gc_w(999999, 1, payload)), write(wrote), nl.']),
     write_run(SP, FS, _, _), write_run(SV, FS, _, _),
     write_run(SP, F1, _, _),
     write_run(SV, F1, _, _), vacuum_store(SV),
@@ -339,10 +343,10 @@ compaction_is_not_the_disk(D) :-
     rows_fixture(D, '/rows2kb.pl', 2000, FS),
     atom_concat(D, '/plainone.pl', FP),
     fixture(FP, [':- dynamic gc_w/3.',
-                 'main :- assertz(gc_w(42, 1, payload)), write(wrote), nl.']),
+                 'main :- findall(gc_w(A, B, C), retract(gc_w(A, B, C)), L), forall(member(F, L), assertz(F)), assertz(gc_w(42, 1, payload)), write(wrote), nl.']),
     atom_concat(D, '/gcone.pl', FG),
     fixture(FG, [':- dynamic gc_w/3.',
-                 'main :- assertz(gc_w(42, 1, payload)), garbage_collect, statistics(compactions, K), write(k(K)), nl.']),
+                 'main :- findall(gc_w(A, B, C), retract(gc_w(A, B, C)), L), forall(member(F, L), assertz(F)), assertz(gc_w(42, 1, payload)), statistics(compactions, K0), garbage_collect, statistics(compactions, K), D is K - K0, write(k(D)), nl.']),
     write_run(SN, FS, _, _), write_run(SG, FS, _, _),
     store_bytes(SN, N7), store_bytes(SG, G7),
     write_run(SN, FP, _, _), write_run(SG, FG, _, Last7),

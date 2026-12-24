@@ -5,8 +5,8 @@ again rather than to look finished.
 
 ## Done and tested
 
-`make test` ends `red: 0` over **80 case lines** — seven `.cicili` binaries
-and seventy-three Prolog scripts, each line with its seconds. The database
+`make test` ends `red: 0` over **81 case lines** — seven `.cicili` binaries
+and seventy-four Prolog scripts, each line with its seconds. The database
 suites **skip** rather than fail when there is no server, because "no server
 here" and "the backend is wrong" are different findings, so **count the
 SKIPs**: `red: 0` is printed over a run where nothing happened just as
@@ -84,6 +84,7 @@ happily as over a real one.
 | `test/store-kill.pl` | a cocolog killed in the middle of a write leaves a store the next one MENDS (4.0.2, ZiguratIP 1.0.6): seven kinds of work -- asserts with a retract, a consult that changes, drops and adds clauses, a forget, a vacuum, a machine's turn, a machine started, an assert that makes a page -- each run again and again and ended by `test/cut.c`, a preload, at a chosen write into the store (a hundred spread over all it makes, every other one with half of it made; for the page, wherever a file grows or is cut back), and sixty consults killed by the shell at any moment: after each the next cocolog's dump is the one of before or of after to the byte, every predicate and every machine reads by its name as it does there, a vacuum changes neither, and the store takes a write and gives it back. Six of the seven kinds are red on 4.0.1. The preload interposes glibc, so those sections skip by name on a Mac |
 | `test/rollback.pl` | what a rollback takes from the store it takes from the PROGRAM, and leaves its text as it was (4.2.1), 450 random changes at a time held to a model; a `run_isolated/2` has a transaction of its own; and over a disk that refuses a commit (test/cut.c), the dispatcher's next round, the visitor's 503 and the next one's 200 (4.2.0), a HEAD's with no body |
 | `test/turns.pl` | a suspended machine's turns answer what `run` answers, whatever `--steps` is, with a `findall/3`, a `forall/2`, an `aggregate_all/3`, a `with_output_to/2` or a fenced goal in them, and write once (4.2.1) |
+| `test/writers.pl` | several sessions that write one predicate at the same moment, over an embedded store and a server (4.3.0): a hundred facts are a hundred, forty jobs are done once each, a counter counts every one, forty visitors' orders are there; a commit that another session was before is refused by name and held until the rollback, and its turn is made again; the clauses' order is a model's; a file consulted again writes the clauses that changed |
 | `test/standby.pl` | an embedded store and its standby in step at every commit (3.82.0), the takeover, the refusals; two threads that write at once (4.2.1) |
 
 ### The suite is Prolog files now, one process a case, and no shell at all
@@ -28317,3 +28318,148 @@ double each other's rows (NOTDONE.md). It is as old as the backend.
 
 CHECKED. test/rollback.pl has 108 checks, some forty of them red on 4.2.0; test/turns.pl is new,
 70; one section each of test/standby.pl and test/zigurat-lib.pl.
+
+## Two sessions that write one predicate (4.3.0)
+
+**WHAT WAS WRONG.** A session wrote a predicate back WHOLE: every row of its name deleted, and
+every clause this session held written again. Two sessions that changed one at the same moment
+each did so from a copy of its own, and the last to commit won. Two that each added a line to
+an order book: one line was gone. Two that each took a job from a queue: both had the same
+job, and a job taken came back. Now and then both sets of rows stood, each clause twice. No
+error was said. It is as old as the backend, and it is why the suite's threads each wrote a
+predicate of their own.
+
+**HOW A COMMIT WRITES NOW** (lib/zigurat-kb.cicili, `writing a predicate back, a row at a
+time'). A session keeps, for each clause it read or wrote, which row holds it. A commit
+deletes, by its number, each row whose clause went, and writes each clause that has no row. A
+row it never read is another session's, and stays. So what two sessions add, both stand; and a
+job is one session's:
+
+    error(permission_error(commit, predicate, job/1),
+          context(zigurat:zigurat_commit/0, 'another session changed job/1 since it was read'))
+
+is what the second gets whose row the first has taken. One that takes a row another has in
+hand waits for that one's end first. Nothing of the refused turn is kept, whatever refused it,
+and it is made again after `zigurat_rollback`, which reads what the turn had changed as it is
+now (SKILL.md has the four lines). A thread's connection writes each change where it is made
+and commits with its commit, so there it is `retract/1` that raises, before the program has
+acted on what it took.
+
+- `cocolog step`, `work` and `swarm`: such a turn is LOST -- `step` leaves the machine where the
+  last turn left it, and `work` and `swarm` make the turn again. A program that commits or rolls
+  back for itself in its turn keeps its machine: it is claimed again after the rollback, before
+  the goal goes on, and handed back where the turn is given up. A worker whose machine another
+  one holds to the end says so and exits 1.
+- `library(httpd)` runs a page again, three times for a GET or a HEAD and never for anything
+  else, unless `again(N)` says how often: a page that sent a letter would send it twice. Then
+  the answer is 503. Through 4.2.1 it was 200 over what was lost.
+- A clause that is taken and put back in one turn (`retract(token), ..., assertz(token)`) is
+  written again, so that of two sessions that do so at once one is told.
+- **A FILE THAT SEVERAL SESSIONS CONSULT** is there once. Its clauses are held against the rows
+  as they are at the commit, by what they say, whoever wrote them: a clause that is there is
+  written by nobody, one that every one of them drops refuses nobody, and one that another
+  session took meanwhile the file says again -- unless a goal of this one's took it as well:
+  what a goal took is taken, and one of the two is told, whatever a file says after it. The rows
+  are looked at once the file is read, before the program's own goals.
+- `abolish/1` takes the clauses this session has read, is refused like retract/1 where another
+  took one of them, and leaves what others have added.
+
+**THE ORDER.** `assertz/1` puts a clause after every one there is, whoever added it and however
+long ago this session read the predicate, and `asserta/1` before them, also where this session
+read none: a row's number says so (`cocolog::add_clause`). What two sessions put between the
+same two clauses stands by the rows' numbers, for every reader of this release: another
+process, `copy`, `dump`, and a server's page. The last
+clause of single-sided rules is one, and last, whoever gave the rules. A dump writes a
+clause's place and not its number, so that two stores of one state still write the same bytes.
+
+**WHAT IT COSTS.** A thousand facts with a commit after each: 37 s and 197 MB before, 0.2 s
+and 1.3 MB now, embedded; over the wire more than a minute, and 0.2 s. A file of ten thousand
+clauses consulted again with one changed: 0.24 s, 0.08 now. A process keeps 72 bytes a clause it
+has read.
+
+**WHAT ITS REVIEW FOUND.** Three readers who had not written it, and three more who tried to
+refute them: thirty-nine findings, every one upheld, many of them one fault met on several
+roads. Of this release's own first cut, cured before it was let out:
+
+- a clause taken and said again kept its row, gone or not: a commit that stood, and its clause
+  in no store;
+- any `zigurat_call/2,3` before a commit hid that another session had been there;
+- a predicate a rollback gives back out of memory -- a module's clauses among its rows, or a
+  library's name -- came back as it was before the turn, with the job another session had
+  taken, and the turn was refused for ever; so was a green task's, which has no rollback that
+  reads;
+- rules that a second session added stood behind the first one's last clause, where no call
+  came;
+- a clause a file came to say kept the row of the goal that had asserted it, and stayed when
+  the file said it no more;
+- a turn refused in the middle of its writes -- a lock's wait given up, a level that sees a row
+  moved -- could be committed in half;
+- over a server a refusal ends the connection, and the rollback that was to follow said `the
+  connection is closed`. It dials again, but for one lost under a commit, which may have been
+  made: that is said once;
+- two sessions that wait for each other: one is told to go back, and did so and took the same
+  row again before the other had woken, 65 times running. It gives way for a few milliseconds;
+- `work` counted a turn that met another's as a lost connection, and gave up after forty-one in
+  its life, with exit 0 and `nothing left to do`;
+- library(httpd)'s green pool: a write that was refused left the page's request answered twice.
+
+And older than it, met on the way:
+
+- **green tasks that retract from one predicate took one clause twice, and crashed** (4.2.1:
+  seven of twelve runs): the walk chose its clause, waited for the others to stand still, and
+  took whatever stood in that place by then. It finds the clause again once they do
+  (`coco_db_from`). `once(retract(job(J)))` in four tasks gives each job to one of them, as
+  swipl's threads do.
+- **every thread of a green world shared the one connection to a server**, and with it one
+  transaction and one place in the protocol. A thread that did not open the connection dials
+  one of its own at its first use.
+- a green task's commit wrote what its host had changed and not committed yet: a retract the
+  host then rolled back had been made. A task of another worker than the host's own writes its
+  own change and leaves the host's to the host, a file it consults among them.
+- a machine's turn was written a change at a time where its load had attached it to the
+  knowledge base again: the turn's batch was lost there.
+
+**AND A SECOND TIME**, three readers over the cured release with programs drawn at random of
+their own: twenty-four findings, seventeen of them faults, four of the documents, three small.
+The ones that lost or doubled something:
+
+- one unchanged file consulted by two sessions stood in the store twice (the first cut matched a
+  file's clauses in its own memory alone), and two processes that ran one edited file at the same
+  moment were refused over `$defs:HASH`, a fact of cocolog's own;
+- after a commit that was refused, a green task's next write committed what the refused turn had
+  done, and nothing could take it back; and a host's `zigurat_rollback` beside a task that writes
+  let some of what it was taking back be committed on the way (4.2.1 too);
+- `abolish/1` took rows of other sessions that this one had never read;
+- a machine whose program rolled back for itself was given away with the rollback: under `swarm`
+  a second worker ran the whole of it as well (4.2.1 too), and one whose program had committed
+  first stayed claimed for ever, exit 0;
+- over a server, a worker whose turn met a deadlock or gave up a wait never committed again;
+- what a task did by `outbox_put/2,3` or `zigurat_call/2,3` went with its connection unless the
+  task committed it. It is committed as the task ends, and rolled back where the task failed or
+  raised.
+
+The rest: a store compacted between a consult and its commit wrote the file's rows anew; two
+sessions that each gave a rule to a store of 4.2.1's were refused over the hidden last clause; a
+file read again under an open walk lost sight of its neighbours' rows; a session that emptied a
+predicate of its rules took the last clause from under another's; and a toplevel whose
+connection was cut under a commit lost the next goal's writes too.
+
+**AFTER AN UPDATE, `make schema` AND A RESTART OF THE SERVER**: four procedures are new
+(`cocolog::clause_rows`, `forget_rows`, `add_clause` and `undeclare`), and the page of `--http`.
+A server without them is written the old way, and stderr says so once. **And every cocolog that
+uses one server is updated together**: a clause put between two others may have the first one's
+number, and 4.2.1 reads such two in any order. The way back to an older release is `cocolog
+dump` here and `restore` there.
+
+**WHAT IT DOES NOT DO** (NOTDONE.md): two sessions that both assert one fact leave it there
+twice, and a session goes on with the predicate it read until a turn of its own that changed it
+is rolled back.
+
+CHECKED. test/writers.pl is new, 178 checks over an embedded store and a server, and a section
+each of test/async.pl and test/store-lock.pl. Beside them 2 300 programs drawn at random, of
+forty steps each and held to a model, with nothing found at the end: the asserts, retracts,
+consults, abolishes, open walks, collections and rollbacks of one session beside others that do
+the same, embedded, over a server, and with a second process; and the models of the first
+review: a session that grows old beside others, with a module's clause among the rows, with
+green tasks, in a turn and in a thread. A memory checker over the ones that had found the most
+finds nothing. The engine's own instructions are 4.2.1's within 0.02 % (tools/flow/zero.sh).

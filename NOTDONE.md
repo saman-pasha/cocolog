@@ -156,20 +156,32 @@ that entry has the detail.
 - **The outbox's key is not UNIQUE** (3.82.0): two transactions that put one key
   at one moment both write it, in this release too. The vacuum does not count
   them, and `cocolog outbox` lists both.
-- **Two sessions that write one predicate at the same moment** (every release;
-  measured on 4.1.1, 4.2.0 and 4.2.1). A commit writes a predicate back WHOLE,
-  from the session's own copy, so of two whose copies are of the same moment one
-  takes the other's rows away, and the rows that neither saw go are there twice.
-  Forty visitors who each `assertz(order(N))` at once against
-  `concurrency(thread(4))` are all answered 200, and the store keeps 36 to 39 of
-  the orders in 1 300 to 3 000 rows; two threads that commit twelve facts each
-  leave twelve or thirteen. One session at a time is right, and so are sessions
-  that write different predicates, and tasks of one green world whose writes are
-  assertz/1 alone (they write their own rows, 3.63.1). Until it is cured: one
-  writer a predicate -- a server that takes one request at a time, or a predicate
-  a session -- or `zigurat_call/2,3` of a procedure, which writes one row. The
-  cure is for a clause to know its row, a commit to delete and insert what it
-  changed alone, and one whose row another session took to be refused.
+- **What two sessions both ADD is there twice** (4.3.0). A commit is refused where
+  another session took a clause this one takes. Nothing is refused for a clause
+  that is not there: two sessions that each look for `seen(x)`, find none and
+  assert it leave two, and so do two processes that consult one file for the
+  first time at the same moment (each finds the other's clauses only once they
+  are committed). There is no key to say that a fact is to be
+  there once. Where that matters, take a fact that is there -- `retract(turn(N))`,
+  then `assertz(turn(N1))` beside the rest -- and the second is refused.
+- **A session reads a predicate once** and does not see what others commit to it
+  afterwards, until a turn of its own that changed it is rolled back: a thread's
+  run and a pool's request read it anew each time. What it writes is right all
+  the same: it touches no row it has not read, and what it adds with assertz/1
+  or asserta/1 goes past what others have added. A clause put BETWEEN two, as a
+  file read again puts one, goes between the two it read.
+- **Every N-th green task writes in its host's transaction** (2.9.1): the tasks
+  of worker 0 run on the host's thread, and a session is a thread's. What such a
+  task writes is committed with the host's next commit, where any other task's is
+  committed as it is written, and which of them it is depends on the number of
+  workers. A program whose tasks write is to commit after async_run/1.
+- **A green task's consult is written a clause at a time** (4.3.0): a task has no
+  transaction, so each clause of the file is taken and given again in its own, and
+  another session that retracts one meanwhile is refused where the text has not
+  changed. Consult before async_run/1, or in a thread.
+- **abolish/1 and a clause another session adds** (4.3.0): it takes the clauses
+  this session read and withdraws the declaration. What others have added since
+  stays, and is a predicate again for whoever reads it.
 - **What a file's load changed is no part of the turn** (4.2.1): a program that
   consults a file and rolls back has the file's clauses still, and they come to
   the store with its next commit. So do flags and nb_setval/2's globals stay,

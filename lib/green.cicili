@@ -148,7 +148,10 @@
     (member int           made)
     (member coco_machine * m)
     (member coco_engine *  e)
-    (member coco_store *   st))
+    (member coco_store *   st)
+    ;; it called a procedure of its own on a worker whose transaction is not
+    ;; the host's (4.3.0, `coco_g_settle')
+    (member int            called))
 
   (struct green_chan
     (member int    size)               ; 0 is a rendezvous
@@ -323,6 +326,8 @@
   (thread-local) (var green_world * green_now)
   (thread-local) (var green_worker * green_me)
   (thread-local) (var int green_in_write . 0)
+  ;; the writes there have been, of every world of the process
+  (static) (var u64 green_writes)
 
   ;;; ---- text and status -------------------------------------------------
 
@@ -865,7 +870,12 @@
           (pthread_mutex_unlock (aof (-> green_now lock))))
         (if acked (coco_g_sync_here)))
         (set green_in_write 1)
+        (code "__atomic_add_fetch(&green_writes, 1, __ATOMIC_RELAXED)")
         (return 1))
+
+  ;;; WHICH WRITE THIS THREAD IS IN (4.3.0), for the one that holds the
+  ;;; barrier: a number no write before it in the process had
+  (func coco_g_write_no () (out u64) (return (code "__atomic_load_n(&green_writes, __ATOMIC_RELAXED)")))
 
   (func coco_g_write_end () (out void)
         (if (== green_in_write 0) (return))
@@ -1049,6 +1059,39 @@
                   (block (set (-> w cursor) i) (return i)))))
           (return -1)))
 
+  ;;; WHAT A TASK'S OWN CALLS WROTE STANDS OR FALLS WITH THE TASK (4.3.0): a
+  ;;; zigurat_call/2,3's and an outbox_put/2,3's, on a worker whose
+  ;;; transaction is not the host's, are committed as the task's goal succeeds
+  ;;; and rolled back where it fails or raises, unless the task has said
+  ;;; zigurat_commit/0 or zigurat_rollback/0 itself. Through 4.2.1 they went
+  ;;; with the host's turn over a server and were lost in an embedded store;
+  ;;; and with a transaction a worker, in this release's first cut, they were
+  ;;; lost over both, with no error. The hook is lib/zigurat-kb.cicili's
+  ;;; (`coco_zg_task_ended'), nil where there is none
+  (static) (var func coco_g_settle_hook ((coco_store * st) (int ok) (char * why) (size_t cap)) (out int) . nil)
+  (func coco_g_settle_install ((func h ((coco_store * st) (int ok) (char * why) (size_t cap)) (out int)))
+        (set coco_g_settle_hook h))
+
+  ;; the task this thread runs has made such a call
+  (func coco_g_note_call ()
+        (if (and (!= green_now nil) (and (!= green_me nil) (>= (-> green_me cur) 0)))
+            (set ($ (nth (-> green_me cur) (-> green_now threads)) called) 1)))
+
+  ;; T's goal has ended, well where OK: nil, or the status of one whose calls
+  ;; could not be committed, which its awaiter raises
+  (static)
+  (func coco_g_settle ((green_thread * t) (int ok)) (out char *)
+        (let ((char why [256]) (coco_machine * m . #'(-> t m)))
+          (if (or (not (-> t called)) (== coco_g_settle_hook nil)) (return nil))
+          (set (-> t called) 0)
+          (set (nth 0 why) (cast char 0))
+          (if (coco_g_settle_hook (-> t st) ok why (sizeof why)) (return nil))
+          (let ((char msg [320]) (size_t mark . #'(-> m heap_len)) (char * text . nil))
+            (snprintf msg (sizeof msg) "zigurat: %s" why)
+            (set text (coco_g_error_text m (coco_make1 m "cocolog_error" (coco_new_atom m msg))))
+            (set (-> m heap_len) mark)
+            (return (? (== text nil) (coco-g-text memory) text)))))
+
   ;;; RUN ONE TASK FOR ONE QUANTUM. The engine's limit is not an error: the
   ;;; GREENQ path stopped it with GSTOP and its continuation is intact. On
   ;;; a real error the ball is the status; on a solution the goal as
@@ -1098,11 +1141,19 @@
                        (coco_g_finish wd t (coco-g-text memory))
                        (pthread_mutex_unlock (aof (-> wd lock)))
                        (return)))))
-            (let ((int rc . #'(coco_engine_next en)))
+            (let ((int rc . #'(coco_engine_next en)) (char * told . nil))
               ;; a task's goal answers once: what it left is cut, a cleanup
               ;; run with `!' (3.1.0) -- before the world's lock, which a
               ;; cleanup's own goals may want
               (if (== rc 1) (coco_engine_cut en))
+              ;; ...and with what its calls wrote decided, before the lock as
+              ;; well: a commit may wait. Where nothing answered it is asked
+              ;; below, as a task that blocks answers so too
+              (cond
+                ((!= (-> m oom) 0) (coco_g_settle t 0))
+                ((== (-> en halted) 1) (coco_g_text_free (coco_g_settle t 1)))
+                ((== rc 1) (set told (coco_g_settle t 1)))
+                ((and (< rc 0) (!= (-> en gstop) 1)) (coco_g_settle t 0)))
               (pthread_mutex_lock (aof (-> wd lock)))
               ;; A QUESTION THIS WORKER OWES ABOUT THE TASK IT RAN is
               ;; answered here, where the task stands still and before its
@@ -1152,7 +1203,7 @@
                     (set (-> t state) 0)
                     (set (-> t block) 0)))
                   ((== rc 1)
-                   (coco_g_finish wd t (coco_g_ok_text m (-> en query))))
+                   (coco_g_finish wd t (? (!= told nil) told (coco_g_ok_text m (-> en query)))))
                   ((== rc 0)
                    ;; A WAKER MAY HAVE GOT HERE BETWEEN THE BUILTIN'S
                    ;; UNLOCK AND THIS LOCK: it set resume_text, the state 0
@@ -1170,7 +1221,9 @@
                              ;; A BLOCK CAN LEAVE THE WORLD DEAD and no pick
                              ;; may find it: ask here too.
                              (coco_g_deadlock wd))))
-                       (coco_g_finish wd t (coco-g-text failed)))))
+                       (block
+                        (coco_g_settle t 0)
+                        (coco_g_finish wd t (coco-g-text failed))))))
                   (#t
                    (if (-> en has_ball)
                        (let ((coco_store * bst . #'(? (== (-> en ball_st) nil)

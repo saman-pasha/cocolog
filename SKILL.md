@@ -293,14 +293,37 @@ process and who else can see it.
   refused raises, and the store commits nothing more until you roll back: do
   the turn's work again from its start. The program's text is as it was: a fact
   of its file that a goal retracted is back. Flags and nb_setval/2's globals stay.
-- Two sessions that write the SAME predicate at the same moment lose and double
-  each other's facts: a commit writes the whole predicate. Give a predicate one
-  writer (a server that takes one request at a time, a predicate a worker).
+- Several sessions may write one predicate at the same moment: a commit writes
+  what the session changed, and facts that two add are both there. Where another
+  session has taken a clause that this one retracts, the commit is refused --
+  `retract/1` itself, in a thread -- with
+  `error(permission_error(commit, predicate, count/1), _)`. Roll back and make
+  the turn again, from the reading on:
+
+  ```prolog
+  again(G) :-                                  % again(add_one)
+      catch(( G -> zigurat_commit, R = done ; R = failed ),
+            error(permission_error(commit, predicate, _), _), R = lost),
+      ( R == done -> true ; zigurat_rollback, R == lost, again(G) ).
+  add_one :- retract(count(N)), N1 is N + 1, assertz(count(N1)).
+  ```
+
+  A server's page is made again for you (library(httpd)'s `again(N)`: 3 times for
+  GET, not at all for POST unless you say so), and so is a turn of `cocolog work`
+  (which commits where its budget ends, between a retract and its assertz too).
+  What a page or a turn has committed for itself by then stands, and is done
+  once more: leave the commit to the server or the worker, or give `again(0)`.
+  Two sessions that both find a fact absent and assert it leave two. A file that
+  several of them consult is there once, and says again what others took of it.
 - `run_isolated/2` has a transaction of its own: its failure takes back nothing
   of its caller's, and its commit keeps nothing of it.
-- A writing process rewrites the whole predicate and the old rows stay dead
-  until `vacuum`. A store that has grown slow wants a vacuum. Others may go on
-  using the server meanwhile: they wait for it, a fraction of a second.
+- A commit writes the clauses that changed, however many the predicate has. The
+  rows of those that went stay dead until `vacuum`: a store that has grown slow
+  wants one. Others may go on using the server meanwhile: they wait for it, a
+  fraction of a second. After an update of cocolog run `make schema` for its
+  server and start it again (cocolog says so as it connects to one that wants
+  it), and update every cocolog that uses it: one of 4.2.1 or before reads
+  clauses that 4.3.0 put between two others in the wrong order.
 - The first call of a predicate fetches all its clauses. A predicate the store
   cannot read raises `resource_error(knowledge_base)`, and so does a write it
   refuses, in `assertz/1`, `retract/1` and `retractall/1`, the program left

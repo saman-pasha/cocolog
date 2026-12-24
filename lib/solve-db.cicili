@@ -351,6 +351,25 @@
           (snprintf (-> st own_mod) (sizeof (-> st own_mod)) "%s" (? (== imp 3) "" home))
           (return -1)))
 
+  ;;; WHAT A WRITE THE KNOWLEDGE BASE REFUSED IS: resource_error
+  ;;; (knowledge_base), or, where another session took a clause that this
+  ;;; transaction meant to take (4.3.0, `wclash'), permission_error(commit,
+  ;;; predicate, PI) -- which a program can tell from every other, to roll back
+  ;;; and do its turn again. zigurat_commit/0 raises it too, where the writes
+  ;;; are kept until then
+  (static)
+  (func coco_refused_formal ((coco_engine * e)) (out size_t)
+        (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
+              (size_t pi . #'(-> st wclash)))
+          (set (-> st wclash) 0)
+          (if (or (== pi 0) (> pi (-> st npreds)))
+              (return (coco_make1 m "resource_error" (coco_new_atom m "knowledge_base"))))
+          (let ((size_t args [3]) (coco_pred * p . #'(aof (coco-pred-at (-> st predp) (- pi 1)))))
+            (set (nth 0 args) (coco_new_atom m "commit"))
+            (set (nth 1 args) (coco_new_atom m "predicate"))
+            (set (nth 2 args) (coco_indicator m (-> p name) (-> p arity)))
+            (return (coco_make m "permission_error" 3 args)))))
+
   (static)
   (func coco_assert_goal ((coco_engine * e) (size_t g) (int at_end)) (out int)
         (let ((coco_machine * m . #'(-> e m))
@@ -422,8 +441,7 @@
                    ;; the clause is not there. Through 3.62.5 the assert
                    ;; succeeded over it.
                    (if (!= (nth 0 ($ (cof (-> e st)) write_err)) (cast char 0))
-                       (return (coco_raise_ctx e (coco_make1 m "resource_error"
-                                                             (coco_new_atom m "knowledge_base"))
+                       (return (coco_raise_ctx e (coco_refused_formal e)
                                                (coco_ectx_pi m "system"
                                                              (coco_new_atom m (coco_atom_name m (coco_name_of m g)))
                                                              1
@@ -450,8 +468,7 @@
   (static)
   (func coco_db_refused_ball ((coco_engine * e)) (out size_t)
         (let ((coco_machine * m . #'(-> e m)))
-          (return (coco_make2 m "error"
-                              (coco_make1 m "resource_error" (coco_new_atom m "knowledge_base"))
+          (return (coco_make2 m "error" (coco_refused_formal e)
                               (coco_err_ctx e 0 ($ (cof (-> e st)) write_err))))))
 
   ;;; ...and thrown: 2 when a catcher took it, -1 when nothing did
@@ -645,19 +662,39 @@
         (return (? (== kpos 0) (coco_pred_next_clause st p key from)
                    (coco_pred_next_at st m p kpos key from))))
 
-  ;;; CLAUSE IX OF PI, which a rollback took under a walk of retract/1's: taken
-  ;;; out where it stands now. 1; 0 where it stands nowhere; 3 where the
-  ;;; knowledge base could not be read, or refused the write (`coco_db_from')
+  ;;; THE CLAUSE AT CELL (its key KEY) OF PI, which a rollback took under a
+  ;;; walk of retract/1's: taken out where it stands now. 1; 0 where it stands
+  ;;; nowhere; 3 where the knowledge base could not be read, or refused the
+  ;;; write (`coco_db_from')
   (weak) (cold)
-  (func coco_db_rolled ((coco_engine * e) (size_t pi) (size_t ix)) (out int)
+  (func coco_db_rolled ((coco_engine * e) (size_t pi) (size_t cell) (u64 key)) (out int)
         (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
               (size_t span . 0) (size_t at . 0))
           (with-green-write e
-            (set at (coco_pred_rolled_twin st m pi ix (aof span)))
+            (set at (coco_pred_rolled_twin st m pi cell key (aof span)))
             (if (== at (cast size_t -1))
                 (block (snprintf (-> st write_err) 256 "%s" (-> st fetch_err)) (return 3)))
             (if (>= at ($ (coco-pred-at (-> st predp) pi) nclauses)) (return 0))
             (if (== (coco_retract_at st m pi at span) -2) (return 3))
+            (coco_store_maybe_compact st m))
+          (return 1)))
+
+  ;;; ...and one that stands, which stood at IX: 0 where it stands no more. IT
+  ;;; IS FOUND AGAIN BY ITS CELL ONCE THE GREEN WORLD'S BARRIER IS HELD (4.3.0):
+  ;;; a worker that waits there lets the others' writes by, and any of them may
+  ;;; have moved it, or taken it. Through 4.2.1 what stood at IX by then was
+  ;;; taken: eight tasks that each say once(retract(job(X))) over four hundred
+  ;;; jobs did 560 (swipl's threads four hundred), a task took another's fact,
+  ;;; and past the last clause the write ended the process
+  (static)
+  (func coco_db_take ((coco_engine * e) (size_t pi) (size_t ix) (size_t cell) (size_t span)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st)))
+          (with-green-write e
+            (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi))))
+              (if (or (>= ix (-> p nclauses)) (or (!= (nth ix (-> p clauses)) cell) (coco_pred_dead p ix)))
+                  (block (set ix (coco_pred_cell_at p cell))
+                         (if (>= ix (-> p nclauses)) (return 0))))
+              (if (== (coco_retract_at st m pi ix span) -2) (return 3)))
             (coco_store_maybe_compact st m))
           (return 1)))
 
@@ -681,6 +718,8 @@
         (let ((coco_machine * m . #'(-> e m))
               (coco_store * st . #'(-> e st))
               (size_t span . 0) (size_t nx . 0) (u32 fera . 0)
+              ;; the last death there had been as this call began
+              (u32 died . #'($ (coco-pred-at (-> (-> e st) predp) pi) tera))
               (size_t mark . 0) (size_t tmark . 0))
           (if fr (set fera ($ (nth ci (-> e choices)) fera)))
           (while (< ix (cast size_t cend))
@@ -690,26 +729,31 @@
               (set mark (-> m heap_len))
               (set tmark (-> m trail_len))
               (if (coco_db_try e p ix mode h bd (aof span))
-                  (block
-                   (if (and (== mode 1) (and (coco_pred_dead p ix) (== (nth ix (-> p origins)) (coco-rolled))))
-                       (let ((int r . #'(coco_db_rolled e pi ix)))
-                         (if (== r 0)
-                             (block
-                               (coco_undo_to m tmark)
-                               (set (-> m heap_len) mark)
-                               (set ix nx)
-                               continue))
-                         (if (and fr (>= nx (cast size_t cend))) (set (-> e nchoices) ci))
-                         (return r)))
-                   (if (and fr (>= nx (cast size_t cend))) (set (-> e nchoices) ci))
-                   ;; one retracted since the walk began is an answer, and
-                   ;; taken already; one whose write the knowledge base
-                   ;; refused stands where it stood, and is 3 (3.64.7)
-                   (if (and (== mode 1) (not (coco_pred_dead p ix)))
-                       (with-green-write e
-                         (if (== (coco_retract_at st m pi ix span) -2) (return 3))
-                         (coco_store_maybe_compact st m)))
-                   (return 1)))
+                  (let ((int last . #'(or (not fr) (>= nx (cast size_t cend))))
+                        (int dead . #'(coco_pred_dead p ix)) (int r . 1))
+                    (if (and fr last) (set (-> e nchoices) ci))
+                    ;; one retracted since the walk began is an answer, and
+                    ;; taken already -- but not one that died within this very
+                    ;; call, as it waited to take another (4.3.0): that is
+                    ;; another task's. One whose write the knowledge base
+                    ;; refused stands where it stood, and is 3 (3.64.7)
+                    (if (== mode 1)
+                        (cond
+                          ((not dead) (set r (coco_db_take e pi ix (nth ix (-> p clauses)) span)))
+                          ((== (nth ix (-> p origins)) (coco-rolled))
+                           (set r (coco_db_rolled e pi (nth ix (-> p clauses)) (nth ix (-> p keys)))))
+                          ((> (nth ix (-> p tomb)) died) (set r 0))
+                          (#t (block))))
+                    (if (!= r 0) (return r))
+                    ;; another took it meanwhile, or it was never kept: the
+                    ;; next, from where the frame stands now, which the writes
+                    ;; that were let by have moved and not this walk's place
+                    (coco_undo_to m tmark)
+                    (set (-> m heap_len) mark)
+                    (if last (return 0))
+                    (set cend ($ (nth ci (-> e choices)) cend))
+                    (set fera ($ (nth ci (-> e choices)) fera))
+                    (set nx (coco_db_next st m p kpos key ($ (nth ci (-> e choices)) clause_ix) cend fera))))
               (set ix nx)))
           (if fr (set (-> e nchoices) ci))
           (return 0)))
@@ -954,6 +998,10 @@
                        (block
                         (set kpos (coco_trace_kpos e p h))
                         (set key (? (== kpos 0) (coco_arg_key m h) (coco_call_arg_key m p h kpos)))
+                        ;; how many there are NOW (4.3.0): an index made for
+                        ;; the key waited at the world's barrier, and let
+                        ;; the others' writes by
+                        (set cend (cast u32 (-> p nclauses)))
                         (set ix (coco_db_next st m p kpos key 0 cend 0))
                         ;; a second candidate: a frame to come back to, at the
                         ;; machine's marks before anything is tried
@@ -1361,6 +1409,7 @@
   (func coco_g_write_end () (return))
   (func coco_g_write_end_cleanup ((int * began)) (return))
   (func coco_g_here () (out int) (return 0))
+  (func coco_g_write_no () (out u64) (return 0))
   (func coco_g_frame_still ((coco_machine * m) (coco_store * st) (size_t pi)) (out int) (return 0))
   (@endif)
 

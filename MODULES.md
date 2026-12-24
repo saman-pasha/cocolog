@@ -319,7 +319,7 @@ store's `conn` hook rather than a second socket:
 | `zigurat_begin/0` | — (an `echo` round-trip) | the server opens a transaction with the connection and after every commit/rollback at the next statement; this proves the connection lives so `begin, work, commit` reads as written |
 | `zigurat_commit/0` | `commit` | commit NOW, before the turn's own commit |
 | `zigurat_rollback/0` | `rollback` | take the uncommitted work back NOW |
-| `zigurat_isolation/1` | `isolate` | `read_uncommitted`, `read_committed`, `repeatable_read`, `snapshot`, `serializable` |
+| `zigurat_isolation/1` | `isolate` | `read_uncommitted`, `read_committed`, `repeatable_read`, `snapshot`, `serializable`, for the transaction under way: the one after it is `read_committed` again |
 | `zigurat_auto_commit/1` | — | `true`: a `zigurat_commit/0` after every `zigurat_call/2,3`, until `false` or the end of the machine's turn or the web request (4.0.5). `outbox_put/2,3` stays in the turn's transaction, and so does what the knowledge base itself writes; the call's own commit makes what was put or asserted before it stand |
 | `zigurat_transaction_id/1` | — | the id the server answered at connect |
 | `zigurat_compile/1` | `compile` | Parsi source — DDL and procedures — to the server's own compiler; refused (catchably) unless the operator set `COMPILER/REMOTE_MODE TRUE` |
@@ -344,6 +344,30 @@ module, that a goal retracted is back in its place, and so is what a predicate w
 declared. What a file's load changed in the same transaction stays, and comes to
 the store with the next commit. A call that is open goes on over what it began
 with, and may meet a clause the rollback gave back.
+
+`zigurat_commit/0` raises `error(permission_error(commit, predicate, PI), _)`
+where another session has taken a clause of PI that this transaction takes too
+(4.3.0). Nothing of the transaction can be committed then: roll it back and make
+the turn again: the rollback reads what the turn had changed as it is now. In a
+thread's connection each change is written as it is made, and `retract/1` and
+`retractall/1` raise it themselves, before the program has acted on the clause
+it took. Clauses that several sessions add are all there: `assertz/1` puts one
+after every clause there is, whoever added it and since when, and `asserta/1`
+before them. What a goal took counts as taken, though a file consulted after it
+says the clause again.
+
+A machine that `cocolog work` or `swarm` runs is the worker's until the turn
+ends, whatever its program does with the transaction: after a
+`zigurat_rollback/0` of the program's own the machine is claimed again before the
+goal goes on, and where another worker has it by then the turn is given up. What
+the program has committed for itself stands, and a turn that is made again does
+it once more.
+
+A green task has no transaction over a server or an embedded store: each clause
+it writes is committed as it is written, and what it does by `zigurat_call/2,3`
+or `outbox_put/2,3` when the task ends, or rolled back where it failed or raised
+(4.3.0). The main task of `async_run/1,2` runs in its caller's transaction, and
+so does every task of worker 0, the caller's own thread: each N-th, of N workers.
 
 ## The rules a module predicate must obey
 

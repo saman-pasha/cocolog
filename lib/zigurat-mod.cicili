@@ -155,6 +155,37 @@
           (if (not (zg_echo db "begin" back 32)) (return (zm_wire e db)))
           (return 1)))
 
+  ;; the reason as the write left it, or as the commit held says it again
+  (static)
+  (func zm_clash_why ((coco_zg * z)) (out const char *)
+        (let ((const char * why . #'(zg_error (-> z db))))
+          (return (? (!= (nth 0 (-> z err)) (cast char 0)) (-> z err) why))))
+
+  ;;; WHAT WAS TO BE COMMITTED COULD NOT BE WRITTEN. Where another session
+  ;;; had taken a row this transaction meant to take (4.3.0), the predicate is
+  ;;; named, in a ball a program can tell from every other: the turn is to be
+  ;;; rolled back and made again,
+  ;;;     error(permission_error(commit, predicate, count/1),
+  ;;;           context(zigurat:zigurat_commit/0, Why))
+  (static)
+  (func zm_unwritten ((coco_engine * e) (coco_zg * z)) (out int)
+        (let ((coco_store * st . #'(-> e st)) (coco_machine * m . #'(-> e m)))
+          (if (and (!= (-> z clash) 0) (<= (-> z clash) (-> st npreds)))
+              (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) (- (-> z clash) 1)))))
+                (set (-> st wclash) 0)
+                (let ((size_t args [3]) (size_t formal . 0) (size_t who . 0))
+                  (set (nth 0 args) (coco_new_atom m "commit"))
+                  (set (nth 1 args) (coco_new_atom m "predicate"))
+                  (set (nth 2 args) (coco_make2 m "/" (coco_new_atom m (coco_atom_name m (-> p name)))
+                                                (coco_new_int m (cast i64 (-> p arity)))))
+                  (set formal (coco_make m "permission_error" 3 args))
+                  (set who (coco_make2 m ":" (coco_new_atom m "zigurat")
+                                       (coco_make2 m "/" (coco_new_atom m "zigurat_commit") (coco_new_int m 0))))
+                  (return (? (coco_m_thrown e (coco_make2 m "error" formal
+                                                          (coco_make2 m "context" who (coco_new_atom m (zm_clash_why z)))))
+                             2 -1)))))
+          (return (coco_m_error e "zigurat" "writing the goal's clauses before the commit"))))
+
   ;;; A GOAL DRAWING ITS OWN TRANSACTION BOUNDARY IS A FLUSH POINT. The turn's
   ;;; writes are batched -- one sync per predicate, at the end -- and these two
   ;;; verbs move the end. So a commit here writes what has been asserted SO FAR
@@ -172,13 +203,14 @@
         (let ((coco_zg * z . #'(coco_zg_of (-> e st))))
           (if (!= z nil)
               (if (not (coco_zg_flush z))
-                  (return (coco_m_error e "zigurat"
-                                        "writing the goal's clauses before the commit"))))
+                  (return (zm_unwritten e z))))
           (if (not (zg_commit db))
               (let ((char why [512]))
+                ;; held since another session was first, and asked again
+                (if (and (!= z nil) (!= (-> z clash) 0)) (return (zm_unwritten e z)))
                 (if (zg_owns db) (return (zm_wire e db)))
                 (snprintf why 512 "%s" (zg_error db))
-                (zg_rollback db)
+                (if (not (zg_renew db)) (zg_renew db))
                 (return (coco_m_error e "zigurat" why))))
           (if (!= z nil) (coco_zg_committed z))
           (return 1)))
@@ -198,9 +230,28 @@
           ;; from the list of what is to be written and from the program; from
           ;; the program not where the connection is gone, which has nothing
           ;; to read it again from
-          (if (!= z nil) (coco_zg_forget_dirty z))
-          (if (not (zg_rollback db)) (return (zm_wire e db)))
-          (if (!= z nil) (coco_zg_rolled_back z))
+          ;;
+          ;; WITH NO WRITE OF ANOTHER TASK'S BETWEEN THEM (4.3.0): the
+          ;; transaction is over and the program still holds what it did, and
+          ;; a task that wrote the predicate in that moment had it for its own
+          (let ((int ok . 1))
+            (with-green-write nil
+              (if (!= z nil) (coco_zg_forget_dirty z))
+              (set ok (zg_renew db))
+              (if (and ok (!= z nil)) (coco_zg_take_back z)))
+            (if (not ok) (return (zm_wire e db))))
+          (if (== z nil) (return 1))
+          (coco_zg_give_way z)
+          ;; A WORKER'S CLAIM WENT WITH IT (4.3.0), as it rides the turn's
+          ;; transaction: the machine is taken again before the goal goes on.
+          ;; Through 4.2.1 another worker could have it from here on, and two
+          ;; ran the whole of it. Where one has, the turn is over
+          (if (and (zg_owns db) (!= (-> z retake) nil))
+              (let ((int ours . #'((-> z retake) z)))
+                (set (-> z taken) (not ours))
+                (if (not ours)
+                    (block (zg_bar db "another worker has taken the machine this goal is run for")
+                           (return (coco_m_error e "zigurat" (zg_error db)))))))
           (return 1)))
 
   (func zm_isolation ((coco_engine * e) (size_t g)) (out int)
@@ -224,7 +275,8 @@
   ;;; end in what zigurat_commit/0 does, over the wire and in an embedded
   ;;; store alike, until the program says false. The connection is the
   ;;; knowledge base's as well, and what IT calls stays in its transaction: a
-  ;;; predicate is written back as a delete of its rows and their inserts, and
+  ;;; predicate is written back as a delete of the rows that went and an insert
+  ;;; of each that came, and
   ;;; the server's own verb would commit each of those by itself -- a process
   ;;; killed between two of them leaves the predicate short. That verb is what
   ;;; this was through 4.0.4. It held for the next call alone (ZiguratIP 1.0.9
@@ -376,10 +428,6 @@
                   (if (== tbuf nil)
                       (block (free items)
                              (return (coco_m_resource_error e "memory"))))
-                  ;; A PROCEDURE OF THE PROGRAM'S MAY CHANGE ANY ROW
-                  ;; (3.63.1): what the store's write-through knew of a
-                  ;; predicate's rows is asked again at its next write
-                  ;; (`coco_zg_rows' in lib/zigurat-kb.cicili)
                   (for ((size_t i . 0)) (< i nargs) ((++ i))
                     (let ((int type_ok . 1))
                       (if (not (zm_write_arg e nil (nth i items) tbuf (aof type_ok)))
@@ -388,7 +436,23 @@
                             (free items)
                             (if type_ok (return (coco_m_resource_error e "memory")))
                             (return (coco_m_type_error e "zigurat_argument" culprit))))))
-                  (zg_unsettle db)
+                  ;; A PROCEDURE OF THE PROGRAM'S MAY CHANGE ANY ROW
+                  ;; (3.63.1): the rows are gone through at a predicate's next
+                  ;; write (`coco_zg_rows' in lib/zigurat-kb.cicili), and one
+                  ;; of cocolog's that takes clause rows is noted (4.3.0,
+                  ;; `coco_zg_called') -- but not what cocolog calls in the
+                  ;; program's own turn (WANT 2), none of which touches one
+                  (if (!= want 2)
+                      (let ((coco_zg * z . #'(coco_zg_of (-> e st)))
+                            (char kb [256]) (char nm [256]) (i64 ar . -1) (int hk . 0) (int hn . 0))
+                        (zg_unsettle db)
+                        (if (> nargs 0) (set hk (coco_m_text e (nth 0 items) kb 256)))
+                        (if (> nargs 1) (set hn (coco_m_text e (nth 1 items) nm 256)))
+                        (if (> nargs 2)
+                            (let ((size_t a . #'(coco_deref (-> e m) (nth 2 items))))
+                              (if (coco_is_compound1 (-> e m) a "int") (set a (coco_arg (-> e m) a 0)))
+                              (if (not (coco_m_int e a (aof ar))) (set ar -1))))
+                        (if (!= z nil) (coco_zg_called z pname (? hk kb nil) (? hn nm nil) ar))))
                   (if (not (zg_call db pname))
                       (block (free items) (free tbuf) (return (zm_wire e db))))
                   (for ((size_t i . 0)) (< i nargs) ((++ i))
@@ -453,10 +517,19 @@
                     (free acc)
                     (return 1))))))))
 
+  ;;; A TASK'S CALL IS THE TASK'S TO KEEP (4.3.0): on a worker that is not the
+  ;;; connection's owner no host ever commits it (`coco_g_settle')
+  (static)
+  (func zm_call_noted ((coco_engine * e))
+        (let ((zg_conn * db . #'(zm_conn e)))
+          (if (and (!= db nil) (not (zg_owns db)))
+              (block (zg_owe db) (coco_g_note_call)))))
+
   ;;; the call's own commit, where the program asked for one: 1, or the
   ;;; raise's answer
   (func zm_call_done ((coco_engine * e)) (out int)
         (let ((zg_conn * db . #'(zm_conn e)))
+          (zm_call_noted e)
           (return (? (zg_commit_each db) (zm_commit_now e db) 1))))
 
   (func zm_call2 ((coco_engine * e) (size_t g)) (out int)
@@ -471,8 +544,9 @@
   (func zm_call_in_turn ((coco_engine * e) (size_t g)) (out int)
         (let ((size_t reply . 0)
               (int rc . 0))
-          (set rc (zm_call_work e g 1 (aof reply)))
+          (set rc (zm_call_work e g 2 (aof reply)))
           (if (!= rc 1) (return rc))
+          (zm_call_noted e)
           (coco-mod-args e g ((r 2))
             (return (? (coco_m_unify e r reply) 1 0)))))
 

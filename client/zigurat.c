@@ -130,8 +130,20 @@ struct zg_conn {
   int embed;
   /* the thread that opened it: its session is the STORE's, the one whose
    * transaction a load's batching commits. Another thread's writes commit
-   * theirs where they are made (zg_owns, lib/zigurat-kb.cicili). */
+   * theirs where they are made (zg_owns, lib/zigurat-kb.cicili), in a
+   * session of its own, or down a socket of its own (peer_of). */
   pthread_t owner;
+  /* a socket's other threads each dial one of their own (zg_each_thread) */
+  int  apart;
+  /* where a socket was dialled to, for the same thing again (zg_renew) and
+   * for another thread's (peer_of) */
+  char *host, *service;
+  int  timeout;
+  /* a peer that holds no transaction and no socket: dialled at its next use */
+  int  fresh;
+  /* the connection was lost while a commit was under way: nobody can say
+   * whether it was made (zg_renew) */
+  int  doubt;
   uint64_t transaction_id;
   char err[512];
   /* Taking turns: see zg_serialise. lockfd is -1 when nothing is serialised
@@ -155,6 +167,9 @@ struct zg_conn {
   uint32_t unsure;
   /* a program asked for a commit after each call it makes (zg_commit_each) */
   int each;
+  /* why the owner's transaction may not be committed, "" for no reason: its
+   * writes were given up part way (zg_bar), and a rollback ends it */
+  char barred[256];
 };
 
 /* ------------------------------------------------------------------ */
@@ -186,25 +201,41 @@ static int say(zg_conn *c, const char *what)
  * touches only the session -- never the connection -- so it stays sound.
  * Closing a connection while another thread is still using it is not a
  * supported arrangement; the store's connection closes after the world's
- * threads are joined. */
+ * threads are joined.
+ *
+ * DOWN A SOCKET TOO (4.3.0): a thread that did not open the connection dials
+ * one of its own, its PEER, with a transaction of its own on the server.
+ * Through 4.2.1 a green world's workers shared the one there was. What each
+ * task wrote stayed in the host's batch to the world's end -- a server of
+ * library(httpd) in green mode said `kept' of orders that no other process
+ * could read until it stopped, and that a crash took -- and one refused
+ * commit then took them all. Under zg_serialise the threads share still: a
+ * second transaction of the process would wait for the first one's turn. */
 struct ce_slot {
   const zg_conn *c;
   void *ce;
+  zg_conn *peer;
   struct ce_slot *next;
 };
 static __thread struct ce_slot *ce_slots;
+
+/* the connection down which this thread, which is not its owner, holds what a
+ * program's own call wrote and nobody has committed */
+static __thread const zg_conn *owed;
 static pthread_key_t ce_key;
 static pthread_once_t ce_key_once = PTHREAD_ONCE_INIT;
 
 static void ce_thread_slots_free(void *p)
 {
   struct ce_slot *s = (struct ce_slot *)p, *n;
+  int engine = 0;
   for (; s != NULL; s = n) {
     n = s->next;
-    if (ce_session_free) ce_session_free(s->ce);
+    if (s->peer) zg_close(s->peer);
+    else { engine = 1; if (ce_session_free) ce_session_free(s->ce); }
     free(s);
   }
-  if (ce_thread_end) ce_thread_end();
+  if (engine && ce_thread_end) ce_thread_end();
 }
 
 static void ce_key_make(void)
@@ -225,12 +256,67 @@ static void *ce_of(zg_conn *c)
   s->ce = ce_session_new();
   if (!s->ce) { free(s); return NULL; }
   s->c = c;
+  s->peer = NULL;
   s->next = ce_slots;
   ce_slots = s;
   pthread_once(&ce_key_once, ce_key_make);
   pthread_setspecific(ce_key, ce_slots);
   return s->ce;
 }
+
+static int dial(zg_conn *c, const char *host, const char *service,
+                int timeout_seconds);
+
+/* this thread's peer of C where there is one */
+static zg_conn *peer_have(const zg_conn *c)
+{
+  struct ce_slot *s;
+  for (s = ce_slots; s != NULL; s = s->next)
+    if (s->c == c) return s->peer;
+  return NULL;
+}
+
+/* THE SOCKET THIS THREAD TALKS DOWN FOR C: C itself on the thread that opened
+ * it, a peer on any other, dialled on first use; NULL where there is none,
+ * the reason in zg_error */
+static zg_conn *peer_of(zg_conn *c)
+{
+  zg_conn *p;
+  struct ce_slot *s;
+  if (!c || zg_owns(c)) return c;
+  p = peer_have(c);
+  if (!p) {
+    p = (zg_conn *)calloc(1, sizeof *p);
+    s = (struct ce_slot *)malloc(sizeof *s);
+    if (p) {
+      p->host = c->host ? strdup(c->host) : NULL;
+      p->service = c->service ? strdup(c->service) : NULL;
+    }
+    if (!p || !s || !p->host || !p->service) {
+      if (p) { free(p->host); free(p->service); }
+      free(p);
+      free(s);
+      snprintf(c->err, sizeof c->err, "%s", "out of memory for a thread's connection");
+      return NULL;
+    }
+    p->fd = p->lockfd = -1;
+    p->owner = pthread_self();
+    p->timeout = c->timeout;
+    p->fresh = 1;
+    s->c = c;
+    s->ce = NULL;
+    s->peer = p;
+    s->next = ce_slots;
+    ce_slots = s;
+    pthread_once(&ce_key_once, ce_key_make);
+    pthread_setspecific(ce_key, ce_slots);
+  }
+  if (p->fd < 0 && p->fresh && !dial(p, NULL, NULL, p->timeout)) return NULL;
+  return p;
+}
+
+/* a verb down a socket goes down this thread's */
+#define HERE(c) do { if (!(c)->embed && !((c) = peer_of(c))) return 0; } while (0)
 
 /* this thread's session for C is going away with the connection */
 static void ce_forget(zg_conn *c)
@@ -260,11 +346,25 @@ static int say2(zg_conn *c, const char *what, const char *detail)
   return 0;
 }
 
-const char *zg_error(const zg_conn *c) { return c ? c->err : "no connection"; }
+/* another thread's peer, for what only reads it; C where there is none */
+static const zg_conn *mine(const zg_conn *c)
+{
+  const zg_conn *p;
+  if (!c || zg_owns((zg_conn *)c)) return c;
+  p = c->embed ? NULL : peer_have(c);
+  return p ? p : c;
+}
 
-int zg_is_open(const zg_conn *c) { return (c && (c->embed || c->fd >= 0)) ? 1 : 0; }
+const char *zg_error(const zg_conn *c) { return c ? mine(c)->err : "no connection"; }
 
-uint64_t zg_transaction_id(const zg_conn *c) { return c ? c->transaction_id : 0; }
+int zg_is_open(const zg_conn *c)
+{
+  if (!c) return 0;
+  c = mine(c);
+  return (c->embed || c->fd >= 0 || c->fresh) ? 1 : 0;
+}
+
+uint64_t zg_transaction_id(const zg_conn *c) { return c ? mine(c)->transaction_id : 0; }
 
 /* ------------------------------------------------------------------ */
 /* taking turns                                                       */
@@ -313,12 +413,22 @@ int zg_embedded(zg_conn *c)
   return c && c->embed ? 1 : 0;
 }
 
-/* Is this thread the one the store's connection belongs to? True for every
- * socket handle: only the embedded engine has per-thread sessions and a
- * transaction of its own per thread. */
+/* A SOCKET IS WHOEVER HOLDS IT'S, one thread after another, unless this is
+ * said of it (4.3.0): then it is the thread's that opened it, and each other
+ * dials one of its own. The knowledge base's is (coco_zg_attach), whose green
+ * tasks each have a transaction. */
+void zg_each_thread(zg_conn *c)
+{
+  if (c) c->apart = 1;
+}
+
+/* Is this thread the one the store's connection belongs to? Another has a
+ * transaction of its own, embedded or down a socket of its own
+ * (zg_each_thread), but where processes take turns (zg_serialise): there every
+ * thread is it. */
 int zg_owns(zg_conn *c)
 {
-  if (!c || !c->embed) return 1;
+  if (!c || (!c->embed && (!c->apart || c->lockfd >= 0))) return 1;
   return pthread_equal(c->owner, pthread_self()) ? 1 : 0;
 }
 
@@ -651,6 +761,20 @@ static int dial(zg_conn *c, const char *host, const char *service,
   struct addrinfo hints, *list = NULL, *ai;
   int rc;
 
+  /* none given: where it was before */
+  if (host && service && (!c->host || !c->service ||
+                          strcmp(host, c->host) != 0 || strcmp(service, c->service) != 0)) {
+    char *h = strdup(host), *v = strdup(service);
+    if (!h || !v) { free(h); free(v); return say(c, "out of memory"); }
+    free(c->host); free(c->service);
+    c->host = h; c->service = v;
+  }
+  host = c->host; service = c->service;
+  if (!host || !service) return say(c, "the connection is closed");
+  c->timeout = timeout_seconds;
+  c->doubt = 0;
+  c->barred[0] = '\0';      /* what was given up went with the old transaction */
+
   if (c->tls) { if (coco_client_tls_close) coco_client_tls_close(c->tls); c->tls = NULL; }
   if (c->fd >= 0) { close(c->fd); c->fd = -1; }
   /* Whatever the old connection was in the middle of is over, turn included --
@@ -738,6 +862,7 @@ static int dial(zg_conn *c, const char *host, const char *service,
   }
 
   c->err[0] = '\0';
+  c->fresh = 0;
   return 1;
 }
 
@@ -752,10 +877,11 @@ zg_conn *zg_open(const char *host, const char *service, int timeout_seconds,
   c->fd     = -1;
   c->tls    = NULL;
   c->lockfd = -1;              /* 0 from calloc would be standard input */
+  c->owner  = pthread_self();
 
   if (!dial(c, host, service, timeout_seconds)) {
     if (err) snprintf(err, errcap, "%s", c->err);
-    free(c);
+    zg_close(c);
     return NULL;
   }
 
@@ -813,23 +939,53 @@ int zg_reopen(zg_conn *c, const char *host, const char *service,
     if (!sess) return say(c, ce_no_session);
     return emb(c, ce_reset(sess));
   }
+  if (!zg_owns(c)) return zg_renew(c);
   return dial(c, host, service, timeout_seconds);
+}
+
+/* A TRANSACTION THAT IS OVER, AND THE NEXT ONE: a rollback, or where the
+ * connection is gone a new one (4.3.0). A server that refuses a call ends the
+ * connection and the transaction with it (zg_result), and through 4.2.1 a
+ * program's zigurat_rollback/0 then said `the connection is closed': what it
+ * had been told to make again it had nothing to make it on. Not once where
+ * the connection was lost under a commit: that may have been made, and a
+ * caller that is told `rolled back' makes it twice. */
+int zg_renew(zg_conn *c)
+{
+  zg_conn *p;
+  if (!c) return 0;
+  if (c->embed) return zg_rollback(c);
+  p = zg_owns(c) ? c : peer_have(c);
+  if (!p || p->fresh) return zg_rollback(c);
+  if (p->fd >= 0 && (zg_rollback(c) || p->fd >= 0)) return p->fd >= 0 && p->err[0] == '\0';
+  zg_unsettle(c);
+  if (zg_owns(c)) c->barred[0] = '\0';
+  if (p->doubt) {
+    p->doubt = 0;
+    return say(p, "the connection was lost under a commit, which may have been made");
+  }
+  if (p != c) p->fresh = 1;
+  return dial(p, NULL, NULL, p->timeout);
 }
 
 void zg_close(zg_conn *c)
 {
   if (!c) return;
   if (c->embed) {
+    if (owed == c) owed = NULL;
     ce_forget(c);
     ce_engine_close();
     free(c);
     return;
   }
   give_turn(c);
+  if (owed == c) owed = NULL;
   if (c->lockfd >= 0) close(c->lockfd);
   if (c->tls) { if (coco_client_tls_close) coco_client_tls_close(c->tls); c->tls = NULL; }
   if (c->fd >= 0) close(c->fd);
   c->fd = c->lockfd = -1;
+  free(c->host);
+  free(c->service);
   free(c);
 }
 
@@ -849,6 +1005,7 @@ int zg_result(zg_conn *c, zg_result_t *out)
     if (out) *out = (zg_result_t)er;
     return 1;
   }
+  HERE(c);
   if (!rd_u8(c, &r)) return 0;
   if (r == ZG_EXCEPTION_THROWN) {
     char msg[ZG_MAX_STRING + 1];
@@ -894,6 +1051,7 @@ static int verb(zg_conn *c, const char *name)
  * over-long value is an ordinary failure the caller can carry on from. */
 int zg_echo(zg_conn *c, const char *text, char *out, size_t outcap)
 {
+  HERE(c);
   if (strlen(text) > ZG_MAX_STRING) return say(c, "a String is limited to 255 bytes");
   if (!verb(c, "echo")) return 0;
   return wr_std_string(c, text) && rd_std_string(c, out, outcap);
@@ -903,6 +1061,7 @@ int zg_compile(zg_conn *c, const char *suite)
 {
   zg_result_t r = ZG_SUCCESSFUL_DONE;
   int ok;
+  HERE(c);
   if (strlen(suite) > ZG_MAX_TEXT) return say(c, "a Text is limited to 65535 bytes");
   if (!verb(c, "compile")) return 0;
   ok = wr_std_text(c, suite) && zg_result(c, &r) && r == ZG_SUCCESSFUL_DONE;
@@ -913,6 +1072,7 @@ int zg_compile(zg_conn *c, const char *suite)
 int zg_call(zg_conn *c, const char *procedure)
 {
   zg_result_t r = ZG_SUCCESSFUL_DONE;
+  HERE(c);
   if (strlen(procedure) > ZG_MAX_STRING) return say(c, "a String is limited to 255 bytes");
   if (c->embed) {
     void *sess = ce_of(c);
@@ -944,6 +1104,7 @@ int zg_call(zg_conn *c, const char *procedure)
 int zg_call_send(zg_conn *c, const char *procedure)
 {
   if (c->embed) return zg_call(c, procedure);
+  HERE(c);
   if (strlen(procedure) > ZG_MAX_STRING) return say(c, "a String is limited to 255 bytes");
   c->err[0] = '\0';
   if (!take_turn(c)) return 0;
@@ -955,6 +1116,7 @@ int zg_call_wait(zg_conn *c, const char *procedure)
 {
   zg_result_t r = ZG_SUCCESSFUL_DONE;
   if (c->embed) return 1;
+  HERE(c);
   if (!zg_result(c, &r)) return 0;
   if (r != ZG_SUCCESSFUL_DONE) return say2(c, "the server would not take the verb", "call");
   if (!zg_result(c, &r)) return 0;
@@ -968,6 +1130,7 @@ int zg_auto_commit(zg_conn *c, int on)
   uint8_t b = on ? 1 : 0;
   int ok;
   if (c->embed) return say(c, "an embedded store has no auto_commit verb: commit after the call");
+  HERE(c);
   if (!verb(c, "auto_commit")) return 0;
   ok = wr(c, &b, 1) && zg_result(c, &r) && r == ZG_SUCCESSFUL_DONE;
   if (!ok && c->err[0] == '\0') return say(c, "auto_commit was refused");
@@ -993,6 +1156,7 @@ int zg_isolate(zg_conn *c, zg_isolation_t level)
     if (!sess) return say(c, ce_no_session);
     return emb(c, ce_isolate(sess, (int)level));
   }
+  HERE(c);
   if (!verb(c, "isolate")) return 0;
   ok = wr_u8(c, (uint8_t)level) && zg_result(c, &r) && r == ZG_SUCCESSFUL_DONE;
   if (!ok && c->err[0] == '\0') return say(c, "the isolation level was refused");
@@ -1023,6 +1187,16 @@ static int simple_verb(zg_conn *c, const char *name)
   return ok;
 }
 
+void zg_owe(zg_conn *c)
+{
+  if (c && !zg_owns(c)) owed = c;
+}
+
+int zg_owed(zg_conn *c)
+{
+  return c && owed == c;
+}
+
 uint32_t zg_unsure(zg_conn *c)
 {
   return c ? __atomic_load_n(&c->unsure, __ATOMIC_ACQUIRE) : 0;
@@ -1033,25 +1207,50 @@ void zg_unsettle(zg_conn *c)
   if (c) __atomic_add_fetch(&c->unsure, 1, __ATOMIC_ACQ_REL);
 }
 
+void zg_bar(zg_conn *c, const char *why)
+{
+  if (!c) return;
+  /* the first reason is the reason */
+  if (!c->barred[0])
+    snprintf(c->barred, sizeof c->barred, "%s", why && why[0] ? why : "the transaction was given up");
+  say(c, c->barred);
+}
+
 int zg_commit(zg_conn *c)
 {
   int ok;
+  if (owed == c) owed = NULL;
+  if (c && c->barred[0] && zg_owns(c)) { zg_unsettle(c); return say(c, c->barred); }
   if (c && c->embed) {
     void *sess = ce_of(c);
     if (!sess) { zg_unsettle(c); return say(c, ce_no_session); }
     ok = emb(c, ce_commit(sess));
-  } else
-    ok = simple_verb(c, "commit");
+  } else {
+    zg_conn *p = peer_of(c);
+    int live = p && p->fd >= 0;
+    ok = p && simple_verb(p, "commit");
+    /* the server's own refusal says that it was not made (zg_result), and
+     * so does a request that never went out */
+    if (!ok && live && p->fd < 0 && strncmp(p->err, "the server refused it", 21) != 0
+        && strncmp(p->err, "write failed", 12) != 0) p->doubt = 1;
+  }
   if (!ok) zg_unsettle(c);
   return ok;
 }
 int zg_rollback(zg_conn *c)
 {
   zg_unsettle(c);
+  if (owed == c) owed = NULL;
+  if (c && c->barred[0] && zg_owns(c)) c->barred[0] = '\0';
   if (c && c->embed) {
     void *sess = ce_of(c);
     if (!sess) return say(c, ce_no_session);
     return emb(c, ce_rollback(sess));
+  }
+  /* a peer that was never dialled has nothing to roll back */
+  if (c && !zg_owns(c)) {
+    c = peer_have(c);
+    if (!c || c->fresh) return 1;
   }
   return simple_verb(c, "rollback");
 }
@@ -1063,6 +1262,7 @@ int zg_columns(zg_conn *c, char *out, size_t outcap)
     if (!sess) return say(c, ce_no_session);
     return emb(c, ce_columns(sess, out, outcap));
   }
+  HERE(c);
   return rd_std_string(c, out, outcap);
 }
 
@@ -1083,6 +1283,7 @@ static int wr_field(zg_conn *c, uint8_t tdb, const void *v, size_t n)
 int zg_write_bool(zg_conn *c, int v)
 {
   uint8_t b = v ? 1 : 0;
+  HERE(c);
   return wr_field(c, TDB_BOOL, &b, 1);
 }
 
@@ -1093,6 +1294,7 @@ int zg_write_int(zg_conn *c, int32_t v)
     if (!sess) return say(c, ce_no_session);
     return emb(c, ce_write_num(sess, TDB_INT, (long long)v));
   }
+  HERE(c);
   return wr_field(c, TDB_INT, &v, 4);
 }
 int zg_write_long(zg_conn *c, int64_t v)
@@ -1102,12 +1304,14 @@ int zg_write_long(zg_conn *c, int64_t v)
     if (!sess) return say(c, ce_no_session);
     return emb(c, ce_write_num(sess, TDB_LONG, (long long)v));
   }
+  HERE(c);
   return wr_field(c, TDB_LONG, &v, 8);
 }
-int zg_write_double(zg_conn *c, double v) { return wr_field(c, TDB_DOUBLE, &v, sizeof v); }
+int zg_write_double(zg_conn *c, double v) { HERE(c); return wr_field(c, TDB_DOUBLE, &v, sizeof v); }
 
 int zg_write_string(zg_conn *c, const char *s)
 {
+  HERE(c);
   if (strlen(s) > ZG_MAX_STRING) return say(c, "a String is limited to 255 bytes");
   if (c->embed) {
     void *sess = ce_of(c);
@@ -1120,6 +1324,7 @@ int zg_write_string(zg_conn *c, const char *s)
 
 int zg_write_text(zg_conn *c, const char *s)
 {
+  HERE(c);
   if (strlen(s) > ZG_MAX_TEXT) return say(c, "a Text is limited to 65535 bytes");
   if (c->embed) {
     void *sess = ce_of(c);
@@ -1142,6 +1347,7 @@ int zg_write_dvector(zg_conn *c, const double *v, uint32_t n)
     if (!sess) return say(c, ce_no_session);
     return emb(c, ce_write_dvector(sess, v, n));
   }
+  HERE(c);
   if (!wr_u8(c, TDB_SCALE_DWRD | TDB_DOUBLE)) return 0;
   if (!wr_be(c, &n, 4)) return 0;
   for (i = 0; i < n; i++) {
@@ -1176,6 +1382,7 @@ static int rd_scalar(zg_conn *c, void *v, size_t n, int *is_null)
 int zg_read_bool(zg_conn *c, int *v, int *is_null)
 {
   uint8_t b = 0;
+  HERE(c);
   if (!rd_scalar(c, &b, 1, is_null)) return 0;
   if (v) *v = b ? 1 : 0;
   return 1;
@@ -1192,6 +1399,7 @@ int zg_read_int(zg_conn *c, int32_t *v, int *is_null)
     if (is_null) *is_null = 0;
     return 1;
   }
+  HERE(c);
   return rd_scalar(c, v, 4, is_null);
 }
 int zg_read_long(zg_conn *c, int64_t *v, int *is_null)
@@ -1205,9 +1413,10 @@ int zg_read_long(zg_conn *c, int64_t *v, int *is_null)
     if (is_null) *is_null = 0;
     return 1;
   }
+  HERE(c);
   return rd_scalar(c, v, 8, is_null);
 }
-int zg_read_double(zg_conn *c, double *v, int *is_null) { return rd_scalar(c, v, sizeof(double), is_null); }
+int zg_read_double(zg_conn *c, double *v, int *is_null) { HERE(c); return rd_scalar(c, v, sizeof(double), is_null); }
 
 int zg_read_string(zg_conn *c, char *buf, size_t cap, int *is_null)
 {
@@ -1220,6 +1429,7 @@ int zg_read_string(zg_conn *c, char *buf, size_t cap, int *is_null)
     if (is_null) *is_null = 0;
     return 1;
   }
+  HERE(c);
   if (!field_head(c, &tdb, &null)) return 0;
   if (is_null) *is_null = null;
   if (null) { if (cap) buf[0] = '\0'; return 1; }
@@ -1238,6 +1448,7 @@ int zg_read_text(zg_conn *c, char *buf, size_t cap, int *is_null)
     if (is_null) *is_null = 0;
     return 1;
   }
+  HERE(c);
   if (!field_head(c, &tdb, &null)) return 0;
   if (is_null) *is_null = null;
   if (null) { if (cap) buf[0] = '\0'; return 1; }
@@ -1267,6 +1478,7 @@ int zg_read_text_alloc(zg_conn *c, char **out, size_t *len, int *is_null)
     if (is_null) *is_null = 0;
     return 1;
   }
+  HERE(c);
   if (!field_head(c, &tdb, &null)) return 0;
   if (is_null) *is_null = null;
   if (null) return 1;
@@ -1296,6 +1508,7 @@ int zg_read_dvector(zg_conn *c, double *out, uint32_t cap, uint32_t *n,
     if (is_null) *is_null = 0;
     return 1;
   }
+  HERE(c);
   if (!field_head(c, &tdb, &null)) return 0;
   if (is_null) *is_null = null;
   if (null) return 1;
@@ -1325,6 +1538,7 @@ int zg_skip_field(zg_conn *c)
     return emb(c, ce_skip(sess));
   }
 
+  HERE(c);
   if (!field_head(c, &tdb, &null)) return 0;
   if (null) return 1;
 
@@ -1377,6 +1591,7 @@ int zg_read_field(zg_conn *c, int *kind, int64_t *i, double *d,
     return 1;
   }
 
+  HERE(c);
   if (!field_head(c, &tdb, &null)) return 0;
   if (null) { *kind = ZG_F_NULL; return 1; }
 

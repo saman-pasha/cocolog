@@ -27,6 +27,32 @@ BEGIN
     RETURN id;
 END
 
+-- One clause of a session's (4.3.0), where the session says it goes: AT 0 the
+-- ordinal is as given, AT 1 it goes after every clause there is and AT 2
+-- before them. A session has read the predicate a while ago, and what others
+-- have added since it has not seen, so its own last ordinal is no end: past it
+-- the clause's id says, which no row of the store has reached yet, and in front
+-- the id with its sign turned. Between the clauses that one session adds the
+-- given ordinals hold. The caller works out the same from the id it is told.
+PROCEDURE cocolog::add_clause(p_kb AS String, p_name AS String, p_arity AS Int,
+                              p_ordinal AS Long, p_at AS Int, p_body AS Text)
+RETURNS Long
+REQUIRES cocolog::clauses, cocolog::clauses_seq
+BEGIN
+    DECLARE id AS Long = cocolog::clauses_seq::NEXT();
+    DECLARE place AS Long = p_ordinal;
+    IF p_at == 1 BEGIN
+        IF id > place BEGIN SET place = id; END
+    END
+    IF p_at == 2 BEGIN
+        DECLARE front AS Long = 0;
+        SET front = front - id;
+        IF front < place BEGIN SET place = front; END
+    END
+    INSERT INTO cocolog::clauses VALUES (id, p_kb, p_name, p_arity, place, p_body);
+    RETURN id;
+END
+
 -- The clauses of one predicate, as a cursor of (ordinal, text). This is the
 -- call the interpreter's `fetch' hook makes the first time a predicate is
 -- reached: everything above it in the interpreter knows only that clauses
@@ -36,6 +62,19 @@ RETURNS Void
 REQUIRES cocolog::clauses
 BEGIN
     SELECT ordinal, body
+    FROM cocolog::clauses
+    WHERE kb == p_kb AND name == p_name AND arity == p_arity;
+END
+
+-- ...and as cursor of (id, ordinal, text) (4.3.0), which is what the interpreter
+-- reads a predicate by: a session that knows the row of each clause it holds
+-- writes back what it changed and no more (`forget_rows' below). Two rows of one
+-- ordinal, which two sessions wrote at one moment, stand in the order of their ids.
+PROCEDURE cocolog::clause_rows(p_kb AS String, p_name AS String, p_arity AS Int)
+RETURNS Void
+REQUIRES cocolog::clauses
+BEGIN
+    SELECT id, ordinal, body
     FROM cocolog::clauses
     WHERE kb == p_kb AND name == p_name AND arity == p_arity;
 END
@@ -119,11 +158,10 @@ END
 -- Removes a predicate's CLAUSES and leaves its declaration standing. Answers
 -- how many went.
 --
--- This is what an assert or a retract calls, and it is not `forget'. Writing a
--- predicate back means clearing it and inserting it again -- clauses are stored
--- by ordinal, so putting one in the middle renumbers the rest -- and if that
--- clearing took the `:- dynamic' row with it, then declaring a predicate and
--- then asserting into it would undeclare it. Retracting a dynamic predicate's
+-- This is what an assert or a retract of a cocolog before 4.3.0 calls, and it is
+-- not `forget'. Such a one wrote a predicate back by clearing it and inserting
+-- it again, and if that clearing took the `:- dynamic' row with it, then
+-- declaring a predicate and then asserting into it would undeclare it. Retracting a dynamic predicate's
 -- last clause leaves it declared and empty, which is exactly what it should be.
 PROCEDURE cocolog::forget_clauses(p_kb AS String, p_name AS String, p_arity AS Int)
 RETURNS Long
@@ -138,6 +176,42 @@ BEGIN
     WHERE kb == p_kb AND name == p_name AND arity == p_arity;
 
     RETURN total;
+END
+
+-- Removes the rows of one predicate that a session knows and wants gone (4.3.0):
+-- those from id P_FROM to id P_TO, all of them the caller's own to name, since it
+-- asks for a run of ids it has read or written without a gap. Answers how many
+-- this call took. FEWER THAN IT ASKED FOR IS NEWS: another session took one of
+-- them first, and the caller, whose turn went by the clause it held, is to give
+-- the turn up. A row that another session holds is waited for.
+--
+-- Through 4.2.1 a predicate was cleared and written again whole, from the
+-- session's own copy: of two sessions that changed one predicate at one moment
+-- one took the other's rows away, and what neither saw go was there twice.
+PROCEDURE cocolog::forget_rows(p_kb AS String, p_name AS String, p_arity AS Int,
+                               p_from AS Long, p_to AS Long)
+RETURNS Long
+REQUIRES cocolog::clauses
+BEGIN CPP
+#include "typelong.hpp"
+#include "engine.hpp"
+static Zigurat::Long cocolog_wrote() { return Zigurat::Long((long)engine_rows_written()); }
+END
+BEGIN
+    DECLARE before AS Long = `cocolog_wrote();
+
+    -- one look by its key a row: `id >= p_from AND id <= p_to' is a walk from
+    -- the first of them to the end of the table. From the newest: the engine
+    -- goes on in the predicate's index from the last one taken
+    DECLARE one AS Long = p_to;
+    WHILE one >= p_from BEGIN
+        DELETE FROM cocolog::clauses
+        WHERE id == one AND kb == p_kb AND name == p_name AND arity == p_arity;
+        SET one = one - 1;
+    END
+
+    DECLARE now AS Long = `cocolog_wrote();
+    RETURN now - before;
 END
 
 -- Removes a predicate outright. Answers how many clauses went.
@@ -156,6 +230,25 @@ BEGIN
     WHERE kb == p_kb AND name == p_name AND arity == p_arity;
 
     DELETE FROM cocolog::clauses
+    WHERE kb == p_kb AND name == p_name AND arity == p_arity;
+
+    DELETE FROM cocolog::props
+    WHERE kb == p_kb AND name == p_name AND arity == p_arity;
+
+    RETURN total;
+END
+
+-- Withdraws a predicate's declaration and leaves its clauses' rows alone
+-- (4.3.0): what abolish/1 says. The rows a session has read it takes by their
+-- ids (forget_rows), and any other is another session's. Answers how many
+-- declarations went, 1 or 0.
+PROCEDURE cocolog::undeclare(p_kb AS String, p_name AS String, p_arity AS Int)
+RETURNS Long
+REQUIRES cocolog::props
+BEGIN
+    DECLARE total AS Long = 0;
+    SELECT total = total + 1
+    FROM cocolog::props
     WHERE kb == p_kb AND name == p_name AND arity == p_arity;
 
     DELETE FROM cocolog::props

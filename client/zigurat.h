@@ -131,8 +131,11 @@ zg_conn *zg_open(const char *host, const char *service, int timeout_seconds,
  * files in; it is created if missing. Everything else in this header then
  * works unchanged on the handle. Only a build that linked the embedded
  * engine (embed/embed.o, see embed/build.sh) can do this -- without it the
- * call fails with a message saying so. An embedded handle belongs to the
- * thread that opened it and may not be used from another. */
+ * call fails with a message saying so.
+ *
+ * A HANDLE BELONGS TO THE THREAD THAT OPENED IT, and another may use it too:
+ * that one has a transaction of its own, in the engine or down a socket of
+ * its own, dialled at its first verb (4.3.0) and closed with the thread. */
 zg_conn *zg_open_embed(const char *dir, char *err, size_t errcap);
 
 void zg_close(zg_conn *c);
@@ -153,6 +156,12 @@ int  zg_is_open(const zg_conn *c);
  * not resumption. */
 int zg_reopen(zg_conn *c, const char *host, const char *service,
               int timeout_seconds);
+
+/* A rollback, or, where the server ended the connection by refusing a call
+ * -- the transaction went with it -- a new connection to where this one was
+ * (4.3.0): either way the next transaction. Refused once where the connection
+ * was lost while a commit was under way, which may have been made. */
+int zg_renew(zg_conn *c);
 
 /* Makes this connection take turns with every other process using the same
  * PATH, so that no two of them are inside the server's storage engine at once.
@@ -191,10 +200,24 @@ int zg_serialise(zg_conn *c, const char *path, int wait_seconds);
  * tensor hooks needs to know not to on an embedded store. */
 int zg_embedded(zg_conn *c);
 
-/* Is the calling thread the one that opened this connection? Always true for
- * a socket handle; on an embedded one, every other thread has a session (and
- * a transaction) of its own, which IT commits. */
+/* From here on every thread but the one that opened C, a socket, dials one of
+ * its own at its first call down it, with a transaction of its own, and closes
+ * it as the thread ends. Without this the threads share the one, which is
+ * theirs to take turns at. An embedded store's threads each have a session
+ * whatever is said. */
+void zg_each_thread(zg_conn *c);
+
+/* Is the calling thread the one that opened this connection? Every other
+ * thread has a session (or, after zg_each_thread, a socket) and a transaction
+ * of its own, which IT commits; where the threads share the one, or processes
+ * take turns (zg_serialise), it is true of each. */
 int zg_owns(zg_conn *c);
+
+/* A thread that is not C's owner has made a call of a program's own down it,
+ * and nothing has committed it: zg_owed says so until its next commit or
+ * rollback (4.3.0). Nobody else will, and the thread's end rolls it back. */
+void zg_owe(zg_conn *c);
+int zg_owed(zg_conn *c);
 
 /* The page a row has to fit inside, or 0 when this end cannot know it --
  * which is every connection over the wire, because a server's page is its
@@ -251,6 +274,11 @@ int zg_rollback(zg_conn *c);
  * it only while this stands where it read it. */
 uint32_t zg_unsure(zg_conn *c);
 void zg_unsettle(zg_conn *c);
+
+/* The transaction of the connection's owner is not to be committed, WHY says
+ * why: its writes were given up part way, each call of them having succeeded
+ * (4.3.0). Every commit is refused with WHY until a rollback. */
+void zg_bar(zg_conn *c, const char *why);
 
 /* Reads the next result byte. An EXCEPTION_THROWN is turned into a failure
  * with the server's message in zg_error(), and the exception's message is

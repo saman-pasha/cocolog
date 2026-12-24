@@ -917,14 +917,16 @@ agent that edits its own dialect card drifts exactly the way the prose drifted.
 
 ### Why the knowledge base is not the agent's memory
 
-The obvious move is wrong here, for three costs that can be named:
+The obvious move is wrong here, for two costs that can be named, and a third that was one
+through 4.2.1:
 
-1. Every `assert` rewrites the **whole** predicate — `on_assert` → `coco_zg_sync_pred` forgets
-   the predicate and re-asserts every surviving clause (`lib/zigurat-kb.cicili:343-432`).
-   Appending message 1,000 to `msg/3` writes 1,000 rows and deletes 1,000.
+1. A commit writes one row for each clause that came and takes one for each that went (4.3.0;
+   it rewrote the **whole** predicate before, 1,000 rows for message 1,000 of `msg/3`). What
+   stays dear is reading: a process's first call of `msg/3` fetches every message there is.
 2. A clause row must fit a page and **nothing in-process checks it**; the refusal arrives at the
    turn's flush, so the `assertz` that caused it succeeded and a `catch/3` around it never fired.
-3. `retract/1` is a linear scan plus a whole-predicate rewrite, so nothing may be a mutable queue.
+3. Through 4.2.1 `retract/1` rewrote the predicate too, and two workers could take one job. A
+   queue of facts gives each job to one of them now: the second's commit is refused, by name.
 
 Files hold bulk; the knowledge base holds what several processes must **agree** on; a clause
 holds a path. **Add KB state when** more than one agent process must agree — and then copy

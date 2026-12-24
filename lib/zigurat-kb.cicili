@@ -51,6 +51,14 @@
 
 (DEFMACRO coco-chunk-bytes () *chunk-bytes*)
 
+;;; THE ORDINAL OF THE LAST CLAUSE OF RULES (4.3.0): behind any that a clause
+;;; is given, so that rules go in before it and its row stays as it is. Of
+;;; eighteen digits, all that a dump's reader takes (`dump_nums')
+(DEFMACRO coco-zg-far () '(cast i64 576460752303423488))
+
+;; the I-th of the N rows that are sent, BACK from the last
+(DEFMACRO coco-zg-nth (i) `(? back (- (- n ,i) 1) ,i))
+
 
 (generic decl-zigurat-kb
   ()
@@ -67,9 +75,10 @@
     ;; Off while the fetch hook is asserting what it just read, so that
     ;; clauses coming OUT of the database are not written straight back in.
     (member int          write_through)
-    ;; Batching, for a WHOLE TURN: an assert normally re-syncs its WHOLE
-    ;; predicate -- forget the clauses, send them all again -- which is
-    ;; right for one assert and quadratic for a run of them: N clauses of
+    ;; Batching, for a WHOLE TURN: an assert normally syncs its predicate
+    ;; there and then. Through 4.2.1 that was forgetting its clauses and
+    ;; sending them all again, right for one assert and quadratic for a run
+    ;; of them: N clauses of
     ;; one predicate cost N syncs of up to N clauses, and every sync's
     ;; forget walks the dead row versions the previous ones left. Measured:
     ;; 150 clauses took 61 seconds. Under `batch', the write hooks only
@@ -96,6 +105,48 @@
     ;; went with a rollback is to be written again (`coco_zg_say_again')
     (member int          turned)
     (member int          again)
+    ;; the predicate, plus one, of which another session had taken a row that
+    ;; the owner's transaction meant to take: 0 for none, and until a rollback
+    ;; (4.3.0). CIRCLE: how many times running this session was the one of two
+    ;; that waited for each other to be told so (`coco_zg_give_way')
+    (member size_t       clash)
+    (member int          circle)
+    (member int          circled)
+    ;; WHAT THE OWNER HAS CHANGED OF PREDICATE THEIRS (plus one) AND NOT WRITTEN
+    ;; YET, for a write of another thread's to leave alone (4.3.0,
+    ;; `coco_zg_theirs'): the ids of the rows, and the cells of the clauses that
+    ;; have none, each least first. TWRITE is the write it was noted for
+    ;; (`coco_g_write_no'), TVER the predicate's `tver' where it still holds
+    ;; and TPACKS the store's compactions by then, each of which gives every
+    ;; clause another cell; and TLAST is the clause an assertz of another
+    ;; thread's has just put in
+    (member size_t       theirs)
+    (member i64 *        tid)
+    (member size_t       ntid)
+    (member size_t *     tcell)
+    (member size_t       ntcell)
+    (member u64          twrite)
+    (member u32          tver)
+    (member u64          tpacks)
+    (member size_t       tlast)
+    ;; ...and whether it went in at the front
+    (member int          tfront)
+    ;; the program files' reads that are under way, and whether the batch was
+    ;; opened for them alone (`coco_zg_on_load')
+    (member int          loads)
+    (member int          lbatch)
+    ;; A WORKER'S TURN (4.3.0, `step_retake' in cocolog.cicili). MNAME is the
+    ;; machine it runs, MHASH and MLEN what its state was as it was loaded
+    ;; (`coco_zg_machine_same'), RETAKE what takes the machine again after a
+    ;; rollback of the program's own, nil for a run that claimed none; TAKEN 1
+    ;; once another worker had it by then, and NCOMMITS how many times the
+    ;; program has committed for itself
+    (member char         mname [256])
+    (member u64          mhash)
+    (member size_t       mlen)
+    (member func retake ((void * zp)) (out int))
+    (member int          taken)
+    (member int          ncommits)
     (member char         err [256])
     ;; THE ID OF THE MACHINE THIS ATTACHMENT IS WORKING ON, 0 for none.
     ;; Set by `coco_zg_load' out of the header it just read and by
@@ -121,10 +172,9 @@
   (decl) (func coco_zg_attach ((coco_zg * z) (zg_conn * db) (coco_machine * m)
                              (coco_store * st) (const char * kb)))
 
-  ;;; Writes every clause of one predicate to the database, replacing whatever
-  ;;; was there. This is what `on_assert' does, and doing the whole predicate
-  ;;; rather than the one clause is what keeps `asserta' correct -- see the
-  ;;; implementation.
+  ;;; Writes what this session has changed of one predicate to the database:
+  ;;; the rows of the clauses that went are deleted, and the clauses that have
+  ;;; no row are given one (4.3.0) -- see the implementation. 1, or 0 refused.
   (decl) (func coco_zg_sync_pred ((coco_zg * z) (size_t pi)) (out int))
 
   ;;; Sends a whole program to the database, clause by clause, as if consulted.
@@ -152,7 +202,20 @@
   ;;; refused -- and what goals did to the program's predicates in it is taken
   ;;; back here as well (4.2.0).
   (decl) (func coco_zg_committed ((coco_zg * z)))
+  ;;; asked of a server's connection as the process's first is opened: 0 when
+  ;;; it is to be opened again
+  (decl) (func coco_zg_probe ((zg_conn * db)) (out int))
   (decl) (func coco_zg_rolled_back ((coco_zg * z)))
+  ;; the same with the caller's write barrier around it, and then, outside it,
+  ;; the pause where two sessions waited for each other
+  (decl) (func coco_zg_take_back ((coco_zg * z)))
+  (decl) (func coco_zg_give_way ((coco_zg * z)))
+  ;;; what a green task's own calls of procedures wrote, as the task ends:
+  ;;; committed where OK, else rolled back; 0 with WHY where it could not be
+  (decl) (func coco_zg_task_ended ((coco_store * st) (int ok) (char * why) (size_t cap)) (out int))
+  ;;; whether the machine Z's turn runs stands in the knowledge base as it was
+  ;;; loaded, and is WORKER's
+  (decl) (func coco_zg_machine_same ((coco_zg * z) (const char * worker)) (out int))
 
   ;;; The `z' a store is riding, or null for an arrangement that is not on
   ;;; one. What it is FOR is `library(zigurat)': `zigurat_commit' and
@@ -193,6 +256,12 @@
   ;;; binding upstream catches up.
   (decl) (func zg_page_size ((zg_conn * c)) (out llong))
 
+  ;; the server's procedures are of a release before 4.3.0, which has neither
+  ;; `clause_rows' nor `forget_rows'; and whether it was asked
+  ;; (`coco_zg_probe')
+  (static) (var int coco_zg_old . 0)
+  (static) (var int coco_zg_asked . 0)
+
   (static)
   (func coco_zg_fail ((coco_zg * z) (const char * what)) (out int)
         (snprintf (-> z err) 256 "%s: %s" what
@@ -204,8 +273,12 @@
         ;; `ce_commit'), so the next write on this worker, another task's,
         ;; would be refused for this one. The owner's is the run's, which the
         ;; host commits or rolls back at its end.
+        ;; where the server ended the worker's connection with the refusal,
+        ;; the next write has a new one (4.3.0); asked twice, as it says once
+        ;; of a commit that nobody can say was made, and the reason above
+        ;; says it already
         (if (and (!= (-> z db) nil) (not (zg_owns (-> z db))))
-            (zg_rollback (-> z db)))
+            (if (not (zg_renew (-> z db))) (zg_renew (-> z db))))
         (return 0))
 
   ;;; Reads a call to its end, keeping nothing. Used after a call whose answer
@@ -264,10 +337,22 @@
   (static) (decl) (func coco_zg_fetch_fail ((coco_store * st) (coco_zg * z) (const char * what)
                                             (int wire) (int oom)) (out int))
 
+  (static) (decl) (func coco_zg_kept ((coco_pred * p) (size_t i)) (out int))
+  (static) (decl) (func coco_zg_memory ((coco_zg * z)) (out int))
+  (static) (decl) (func coco_zg_spare ((const coco_dbrow * d)) (out int))
+  (static) (decl) (func coco_zg_is_dirty ((coco_zg * z) (size_t pi)) (out int))
+  (static) (decl) (func coco_zg_id_cmp ((const void * a) (const void * b)) (out int))
+  (static) (decl) (func coco_zg_on_load ((coco_store * st) (void * ctx) (int begin)) (out int))
+  (static) (decl) (func coco_zg_say_again_of ((coco_zg * z) (size_t pi)) (out int))
+  (static) (decl) (func coco_zg_row_text ((coco_zg * z) (size_t cell) (u64 origin) (coco_strbuf * b)) (out int))
+  (static) (decl) (func coco_zg_text_hash ((coco_machine * m) (const char * s) (size_t n) (u64 * h1) (u64 * h2)))
+  (static) (decl) (func coco_zg_clause_hash ((coco_zg * z) (size_t cell) (u64 origin) (u64 * h1) (u64 * h2)) (out int))
+
   (func coco_zg_attach ((coco_zg * z) (zg_conn * db) (coco_machine * m)
                       (coco_store * st) (const char * kb))
         (memset z 0 (sizeof coco_zg))
         (set (-> z db) db)
+        (zg_each_thread db)
         (set (-> z m) m)
         (set (-> z st) st)
         (set (-> z write_through) 1)
@@ -275,7 +360,9 @@
         (set (-> st ctx) (cast (void *) z))
         ;; ANOTHER CONNECTION, OR ANOTHER KNOWLEDGE BASE: nothing the store
         ;; knew of what rows hold is known of these (3.63.1)
-        (for ((size_t i . 0)) (< i (-> st wrcap)) ((++ i)) (coco_undo_free st i))
+        (for ((size_t i . 0)) (< i (-> st wrcap)) ((++ i))
+          (coco_undo_free st i)
+          (coco_rows_drop (aof (nth i (-> st wr)))))
         (free (cast (void *) (-> st wr)))
         (set (-> st wr) nil)
         (set (-> st wrcap) 0)
@@ -333,6 +420,8 @@
         (set (-> st on_dynamic) coco_zg_on_dynamic)
         ;; and before a goal changes a predicate, for a rollback (4.2.1)
         (set (-> st on_change) coco_zg_on_change)
+        ;; and as a program file's read begins and ends (4.3.0)
+        (set (-> st on_load) coco_zg_on_load)
         ;; and the names the program took of the system's and the
         ;; libraries' (4.0.0), asked for as the first query starts
         (set (-> st own) coco_zg_own)
@@ -365,6 +454,7 @@
   ;;; cursor is not ordered and clause order is part of what a Prolog program
   ;;; means.
   (struct coco_zg_row
+    (member i64    id)
     (member i64    ordinal)
     (member char * body))
 
@@ -372,8 +462,11 @@
   (func coco_zg_row_cmp ((const void * a) (const void * b)) (out int)
         (let ((const coco_zg_row * x . #'(cast (const coco_zg_row *) a))
               (const coco_zg_row * y . #'(cast (const coco_zg_row *) b)))
+          ;; two of one ordinal, which two sessions gave them at one moment,
+          ;; by their ids (4.3.0)
           (return (? (< (-> x ordinal) (-> y ordinal)) -1
-                     (? (> (-> x ordinal) (-> y ordinal)) 1 0)))))
+                     (? (> (-> x ordinal) (-> y ordinal)) 1
+                        (? (< (-> x id) (-> y id)) -1 (? (> (-> x id) (-> y id)) 1 0)))))))
 
   ;;; A FETCH THAT FAILED, said where the store reads it (2.11.1): WHAT on
   ;;; the store's `fetch_err' -- followed by the connection's own words when
@@ -431,21 +524,22 @@
   ;;;
   ;;;   0  ASK whether they are: 1 or 0.
   ;;;   1  NOW THEY ARE: every slot, ARG the greatest ordinal among the rows
-  ;;;      (-1 for none) -- once the whole predicate is written, or its
-  ;;;      slots from W, or its rows fetched.
+  ;;;      (-1 for none) -- once a sync has written what changed, or its rows
+  ;;;      are fetched.
   ;;;   2  AN ASSERTZ THE ROWS CAN FOLLOW, ARG its clause: one slot more
   ;;;      than they knew of, its clause the last, and one change more, the
   ;;;      append's own (`coco_pred_add_clause'); its slot is then one a
   ;;;      sync writes on its own. Anything else -- an asserta, a re-read's
   ;;;      insert, a module's clause it was not told of, a sweep of the dead
-  ;;;      -- and the rows are known no more: the next sync writes the whole
-  ;;;      predicate.
-  ;;;   3  KNOWN NO MORE: a retract, a declaration, a sync under way.
+  ;;;      -- and the rows are known so no more: the next sync goes through
+  ;;;      every clause and every row (4.3.0; through 4.2.1 it wrote the whole
+  ;;;      predicate again).
+  ;;;   3  KNOWN SO NO MORE: a retract, a declaration, a sync under way.
   ;;;
-  ;;; The records grow only to be set (1), as the store's predicates do,
-  ;;; and a growth refused leaves the rows not known: the next sync writes
-  ;;; the whole predicate, as it always did. Every act runs under the green
-  ;;; world's write barrier, or with no world: the hooks' callers hold it.
+  ;;; Which row holds which clause is known whatever this says (`coco_dbrow').
+  ;;; The records grow only to be set (1), as the store's predicates do. Every
+  ;;; act runs under the green world's write barrier, or with no world: the
+  ;;; hooks' callers hold it.
   ;; a record for each of the store's predicates: 0 where there is no memory
   (static)
   (func coco_zg_rows_room ((coco_store * st)) (out int)
@@ -466,7 +560,7 @@
   ;;; A predicate a goal asserted into or retracted from since the last commit
   ;;; is dropped here and read again by whoever asks for it next, as it is
   ;;; committed. Through 4.1.1 only the list of what was to be written was
-  ;;; emptied, and the clauses stayed in this process; and a predicate is
+  ;;; emptied, and the clauses stayed in this process; and a predicate was
   ;;; written back whole. So `assertz(order(1))' whose commit the disk refused,
   ;;; rolled back, stood in the knowledge base after the next
   ;;; `assertz(order(2))' -- without the outbox's letter that was written
@@ -519,19 +613,162 @@
               (if (not (coco_zg_rows_room st)) (return nil)))
           (return (aof (nth pi (-> st wr))))))
 
+  (static)
+  (func coco_zg_size_cmp ((const void * a) (const void * b)) (out int)
+        (let ((size_t x . #'(cof (cast (const size_t *) a))) (size_t y . #'(cof (cast (const size_t *) b))))
+          (return (? (< x y) -1 (? (> x y) 1 0)))))
+
+  (static)
+  (func coco_zg_theirs_end ((coco_zg * z))
+        (free (-> z tid)) (free (-> z tcell))
+        (set (-> z tid) nil) (set (-> z tcell) nil)
+        (set (-> z ntid) 0) (set (-> z ntcell) 0) (set (-> z theirs) 0))
+
+  ;; whether the clause at CELL is one of the owner's, not written yet
+  (static)
+  (func coco_zg_their_clause ((coco_zg * z) (size_t cell)) (out int)
+        (let ((size_t lo . 0) (size_t hi . #'(-> z ntcell)))
+          (while (< lo hi)
+            (let ((size_t mid . #'(+ lo (/ (- hi lo) 2))))
+              (if (< (nth mid (-> z tcell)) cell) (set lo (+ mid 1)) (set hi mid))))
+          (return (and (< lo (-> z ntcell)) (== (nth lo (-> z tcell)) cell)))))
+
+  ;;; ANOTHER THREAD'S GOAL IS ABOUT TO CHANGE PI, and what the owner has
+  ;;; changed of it by now and not written is the owner's, to commit or to roll
+  ;;; back: that thread's write leaves it alone (4.3.0). It wrote all of it
+  ;;; through 4.2.1, and a retract the host then rolled back had been committed
+  ;;; by its task's assertz. Noted before a goal's first change of PI, and before
+  ;;; a file that a task consults takes a clause.
+  ;;;
+  ;;; ASKED OF WHAT THE OWNER'S TRANSACTION HAS DONE (`turn'), which stands
+  ;;; until that has ended, and never of its list: a flush empties the list
+  ;;; before it writes, and a commit that was refused left it empty over all
+  ;;; that was not written. In this release's first cut a task's next assertz
+  ;;; then committed the turn its host had just been refused.
+  ;;;
+  ;;; THE RULES' LAST CLAUSE IS NOBODY'S: whoever commits the first rule
+  ;;; commits it too, or a call that none of the rules matches fails where it
+  ;;; raises
+  (static)
+  (func coco_zg_theirs ((coco_zg * z) (size_t pi))
+        (let ((coco_store * st . #'(-> z st)) (coco_machine * m . #'(coco_zg_machine z))
+              (u64 no . #'(coco_g_write_no))
+              (coco_wrows * r . nil) (coco_pred * p . nil) (char * has . nil) (size_t lx . 0))
+          (if (and (== (-> z theirs) (+ pi 1)) (== (-> z twrite) no)) (return))
+          ;; nothing has changed it since but writes like this one, each its
+          ;; own row
+          (if (and (and (== (-> z theirs) (+ pi 1)) (== (-> z tpacks) (cast u64 (-> st ncompacts))))
+                   (== (-> z tver) ($ (coco-pred-at (-> st predp) pi) tver)))
+              (block (set (-> z twrite) no) (return)))
+          (coco_zg_theirs_end z)
+          (if (or coco_zg_old (>= pi (-> st npreds))) (return))
+          (set r (coco_zg_row_of z pi))
+          (set p (aof (coco-pred-at (-> st predp) pi)))
+          (if (== r nil) (block (coco_oom m) (return)))
+          (if (== (bitand (-> r turn) 3) 0) (return))
+          (set lx (coco_ssu_last_ix st (-> z m) pi))
+          (set has (cast (char *) (calloc (+ (-> p nclauses) 1) 1)))
+          (set (-> z tid) (cast (i64 *) (malloc (* (+ (-> r nrows) 1) (sizeof i64)))))
+          (set (-> z tcell) (cast (size_t *) (malloc (* (+ (-> p nclauses) 1) (sizeof size_t)))))
+          (if (or (or (== has nil) (== (-> z tid) nil))
+                  (or (== (-> z tcell) nil) (not (coco_rows_tie (-> z m) p (-> r rows) (-> r nrows)))))
+              (block (free has) (coco_zg_theirs_end z) (coco_oom m) (return)))
+          (for ((size_t j . 0)) (< j (-> r nrows)) ((++ j))
+            (let ((coco_dbrow * d . #'(aof (nth j (-> r rows)))) (size_t at . #'($ (nth j (-> r rows)) at)))
+              (if (and (!= at 0) (and (coco_zg_kept p (- at 1)) (== (-> d origin) (nth (- at 1) (-> p origins)))))
+                  (set (nth (- at 1) has) 1)
+                (if (not (coco_zg_spare d))
+                    (block (set (nth (-> z ntid) (-> z tid)) (-> d id))
+                           (set (-> z ntid) (+ (-> z ntid) 1)))))))
+          (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+            (if (and (!= i lx) (and (== (nth i has) (cast char 0)) (coco_zg_kept p i)))
+                (block (set (nth (-> z ntcell) (-> z tcell)) (nth i (-> p clauses)))
+                       (set (-> z ntcell) (+ (-> z ntcell) 1)))))
+          (free has)
+          (qsort (cast (void *) (-> z tid)) (-> z ntid) (sizeof i64) coco_zg_id_cmp)
+          (qsort (cast (void *) (-> z tcell)) (-> z ntcell) (sizeof size_t) coco_zg_size_cmp)
+          (set (-> z theirs) (+ pi 1))
+          (set (-> z tver) (-> p tver))
+          (set (-> z tpacks) (cast u64 (-> st ncompacts)))
+          (set (-> z twrite) no)))
+
   ;;; A GOAL IS ABOUT TO CHANGE PI (`on_change', lib/kb.cicili). Kept, unless
   ;;; it is a load's change, or a green worker's: another thread's write is
   ;;; committed where it is made, one that was refused is taken back by the
   ;;; assert itself, and a module's clause that worker's goal takes is gone
   ;;; whatever the owner's transaction comes to
+  ;;;
+  ;;; ...OR A FILE'S LOAD IS (WHAT 3, and I its origin): the rows of the
+  ;;; clauses it is about to take are marked as its own to take. Where another
+  ;;; session has taken one by then, the knowledge base says what the file
+  ;;; says, and nobody is refused for it.
+  ;;;
+  ;;; 6: THE FILE HAS BEEN READ, and which of the rows it says again is found
+  ;;; (`coco_zg_say_again_of'), before a goal of the program's takes one: a fact
+  ;;; of the file's that two processes consult and retract is given to one of
+  ;;; them, as it is where neither consults anything.
+  ;;;
+  ;;; 4: THE STORE IS ABOUT TO BE COMPACTED, which leaves a clause that is gone
+  ;;; without a cell to read. What a file's says is worked out before. 5:
+  ;;; CLAUSES HAVE MOVED (`coco_rows_moved'), the owner's among them
+  (static)
+  (func coco_zg_by_file ((coco_zg * z) (size_t pi) (u64 origin))
+        (let ((coco_wrows * r . #'(coco_zg_row_of z pi)) (coco_pred * p . #'(aof (coco-pred-at (-> (-> z st) predp) pi))))
+          (if (== r nil) (block (coco_oom (coco_zg_machine z)) (return)))
+          (set (-> r reread) 1)
+          (for ((int k . 0)) (< k 2) ((++ k))
+            (let ((coco_dbrow * v . #'(? (== k 0) (-> r rows) (-> r crows)))
+                  (size_t n . #'(? (== k 0) (-> r nrows) (-> r ncrows))))
+              (if (and (!= v nil) (> n 0))
+                  (block
+                    (if (not (coco_rows_tie (-> z m) p v n)) (block (coco_oom (coco_zg_machine z)) (return)))
+                    (for ((size_t j . 0)) (< j n) ((++ j))
+                      (let ((size_t at . #'($ (nth j v) at)))
+                        (if (and (!= at 0) (and (coco_zg_kept p (- at 1)) (== (nth (- at 1) (-> p origins)) origin)))
+                            (set ($ (nth j v) byfile) 1))))))))))
+
+  (static)
+  (func coco_zg_say_gone ((coco_zg * z))
+        (let ((coco_store * st . #'(-> z st)))
+          (for ((size_t i . 0)) (and (< i (-> st wrcap)) (< i (-> st npreds))) ((++ i))
+            (let ((coco_wrows * r . #'(aof (nth i (-> st wr)))))
+              (for ((int k . 0)) (< k 2) ((++ k))
+                (let ((coco_dbrow * v . #'(? (== k 0) (-> r rows) (-> r crows)))
+                      (size_t n . #'(? (== v nil) 0 (? (== k 0) (-> r nrows) (-> r ncrows)))))
+                  (for ((size_t j . 0)) (< j n) ((++ j))
+                    (let ((coco_dbrow * d . #'(aof (nth j v))))
+                      (if (and (and (== (-> d at) 0) (!= (-> d origin) 0))
+                               (and (not (-> d hashed)) (!= (-> d cell) (cast size_t -1))))
+                          (set (-> d hashed) (coco_zg_clause_hash z (-> d cell) (-> d origin) (aof (-> d h1)) (aof (-> d h2))))))))))))) 
+
   (static)
   (func coco_zg_on_change ((coco_store * st) (void * ctx) (size_t pi) (int what) (size_t i)) (out void)
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx)) (coco_wrows * r . nil))
+          (if (== what 4) (block (if (not coco_zg_old) (coco_zg_say_gone z)) (return)))
+          (if (== what 6)
+              (block
+                (if (and (not coco_zg_old) (zg_owns (-> z db)))
+                    (for ((size_t k . 0)) (and (< k (-> st wrcap)) (< k (-> st npreds))) ((++ k))
+                      (if ($ (nth k (-> st wr)) reread)
+                          (if (not (coco_zg_say_again_of z k)) (coco_oom (coco_zg_machine z))))))
+                (return)))
+          (if (== what 5)
+              (let ((coco_moved * mv . #'(cast (coco_moved *) i)))
+                (if (!= (-> z theirs) (+ pi 1)) (return))
+                (for ((size_t x . 0)) (< x (-> mv n)) ((++ x))
+                  (for ((size_t j . 0)) (< j (-> z ntcell)) ((++ j))
+                    (if (== (nth j (-> z tcell)) (nth x (-> mv was))) (set (nth j (-> z tcell)) (nth x (-> mv to))))))
+                (qsort (cast (void *) (-> z tcell)) (-> z ntcell) (sizeof size_t) coco_zg_size_cmp)
+                (return)))
           (if (or (not (-> z write_through)) (>= pi (-> st npreds))) (return))
+          (if (and (== what 3) (zg_owns (-> z db)))
+              (block (if (and (!= i 0) (not coco_zg_old)) (coco_zg_by_file z pi (cast u64 i))) (return)))
           (if (not (zg_owns (-> z db)))
               (block
+                (coco_zg_theirs z pi)
                 (if (!= (-> st nundo) 0)
                     (block
+                      (if (and (== what 3) (!= i 0)) (coco_undo_forget st pi (cast u64 i) 0))
                       (if (and (== what 1) (< i ($ (coco-pred-at (-> st predp) pi) nclauses)))
                           (coco_undo_gone st pi (nth i ($ (coco-pred-at (-> st predp) pi) clauses))))
                       (if (and (== ($ (coco-pred-at (-> st predp) pi) taken) 0)
@@ -591,11 +828,15 @@
         (return 0))
 
   (func coco_zg_committed ((coco_zg * z))
+        (if (zg_owns (-> z db)) (block (set (-> z circle) 0) (set (-> z ncommits) (+ (-> z ncommits) 1))))
         (if (not (-> z turned)) (return))
         (if (not (zg_owns (-> z db))) (return))
         (let ((coco_store * st . #'(-> z st)) (int left . 0))
           (for ((size_t i . 0)) (< i (-> st wrcap)) ((++ i))
             (let ((coco_wrows * r . #'(aof (nth i (-> st wr)))))
+              (coco_rows_settle r)
+              ;; rows a program's own call took are gone for good
+              (if (== (-> r look) 1) (set (-> r look) 2))
               (if (!= (bitand (-> r turn) 127) 0)
                   (block
                     (coco_undo_free st i)
@@ -607,8 +848,69 @@
                     (if (!= (bitand (-> r turn) 127) 0) (set left 1))))))
           (set (-> z turned) left)))
 
+  ;;; TWO SESSIONS WAITED FOR EACH OTHER'S ROWS, and this one was told to roll
+  ;;; back, and has. A little time before its next turn, or it takes the row
+  ;;; the other waits for again before that one has woken, and is told again:
+  ;;; 65 times running, in this release's first cut. A longer time each time
+  ;;; running, and never the same for two
+  (func coco_zg_give_way ((coco_zg * z))
+        (if (not (-> z circled)) (return))
+        (set (-> z circled) 0)
+        (if (< (-> z circle) 6) (set (-> z circle) (+ (-> z circle) 1)))
+        (let ((timespec ts) (int most . #'(* 2000 (<< 1 (-> z circle)))))
+          (clock_gettime CLOCK_MONOTONIC (aof ts))
+          (usleep (cast useconds_t (+ 1000 (% (cast int (bitand (/ ($ ts tv_nsec) 64) 1048575)) most))))))
+
+  ;;; ...AND READ LEVEL WITH ITS ROWS where the rollback gives it back out of
+  ;;; memory, as it was before the turn (4.3.0): a predicate with a module's
+  ;;; clauses among the rows', or a library's name, or one that a file's load
+  ;;; changed. What other sessions have committed since is not in that copy.
+  ;;; In this release's first cut a job another session had taken came back so,
+  ;;; and the turn that was refused for it was refused for ever. The next call
+  ;;; of the predicate reads the rows (`coco_zg_refresh'), or its next write.
+  ;;;
+  ;;; HERE says which rows of the last commit had their clause in the program
+  ;;; until the rollback took it: a green task had committed it meanwhile, and
+  ;;; it is to come in again; where the clause was gone before, a file's load
+  ;;; took it, and its row is still to go. OUT 1: the rollback left the rows to
+  ;;; say all that no module's clause does, and they are read as at first
+  (static)
+  (func coco_zg_level ((coco_zg * z) (size_t pi) (const char * here) (int out))
+        (let ((coco_store * st . #'(-> z st))
+              (coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (coco_wrows * r . #'(aof (nth pi (-> st wr)))) (size_t k . 0))
+          (if coco_zg_old (return))
+          (if out (block (coco_rows_drop r) (set (-> r stale) 0) (return)))
+          ;; never read; one that a rollback before this gave back, and nobody
+          ;; has called since, is to be level still
+          (if (and (not (-> p loaded)) (== (-> r stale) 0)) (return))
+          (if (!= here nil)
+              (block
+                (if (not (coco_rows_tie (-> z m) p (-> r rows) (-> r nrows))) (coco_oom (coco_zg_machine z)))
+                (for ((size_t j . 0)) (< j (-> r nrows)) ((++ j))
+                  ;; one that an open call sees still is dead where it stands
+                  (if (or (== (nth j here) (cast char 0))
+                          (and (!= ($ (nth j (-> r rows)) at) 0) (coco_zg_kept p (- ($ (nth j (-> r rows)) at) 1))))
+                      (block (set (nth k (-> r rows)) (nth j (-> r rows)))
+                             ;; what a goal took is given back: a file's
+                             ;; clause that is not here is the file's to take
+                             (if (and (!= ($ (nth k (-> r rows)) origin) 0)
+                                      (or (== ($ (nth k (-> r rows)) at) 0)
+                                          (not (coco_zg_kept p (- ($ (nth k (-> r rows)) at) 1)))))
+                                 (set ($ (nth k (-> r rows)) byfile) 1))
+                             (set k (+ k 1)))))
+                (set (-> r nrows) k)
+                (coco_rows_settle r)))
+          (set (-> r stale) 1)
+          (set (-> p loaded) 0)))
+
   (func coco_zg_rolled_back ((coco_zg * z))
+        (coco_zg_take_back z)
+        (coco_zg_give_way z))
+
+  (func coco_zg_take_back ((coco_zg * z))
         (coco_zg_forget_dirty z)
+        (if (zg_owns (-> z db)) (set (-> z clash) 0))
         (if (not (-> z turned)) (return))
         (if (not (zg_owns (-> z db))) (return))
         (with-green-write nil
@@ -616,10 +918,28 @@
           ;; what goes is told to nobody: the rows are gone already
           (set (-> z write_through) 0)
           (for ((size_t i . 0)) (and (< i (-> st wrcap)) (< i (-> st npreds))) ((++ i))
-            (let ((int turn . #'($ (nth i (-> st wr)) turn)) (int next . 0))
+            (let ((int turn . #'($ (nth i (-> st wr)) turn)) (int next . 0) (char * here . nil) (int out . 0)
+                  (coco_wrows * r . #'(aof (nth i (-> st wr)))))
+              ;; the rows are again what they were at the last commit, and
+              ;; the ones a program's own call took are there again
+              (coco_rows_revert r)
+              (if (== (-> r look) 1) (set (-> r look) 0))
               (if (!= (bitand turn 127) 0)
                   (block
-                    (if (!= (bitand turn 1) 0) (coco_pred_roll_back st (-> z m) i))
+                    (if (!= (bitand turn 1) 0)
+                        (block
+                          (set out (and (!= (-> r undo) nil) (not (and (-> (-> r undo) kept) (-> (-> r undo) all)))))
+                          (set here (cast (char *) (calloc (+ (-> r nrows) 1) 1)))
+                          (if (or (== here nil)
+                                  (not (coco_rows_tie (-> z m) (aof (coco-pred-at (-> st predp) i)) (-> r rows) (-> r nrows))))
+                              (coco_oom (coco_zg_machine z))
+                            (for ((size_t j . 0)) (< j (-> r nrows)) ((++ j))
+                              (let ((size_t at . #'($ (nth j (-> r rows)) at)))
+                                (set (nth j here)
+                                     (? (and (!= at 0) (coco_zg_kept (aof (coco-pred-at (-> st predp) i)) (- at 1))) 1 0)))))
+                          (coco_pred_roll_back st (-> z m) i)))
+                    (coco_zg_level z i here out)
+                    (free here)
                     (set next (bitand turn (? (!= (bitand turn 32) 0) 82 210)))
                     (if (and (!= (bitand turn 2) 0) (not (coco_zg_mark_dirty z i)))
                         (coco_oom (coco_zg_machine z)))
@@ -685,6 +1005,7 @@
                      (set (-> r n) (-> p nclauses))
                      (set (-> r w) (-> p nclauses))
                      (set (-> r max) arg)
+                     (set (-> r look) 0)
                      (return 1)))
           (if (== act 3) (block (set (-> r ok) 0) (return 0)))
           (if (not (and (-> r ok) (== (-> r rb) (zg_unsure (-> z db)))))
@@ -700,6 +1021,25 @@
           (set (-> r ok) 0)
           (return 0)))
 
+  ;;; A WRITE OF A THREAD THAT IS NOT THE CONNECTION'S OWNER HAS ENDED, its
+  ;;; transaction committed (RC 1) or rolled back: PI's rows are what it wrote,
+  ;;; or what they were (4.3.0)
+  (static)
+  (func coco_zg_ended ((coco_zg * z) (size_t pi) (int rc))
+        (let ((coco_wrows * r . #'(coco_zg_row_of z pi)))
+          (if (and rc (== (-> z theirs) (+ pi 1))) (set (-> z tver) ($ (coco-pred-at (-> (-> z st) predp) pi) tver))
+            (coco_zg_theirs_end z))
+          (if (== r nil) (return))
+          (if (not (coco_rows_ended r rc)) (coco_oom (coco_zg_machine z)))
+          (if (not rc) (set (-> r ok) 0))))
+
+  ;;; ...AND IS ABOUT TO BEGIN: the rows as they are, where the owner's open
+  ;;; transaction has some of its own among them. 0 no memory
+  (static)
+  (func coco_zg_begins ((coco_zg * z) (size_t pi)) (out int)
+        (let ((coco_wrows * r . #'(coco_zg_row_of z pi)))
+          (return (and (!= r nil) (coco_rows_hold r)))))
+
   ;;; ONE PREDICATE OF THE OWNER'S LIST, written now and taken off it
   ;;; (3.63.1): a fetch's, which levels with the database on what it reads
   ;;; and on nothing else. A thread that is not the owner has no list
@@ -714,6 +1054,493 @@
                 (return (coco_zg_sync_pred z pi)))))
         (return 1))
 
+  ;;; ROW W'S CLAUSE PUT IN, and D, where it is not nil, the row it is: 1, 0
+  ;;; not (WHY and OOM as `coco_row_into_store' says), 2 where it went in and is
+  ;;; no clause of the predicate's, and 3 where it is one and does not stand
+  ;;; behind every other: BEFORE, where it is not (size_t) -1, is the clause it
+  ;;; goes in front of.
+  ;;;
+  ;;; THE LAST CLAUSE OF RULES IS ONE, AND IS LAST (4.3.0): two sessions that
+  ;;; each gave a predicate its first rules each wrote one. A second is no
+  ;;; clause of the program's -- its row is known without one, and stays where
+  ;;; it is for as long as the program has one (`coco_zg_spare') -- and any
+  ;;; other clause goes in before the one that stands. Read as the rows stood,
+  ;;; in this release's first cut, the rules of one session stood behind the
+  ;;; other's last clause, and every call of theirs raised
+  ;;; existence_error(matching_rule, G)
+  (static)
+  (func coco_zg_row_in ((coco_zg * z) (u64 name) (u32 arity) (coco_zg_row * w) (coco_dbrow * d) (size_t before)
+                        (char * why) (int oom0) (int * oom)) (out int)
+        ;; the clause a row became is the predicate's last, and one the store
+        ;; had not: how many there are says nothing, as the first may sweep the
+        ;; dead of a call that is over
+        (let ((coco_store * st . #'(-> z st)) (coco_machine * m . #'(-> z m)) (size_t had . #'(-> st len))
+              (size_t none . #'(cast size_t -1)) (size_t pi . 0) (size_t lcell . #'(cast size_t -1)))
+          (if (!= d nil)
+              (block
+                (set pi (coco_pred_find st name arity))
+                (if (< pi (-> st npreds))
+                    (let ((size_t lx . #'(coco_ssu_last_ix st m pi)))
+                      (if (!= lx none) (set lcell (nth lx ($ (coco-pred-at (-> st predp) pi) clauses))))))))
+          (if (not (coco_row_into_store st m (-> w body) (-> w ordinal) why 192 oom0 oom)) (return 0))
+          (if (== d nil) (return 1))
+          (set pi (coco_pred_find st name arity))
+          (if (>= pi (-> st npreds)) (return 2))
+          (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+                (size_t last . #'(- (-> p nclauses) 1)))
+            (if (or (== (-> p nclauses) 0) (< (nth last (-> p clauses)) had)) (return 2))
+            (set (-> d cell) (nth last (-> p clauses)))
+            (set (-> d origin) (nth last (-> p origins)))
+            (set (-> d id) (-> w id))
+            (set (-> d ord) (-> w ordinal))
+            (if (!= (-> d origin) 0)
+                (block (coco_zg_text_hash m (-> w body) (strlen (-> w body)) (aof (-> d h1)) (aof (-> d h2)))
+                       (set (-> d hashed) 1)))
+            (if (== (coco_ssu_last_ix st m pi) last)
+                (let ((size_t lx . #'(? (== lcell none) (-> p nclauses) (coco_pred_cell_at p lcell))))
+                  (if (>= lx (-> p nclauses)) (return 1))
+                  (let ((size_t span . 0) (size_t mark . #'(-> m heap_len)) (int dyn . #'(-> p dynamic))
+                        (int mine . #'(== (nth lx (-> p muted)) 0)))
+                    (coco_store_get_span m st (-> d cell) (aof span))
+                    (set (-> m heap_len) mark)
+                    (coco_retract_at st m pi last span)
+                    (set (-> p dynamic) dyn)
+                    (set (-> d cell) none)
+                    (set (-> d origin) 0)
+                    ;; a module's own last clause is in no row, and this one
+                    ;; is another program's
+                    (return (? mine 3 2)))))
+            (if (== before none) (set before lcell))
+            (if (== before none) (return 1))
+            (if (not (coco_pred_last_to st m pi (coco_pred_cell_at p before)))
+                (block (snprintf why 192 "%s" "no memory for the rows") (set (cof oom) 1) (return 0)))
+            (return 3))))
+
+  ;;; A SECOND LAST CLAUSE'S ROW, which has none of the program's: taken away
+  ;;; at the next write by every session that read it, all but one would be
+  ;;; told that another was before it
+  (static)
+  (func coco_zg_spare ((const coco_dbrow * d)) (out int)
+        (return (and (== (-> d cell) (cast size_t -1)) (>= (-> d ord) (coco-zg-far)))))
+
+  ;; the rows of clauses, by the clauses' places
+  (static)
+  (func coco_zg_place_cmp ((const void * a) (const void * b)) (out int)
+        (let ((const coco_dbrow * x . #'(cast (const coco_dbrow *) a))
+              (const coco_dbrow * y . #'(cast (const coco_dbrow *) b)))
+          (if (!= (-> x at) (-> y at)) (return (? (< (-> x at) (-> y at)) -1 1)))
+          (return (coco_dbrow_ord_cmp a b))))
+
+  ;;; THE N ROWS OF V IN THE ORDER OF P'S CLAUSES, one whose clause is gone
+  ;;; behind the one it stood behind, and the spare last clauses' past them
+  ;;; all. 0 no memory
+  (static)
+  (func coco_zg_align ((coco_machine * m) (coco_pred * p) (coco_dbrow * v) (size_t n)) (out int)
+        (qsort (cast (void *) v) n (sizeof coco_dbrow) coco_dbrow_ord_cmp)
+        (if (not (coco_rows_tie m p v n)) (return 0))
+        (let ((size_t last . 0))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (cond
+              ((coco_zg_spare (aof (nth i v))) (set ($ (nth i v) at) (cast size_t -1)))
+              ((== ($ (nth i v) at) 0) (set ($ (nth i v) at) last))
+              (#t (set last ($ (nth i v) at))))))
+        (qsort (cast (void *) v) n (sizeof coco_dbrow) coco_zg_place_cmp)
+        (return 1))
+
+  ;;; ---- which clause is which row -----------------------------------------
+
+  ;;; WHAT A ROW SAYS, AS A NUMBER (4.3.0): two sums of its text, in which a
+  ;;; variable is the first, the second ... of its clause and not the `_G12' that
+  ;;; one process's heap made of it, so that the same clause is the same number
+  ;;; whoever wrote it. Two sums of 64 bits, and nothing else compared.
+  (static)
+  (func coco_zg_text_hash ((coco_machine * m) (const char * s) (size_t n) (u64 * h1) (u64 * h2))
+        (let ((coco_varmap vm) (u64 a . #'(cast u64 -3750763034362895579)) (u64 b . #'(cast u64 7046029254386353131))
+              (size_t i . 0) (size_t vars . 0) (int q . 0) (int prev . 0))
+          (coco_varmap_take m (aof vm))
+          (while (< i n)
+            (let ((int c . #'(cast int (cast u8 (nth i s)))) (u64 w . 0))
+              (set w (cast u64 c))
+              (cond
+                ;; in quotes: to the quote that ends it, a backslash's with it
+                ((!= q 0)
+                 (if (and (== c 92) (< (+ i 1) n))
+                     (block (set a (* (xor a w) 1099511628211)) (set b (+ (* (xor b w) 6364136223846793005) 1))
+                            (set i (+ i 1)) (set w (cast u64 (cast u8 (nth i s)))))
+                   (if (== c q) (set q 0))))
+                ((or (== c 34) (or (== c 39) (== c 96))) (set q c))
+                ;; `_G' and digits, where a name begins
+                ((and (and (== c 95) (< (+ i 2) n))
+                      (and (and (== (cast int (nth (+ i 1) s)) 71)
+                                (and (>= (cast int (nth (+ i 2) s)) 48) (<= (cast int (nth (+ i 2) s)) 57)))
+                           (not (or (>= prev 128)
+                                    (or (== prev 95)
+                                        (or (and (>= prev 48) (<= prev 57))
+                                            (or (and (>= prev 65) (<= prev 90)) (and (>= prev 97) (<= prev 122)))))))))
+                 (let ((size_t v . 0) (size_t k . 0))
+                   (set i (+ i 2))
+                   (while (and (< i n) (and (>= (cast int (nth i s)) 48) (<= (cast int (nth i s)) 57)))
+                     (set v (+ (* v 10) (cast size_t (- (cast int (nth i s)) 48))))
+                     (set i (+ i 1)))
+                   (set i (- i 1))
+                   (if (coco_varmap_get (aof vm) v (aof k)) (block)
+                     (block (set vars (+ vars 1)) (set k vars) (coco_varmap_put (aof vm) v k)))
+                   (set w (+ 256 (cast u64 k)))
+                   (set c 48)))
+                (#t (block)))
+              (set prev c)
+              (set a (* (xor a w) 1099511628211))
+              (set b (+ (* (xor b w) 6364136223846793005) 1))
+              (set i (+ i 1))))
+          (coco_varmap_give m (aof vm))
+          (set (cof h1) a)
+          (set (cof h2) b)))
+
+  ;; the same of the row that would hold the clause at CELL of the file ORIGIN:
+  ;; 1, or 0 no memory
+  (static)
+  (func coco_zg_clause_hash ((coco_zg * z) (size_t cell) (u64 origin) (u64 * h1) (u64 * h2)) (out int)
+        (let ((coco_strbuf b) (int ok . 0))
+          (coco_sb_init (aof b))
+          (set ok (coco_zg_row_text z cell origin (aof b)))
+          (if ok (coco_zg_text_hash (-> z m) ($ b s) ($ b len) h1 h2))
+          (coco_sb_free (aof b))
+          (return ok)))
+
+  ;;; ONE ROW OF A PREDICATE AS THE KNOWLEDGE BASE HAS IT NOW: what it says,
+  ;;; whether it is a rule with `=>', and KNOWN, what this session makes of it:
+  ;;; 0 it has never seen it, 1 a clause of the program's is that row, and past
+  ;;; that, less two, its place among the rows whose clauses are gone
+  (struct coco_zg_said
+    (member i64    id)
+    (member i64    ord)
+    (member u64    h1)
+    (member u64    h2)
+    (member int    rule)
+    (member size_t known))
+
+  (static)
+  (func coco_zg_said_cmp ((const void * a) (const void * b)) (out int)
+        (let ((const coco_zg_said * x . #'(cast (const coco_zg_said *) a))
+              (const coco_zg_said * y . #'(cast (const coco_zg_said *) b)))
+          (if (!= (-> x ord) (-> y ord)) (return (? (< (-> x ord) (-> y ord)) -1 1)))
+          (return (? (< (-> x id) (-> y id)) -1 (? (> (-> x id) (-> y id)) 1 0)))))
+
+  ;; every row of NM/AR so, in their order, into *OUT (the caller's to free)
+  ;; and *MANY: 1, or 0 refused, with nothing to free
+  (static)
+  (func coco_zg_say_now ((coco_zg * z) (const char * nm) (u32 ar) (coco_zg_said ** out) (size_t * many)) (out int)
+        (let ((zg_result_t rs) (char cols [256]) (coco_zg_said * v . nil) (size_t n . 0) (size_t cap . 0) (int oom . 0))
+          (if (not (and (zg_call (-> z db) "cocolog::clause_rows")
+                        (and (zg_write_string (-> z db) (-> z kb))
+                             (and (zg_write_string (-> z db) nm) (zg_write_int (-> z db) (cast i32 ar))))))
+              (return (coco_zg_fail z "clause_rows")))
+          (while 1
+            (if (not (zg_result (-> z db) (aof rs)))
+                (block (free (cast (void *) v)) (return (coco_zg_fail z "clause_rows"))))
+            (if (== rs ZG_SUCCESSFUL_DONE) break)
+            (if (== rs ZG_CURSOR_OPEN)
+                (if (not (zg_columns (-> z db) cols 256))
+                    (block (free (cast (void *) v)) (return (coco_zg_fail z "clause_rows")))))
+            (if (== rs ZG_CURSOR_FETCH)
+                (let ((i64 id . 0) (i64 ord . 0) (char * body . nil))
+                  (if (not (and (zg_read_long (-> z db) (aof id) nil)
+                                (and (zg_read_long (-> z db) (aof ord) nil)
+                                     (zg_read_text_alloc (-> z db) (aof body) nil nil))))
+                      (block (free (cast (void *) v)) (return (coco_zg_fail z "clause_rows"))))
+                  (if (and (not oom) (== n cap))
+                      (let ((size_t c2 . #'(? (== cap 0) 64 (* cap 2)))
+                            (coco_zg_said * grown . #'(cast (coco_zg_said *) (realloc (cast (void *) v) (* c2 (sizeof coco_zg_said))))))
+                        (if (== grown nil) (set oom 1)
+                          (block (set v grown) (set cap c2)))))
+                  (if (not oom)
+                      (let ((coco_zg_said * x . #'(aof (nth n v))))
+                        (memset x 0 (sizeof coco_zg_said))
+                        (set (-> x id) id)
+                        (set (-> x ord) ord)
+                        (if (!= body nil)
+                            (block (coco_zg_text_hash (-> z m) body (strlen body) (aof (-> x h1)) (aof (-> x h2)))
+                                   (set (-> x rule) (!= (strstr body "'$ssu',") nil))))
+                        (set n (+ n 1))))
+                  (free (cast (void *) body)))))
+          (if oom (block (free (cast (void *) v)) (return (coco_zg_memory z))))
+          (if (> n 1) (qsort (cast (void *) v) n (sizeof coco_zg_said) coco_zg_said_cmp))
+          (set (cof out) v)
+          (set (cof many) n)
+          (return 1)))
+
+  ;;; THE ROWS OF V, of N, BY WHAT THEY SAY: TAB of SIZE slots, each the first
+  ;;; of its number (plus one), and NXT the next, in their order
+  (struct coco_zg_by
+    (member size_t * nxt)
+    (member size_t * tab)
+    (member size_t   size))
+
+  (static)
+  (func coco_zg_by_free ((coco_zg_by * x))
+        (free (-> x nxt)) (free (-> x tab))
+        (memset x 0 (sizeof coco_zg_by)))
+
+  (static)
+  (func coco_zg_by_slot ((coco_zg_by * x) (const coco_zg_said * v) (u64 h1) (u64 h2)) (out size_t)
+        (let ((size_t i . #'(bitand (cast size_t (xor h1 (>> h1 29))) (- (-> x size) 1))))
+          (while (and (!= (nth i (-> x tab)) 0)
+                      (or (!= ($ (nth (- (nth i (-> x tab)) 1) v) h1) h1) (!= ($ (nth (- (nth i (-> x tab)) 1) v) h2) h2)))
+            (set i (bitand (+ i 1) (- (-> x size) 1))))
+          (return i)))
+
+  (static)
+  (func coco_zg_by_make ((coco_zg_by * x) (const coco_zg_said * v) (size_t n)) (out int)
+        (let ((size_t size . 16))
+          (while (< size (* n 2)) (set size (* size 2)))
+          (set (-> x size) size)
+          (set (-> x nxt) (cast (size_t *) (calloc (+ n 1) (sizeof size_t))))
+          (set (-> x tab) (cast (size_t *) (calloc size (sizeof size_t))))
+          (if (or (== (-> x nxt) nil) (== (-> x tab) nil)) (block (coco_zg_by_free x) (return 0)))
+          ;; from the last, so that each chain runs from the first
+          (for ((size_t k . n)) (> k 0) ((-- k))
+            (let ((size_t s . #'(coco_zg_by_slot x v ($ (nth (- k 1) v) h1) ($ (nth (- k 1) v) h2))))
+              (set (nth (- k 1) (-> x nxt)) (nth s (-> x tab)))
+              (set (nth s (-> x tab)) k)))
+          (return 1)))
+
+  ;;; The first row that says so and is no clause's of the program's yet, one
+  ;;; whose clause is gone before one this session has never seen: its place
+  ;;; plus one, or 0 for none
+  (static)
+  (func coco_zg_by_find ((coco_zg_by * x) (const coco_zg_said * v) (u64 h1) (u64 h2)) (out size_t)
+        (let ((size_t k . #'(nth (coco_zg_by_slot x v h1 h2) (-> x tab))) (size_t strange . 0))
+          (while (!= k 0)
+            (let ((size_t what . #'($ (nth (- k 1) v) known)))
+              (if (> what 1) (return k))
+              (if (and (== what 0) (== strange 0)) (set strange k)))
+            (set k (nth (- k 1) (-> x nxt))))
+          (return strange)))
+
+  ;;; THE CLAUSES A FILE'S LOAD HAS GIVEN P that no row holds, and the N rows of
+  ;;; V that no clause has (AT 0): one that says what a clause says is that
+  ;;; clause's from here on, the first of them the first clause's. A row whose
+  ;;; clause the file's load took (BYFILE) and the same text gives again is one,
+  ;;; so that an unchanged file is written nowhere; and one that another session
+  ;;; has written since, which consulted the same file (ROWS has its text where
+  ;;; V's is that of a row just read, which nobody knows: no ID, and CELL -1).
+  ;;; RESAID on each: what the file says is written again where another session
+  ;;; has taken it by the commit. NOT ONE WHOSE CLAUSE A GOAL TOOK before the
+  ;;; file was read: what a goal took is taken, and goes, whatever a file says
+  ;;; after it -- a job that two sessions took and one consulted again was both's
+  ;;; otherwise. WAS, of NW, is what was known where V is what was just read. 0 no
+  ;;; memory
+  (static)
+  (func coco_zg_again_file ((coco_zg * z) (coco_pred * p) (coco_dbrow * v) (coco_zg_row * rows) (size_t n)
+                            (const coco_dbrow * was) (size_t nw)) (out int)
+        (let ((int file . #'(coco_kb_private (coco_atom_name (-> z m) (-> p name)))) (size_t left . 0) (size_t ns . 0)
+              (size_t none . #'(cast size_t -1)) (int ok . 1) (coco_zg_said * s . nil) (coco_zg_by x)
+              (char * has . #'(cast (char *) (calloc (+ (-> p nclauses) 1) 1))))
+          (if (== has nil) (return 0))
+          ;; the ones met are in V by now, and AT (size_t) -1 in WAS
+          (for ((size_t j . 0)) (< j (+ nw n)) ((++ j))
+            (let ((const coco_dbrow * d . #'(? (< j nw) (aof (nth j was)) (aof (nth (- j nw) v)))))
+              ;; (one that the file said again, and whose row is gone, is to
+              ;; have another)
+              (if (and (and (and (> (-> d at) 0) (<= (-> d at) (-> p nclauses)))
+                            (== (-> d origin) (nth (- (-> d at) 1) (-> p origins))))
+                       (not (and (< j nw) (-> d resaid))))
+                  (set (nth (- (-> d at) 1) has) (cast char 1)))))
+          (for ((size_t i . 0)) (< i (-> p nclauses)) ((++ i))
+            (if (and (== (nth i has) (cast char 0)) (and (coco_zg_kept p i) (or file (!= (nth i (-> p origins)) 0))))
+                (set left (+ left 1))
+              (set (nth i has) (cast char 1))))
+          (if (== left 0) (block (free has) (return 1)))
+          (set s (cast (coco_zg_said *) (calloc (+ n 1) (sizeof coco_zg_said))))
+          (if (== s nil) (block (free has) (return 0)))
+          (for ((size_t i . 0)) (and ok (< i n)) ((++ i))
+            (let ((coco_dbrow * d . #'(aof (nth i v))) (coco_zg_said * y . #'(aof (nth ns s))))
+              (cond
+                ((and (== (-> d id) 0) (and (!= rows nil) (== (-> d cell) none)))
+                 (block
+                   (coco_zg_text_hash (-> z m) ($ (nth i rows) body) (strlen ($ (nth i rows) body)) (aof (-> d h1)) (aof (-> d h2)))
+                   (set (-> d hashed) 1)))
+                ((or (or (== (-> d id) 0) (not (-> d byfile))) (or (!= (-> d at) 0) (== (-> d origin) 0))) (block))
+                ((and (not (-> d hashed)) (!= (-> d cell) none))
+                 (block (set ok (coco_zg_clause_hash z (-> d cell) (-> d origin) (aof (-> d h1)) (aof (-> d h2))))
+                        (set (-> d hashed) ok))))
+              (if (and ok (and (-> d hashed) (or (== (-> d id) 0) (and (-> d byfile) (and (== (-> d at) 0) (!= (-> d origin) 0))))))
+                  (block
+                    (set (-> y h1) (-> d h1)) (set (-> y h2) (-> d h2))
+                    (set (-> y id) (cast i64 i))
+                    ;; one this session knew is taken before a stranger
+                    (set (-> y known) (? (== (-> d id) 0) 0 2))
+                    (set ns (+ ns 1))))))
+          (memset (aof x) 0 (sizeof coco_zg_by))
+          (if (and ok (> ns 0)) (set ok (coco_zg_by_make (aof x) s ns)))
+          (for ((size_t i . 0)) (and ok (and (> ns 0) (< i (-> p nclauses)))) ((++ i))
+            (if (== (nth i has) (cast char 0))
+                (let ((u64 h1 . 0) (u64 h2 . 0) (size_t k . 0))
+                  (set ok (coco_zg_clause_hash z (nth i (-> p clauses)) (nth i (-> p origins)) (aof h1) (aof h2)))
+                  (if ok (set k (coco_zg_by_find (aof x) s h1 h2)))
+                  (if (!= k 0)
+                      (let ((size_t t . #'(cast size_t ($ (nth (- k 1) s) id))) (coco_dbrow * d . #'(aof (nth t v))))
+                        (set ($ (nth (- k 1) s) known) 1)
+                        (if (== (-> d id) 0)
+                            (block (set (-> d id) ($ (nth t rows) id))
+                                   (set (-> d ord) ($ (nth t rows) ordinal))))
+                        (set (-> d cell) (nth i (-> p clauses)))
+                        (set (-> d origin) (nth i (-> p origins)))
+                        (set (-> d byfile) 0)
+                        (set (-> d resaid) 1)
+                        (set (-> d at) (+ i 1)))))))
+          (coco_zg_by_free (aof x))
+          (free (cast (void *) s))
+          (free has)
+          (return ok)))
+
+  ;;; ...of predicate PI, a file's load of which is over: 1, or 0 no memory
+  (static)
+  (func coco_zg_say_again_of ((coco_zg * z) (size_t pi)) (out int)
+        (let ((coco_wrows * r . #'(coco_zg_row_of z pi)) (coco_pred * p . #'(aof (coco-pred-at (-> (-> z st) predp) pi))))
+          (if (== r nil) (return 0))
+          (set (-> r reread) 0)
+          (if (== (-> r nrows) 0) (return 1))
+          (if (not (coco_rows_tie (-> z m) p (-> r rows) (-> r nrows))) (return 0))
+          (for ((size_t j . 0)) (< j (-> r nrows)) ((++ j))
+            (let ((size_t at . #'($ (nth j (-> r rows)) at)))
+              (if (and (!= at 0) (not (coco_zg_kept p (- at 1)))) (set ($ (nth j (-> r rows)) at) 0))))
+          ;; CROWS, what the last commit left, stays as it was: the rows are
+          ;; one array with it until something is written
+          (if (and (== (-> r crows) nil) (> (-> r ncrows) 0))
+              (let ((coco_dbrow * c . #'(cast (coco_dbrow *) (malloc (* (-> r ncrows) (sizeof coco_dbrow))))))
+                (if (== c nil) (return 0))
+                (memcpy (cast (void *) c) (cast (const void *) (-> r rows)) (* (-> r ncrows) (sizeof coco_dbrow)))
+                (set (-> r crows) c)))
+          (return (coco_zg_again_file z p (-> r rows) nil (-> r nrows) nil 0))))
+
+  ;; whether D's clause is there, at the place D says
+  (static)
+  (func coco_zg_stands ((coco_pred * p) (const coco_dbrow * d)) (out int)
+        (return (and (!= (-> d id) 0)
+                     (and (and (> (-> d at) 0) (<= (-> d at) (-> p nclauses))) (coco_zg_kept p (- (-> d at) 1))))))
+
+  ;;; PI BROUGHT LEVEL WITH ITS ROWS, the N of ROWS in their order (4.3.0): a
+  ;;; clause whose row another session took goes, a row another wrote comes in
+  ;;; at its place, and all else stands -- the calls that are open on it, a
+  ;;; module's clauses, and what the connection's owner has changed and not
+  ;;; committed: a row it put in, which another thread's transaction does not
+  ;;; see, and one it took out, which that one sees still. 1, or 0 with nothing
+  ;;; changed. Read so where a rollback gave the predicate back out of memory
+  ;;; (`coco_zg_rolled_back'), and where a green task's write was refused, whose
+  ;;; rollback reads nothing again as the clauses are its host's: through this
+  ;;; release's first cut either was refused for ever.
+  (static)
+  (func coco_zg_refresh ((coco_zg * z) (size_t pi) (coco_zg_row * rows) (size_t n)
+                         (char * why) (int * oom)) (out int)
+        (let ((coco_store * st . #'(-> z st)) (coco_machine * m . #'(-> z m))
+              (coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (coco_wrows * r . #'(coco_zg_row_of z pi))
+              (size_t nw . #'(-> r nrows)) (size_t nc . #'(-> r ncrows))
+              (coco_dbrow * v . #'(cast (coco_dbrow *) (calloc (+ (+ n nw) 1) (sizeof coco_dbrow))))
+              (coco_dbrow * was . #'(cast (coco_dbrow *) (malloc (* (+ nw 1) (sizeof coco_dbrow)))))
+              ;; the rows of the last commit, by their ids
+              (coco_dbrow * com . #'(cast (coco_dbrow *) (malloc (* (+ nc 1) (sizeof coco_dbrow)))))
+              (size_t * next . #'(cast (size_t *) (malloc (* (+ n 1) (sizeof size_t)))))
+              (size_t none . #'(cast size_t -1)) (size_t k . 0) (size_t more . 0) (int ok . 1) (int oom0 . #'(-> st oom))
+              (int open . #'(or (!= (-> r crows) nil) (!= nw nc))) (int dyn . #'(-> p dynamic))
+              (size_t low . 0) (size_t lim . #'(cast size_t -1)) (size_t limc . #'(cast size_t -1))
+              (size_t any . #'(cast size_t -1)) (size_t anyc . #'(cast size_t -1))
+              (size_t mark . #'(-> m heap_len)))
+          (if (or (or (or (== v nil) (== was nil)) (or (== com nil) (== next nil)))
+                  (not (coco_rows_tie m p (-> r rows) nw)))
+              (block (free (cast (void *) v)) (free (cast (void *) was)) (free (cast (void *) com)) (free next)
+                     (snprintf why 192 "%s" "no memory for the rows") (set (cof oom) 1) (return 0)))
+          (if (> nw 0) (memcpy (cast (void *) was) (cast (const void *) (-> r rows)) (* nw (sizeof coco_dbrow))))
+          (if (> nc 0)
+              (memcpy (cast (void *) com) (cast (const void *) (? (== (-> r crows) nil) (-> r rows) (-> r crows)))
+                      (* nc (sizeof coco_dbrow))))
+          (qsort (cast (void *) was) nw (sizeof coco_dbrow) coco_dbrow_id_cmp)
+          (qsort (cast (void *) com) nc (sizeof coco_dbrow) coco_dbrow_id_cmp)
+          (for ((size_t j . 0)) (< j nw) ((++ j))
+            (let ((size_t at . #'($ (nth j was) at)))
+              (if (and (!= at 0) (not (coco_zg_kept p (- at 1)))) (set ($ (nth j was) at) 0))))
+          ;; the rows known stay as they are, AT -1 in WAS once one is met; one
+          ;; that the owner has taken out is none (CELL -2)
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (let ((i64 id . #'($ (nth i rows) id)) (size_t w . #'(coco_dbrow_there was nw id)))
+              (cond
+                ;; a spare last clause is looked at again: it is the rules'
+                ;; own once the one that stood is gone
+                ((and (< w nw) (coco_zg_spare (aof (nth w was))))
+                 (block (set ($ (nth w was) at) none) (set ($ (nth i v) cell) none)))
+                ((< w nw)
+                 (block (set (nth i v) (nth w was)) (set ($ (nth w was) at) none)))
+                (#t (set ($ (nth i v) cell) (? (< (coco_dbrow_there com nc id) nc) (cast size_t -2) none))))))
+          (set ok (coco_zg_again_file z p v rows n was nw))
+          (if (not ok) (block (snprintf why 192 "%s" "no memory for the rows") (set (cof oom) 1)))
+          ;; and before which clause that stands each new one goes: the next
+          ;; one's among the rows -- but where a file's clause that the file has
+          ;; said again (RESAID) has not the place of its row, it is that one
+          ;; whose row will be written again, and never another
+          ;; session's: the new ones stand among themselves, and among the rows
+          ;; that no file's load has touched, as the rows do. LOW is the place
+          ;; of the last such one before each, LIM and LIMC the last one's
+          ;; after it, ANY and ANYC the next one's of either kind
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (let ((coco_dbrow * d . #'(aof (nth i v))))
+              (set (nth i next) low)
+              (if (and (coco_zg_stands p d) (not (-> d resaid))) (set low (-> d at)))))
+          (for ((size_t i . n)) (> i 0) ((-- i))
+            (let ((coco_dbrow * d . #'(aof (nth (- i 1) v))))
+              (cond
+                ((coco_zg_stands p d)
+                 (block (set any (-> d at)) (set anyc (-> d cell))
+                        (if (not (-> d resaid)) (block (set lim any) (set limc anyc)))))
+                ((and (== (-> d id) 0) (== (-> d cell) none))
+                 (block
+                   (if (and (<= any lim) (> any (nth (- i 1) next))) (block (set lim any) (set limc anyc)))
+                   (set (nth (- i 1) next) limc))))))
+          (for ((size_t j . 0)) (< j nw) ((++ j))
+            (if (!= ($ (nth j was) at) none)
+                ;; the owner's own, not committed yet, stay as they are: a row
+                ;; it put in, and, where a task's write was refused (STALE 2),
+                ;; one whose clause it took, though another session has taken
+                ;; it since -- its commit is to be refused for that. After a
+                ;; rollback only a file's load has taken one, and the row that
+                ;; is gone is as the file has it
+                (if (or (>= (coco_dbrow_there com nc ($ (nth j was) id)) nc)
+                        (and (== (-> r stale) 2)
+                             (and (== ($ (nth j was) at) 0) (not (coco_zg_spare (aof (nth j was)))))))
+                    (block (set (nth (+ n more) v) (nth j was)) (set more (+ more 1)))
+                  ;; (one that the file has said again since is the file's to say)
+                  (if (and (> ($ (nth j was) at) 0) (not ($ (nth j was) resaid)))
+                      (let ((size_t span . 0) (size_t i . #'(coco_pred_cell_at p ($ (nth j was) cell))))
+                        (if (< i (-> p nclauses))
+                            (block
+                              (coco_store_get_span m st ($ (nth j was) cell) (aof span))
+                              (set (-> m heap_len) mark)
+                              (if (!= (-> st nundo) 0) (coco_undo_gone st pi ($ (nth j was) cell)))
+                              (coco_retract_at st m pi i span)
+                              (set (-> p dynamic) dyn))))))))
+          (for ((size_t i . 0)) (and ok (< i n)) ((++ i))
+            (if (and (== ($ (nth i v) id) 0) (== ($ (nth i v) cell) none))
+                (let ((int rc . #'(coco_zg_row_in z (-> p name) (-> p arity) (aof (nth i rows)) (aof (nth i v))
+                                                  (nth i next) why oom0 oom)))
+                  (if (== rc 0) (set ok 0))
+                  (if (== rc 2) (set ($ (nth i v) id) 0)))))
+          (for ((size_t i . 0)) (< i (+ n more)) ((++ i))
+            (if (!= ($ (nth i v) id) 0) (block (set (nth k v) (nth i v)) (set k (+ k 1)))))
+          (if ok (set ok (coco_zg_align m p v k)))
+          (free next)
+          (free (cast (void *) (-> r rows)))
+          (free (cast (void *) (-> r crows)))
+          (set (-> r rows) v) (set (-> r nrows) k) (set (-> r rcap) (+ (+ n nw) 1))
+          (set (-> r crows) com)
+          (if open (set ok (and (coco_rows_carry r was nw) ok)) (coco_rows_settle r))
+          (free (cast (void *) was))
+          (if (!= (-> r held) nil) (set ok (and (coco_rows_hold r) ok)))
+          (if (not ok) (coco_oom (coco_zg_machine z)))
+          (coco_zg_rows z pi 3 0)
+          (set (-> r look) 0)
+          (set (-> r stale) 0)
+          (return 1)))
+
   (func coco_zg_fetch ((coco_store * st) (void * ctx) (u64 name) (u32 arity)) (out int)
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx))
               (coco_machine * m)
@@ -727,7 +1554,11 @@
               (int ok . 1) (int wire . 0) (int oom . 0) (int gone . 0)
               (char why [192])
               (zg_result_t r)
-              (char cols [256]))
+              (char cols [256])
+              ;; each row's id is asked for with it (4.3.0), and KNOWN keeps
+              ;; which clause each row became
+              (const char * proc . #'(? coco_zg_old "cocolog::clauses_of" "cocolog::clause_rows"))
+              (coco_dbrow * known . nil) (size_t nknown . 0) (size_t pi . 0) (int again . 0) (int moved . 0))
           (set m (-> z m))
           (set (nth 0 why) (cast char 0))
 
@@ -750,10 +1581,14 @@
           ;; read, and the one read is never one the turn has changed (a
           ;; write fetches first, `coco_assert_from'): it is written if it is
           ;; dirty all the same.
-          (coco_zg_flush_one z (coco_pred_find st name arity))
+          ;; BUT NOT WHERE IT IS READ ONLY TO BE LEVEL WITH ITS ROWS (4.3.0,
+          ;; `coco_zg_refresh'), which leaves what is not written yet as it is
+          (set pi (coco_pred_find st name arity))
+          (set again (and (and (< pi (-> st npreds)) (< pi (-> st wrcap))) (!= ($ (nth pi (-> st wr)) stale) 0)))
+          (if (not again) (coco_zg_flush_one z pi))
 
-          (if (not (zg_call (-> z db) "cocolog::clauses_of"))
-              (return (coco_zg_fetch_fail st z "calling cocolog::clauses_of" 1 0)))
+          (if (not (zg_call (-> z db) proc))
+              (return (coco_zg_fetch_fail st z (? coco_zg_old "calling cocolog::clauses_of" "calling cocolog::clause_rows") 1 0)))
           (if (not (zg_write_string (-> z db) (-> z kb)))
               (return (coco_zg_fetch_fail st z "sending the knowledge base's name" 1 0)))
           (if (not (zg_write_string (-> z db) (coco_atom_name m name)))
@@ -778,11 +1613,18 @@
               ((== r ZG_CURSOR_FETCH)
                (if (not ok)
                    ;; PAST A ROW THAT FAILED: this one is read past, its
-                   ;; two fields, so the answer still ends where it should
-                   (if (not (and (zg_skip_field (-> z db)) (zg_skip_field (-> z db))))
+                   ;; fields, so the answer still ends where it should
+                   (if (not (and (or coco_zg_old (zg_skip_field (-> z db)))
+                                 (and (zg_skip_field (-> z db)) (zg_skip_field (-> z db)))))
                        (set gone 1))
-                 (let ((i64 ord . 0) (char * body . nil))
+                 (let ((i64 ord . 0) (char * body . nil) (i64 id . 0))
                    (cond
+                     ((and (not coco_zg_old) (not (zg_read_long (-> z db) (aof id) nil)))
+                      (snprintf why 192 "%s" "reading a row's id")
+                      (set ok 0) (set wire 1)
+                      (if (zg_is_open (-> z db))
+                          (if (not (and (zg_skip_field (-> z db)) (zg_skip_field (-> z db)))) (set gone 1))
+                        (set gone 1)))
                      ((not (zg_read_long (-> z db) (aof ord) nil))
                       (snprintf why 192 "%s" "reading a row's ordinal")
                       (set ok 0) (set wire 1)
@@ -808,7 +1650,8 @@
                               (block (set rows (cast (coco_zg_row *) grown))
                                      (set cap ncap)))))
                       (if ok
-                          (block (set ($ (nth n rows) ordinal) ord)
+                          (block (set ($ (nth n rows) id) id)
+                                 (set ($ (nth n rows) ordinal) ord)
                                  (set ($ (nth n rows) body) body)
                                  (set n (+ n 1)))
                         (free (cast (void *) body))))))))
@@ -824,7 +1667,14 @@
           (if ok
               (block
                (qsort rows n (sizeof coco_zg_row) coco_zg_row_cmp)
-               (if (> n 0) (set top ($ (nth (- n 1) rows) ordinal)))
+               ;; the greatest ordinal but the rules' last clause's
+               (for ((size_t i . n)) (> i 0) ((-- i))
+                 (if (< ($ (nth (- i 1) rows) ordinal) (coco-zg-far))
+                     (block (set top ($ (nth (- i 1) rows) ordinal)) break)))
+               (if (and (not coco_zg_old) (and (not again) (> n 0)))
+                   (block (set known (cast (coco_dbrow *) (calloc n (sizeof coco_dbrow))))
+                          (if (== known nil)
+                              (block (snprintf why 192 "%s" "no memory for the rows") (set ok 0) (set oom 1)))))
                ;; The clauses are going INTO the store, so write-through is off
                ;; for the duration: otherwise every clause read out of the
                ;; database would immediately be written back to it.
@@ -839,24 +1689,39 @@
                      (int oom0 . #'(-> st oom)))
                  (set (-> z write_through) 0)
                  (set (-> st clause_max) 0)
-                 (for ((size_t i . 0)) (< i n) ((++ i))
-                   (if (not (coco_row_into_store st m ($ (nth i rows) body) ($ (nth i rows) ordinal)
-                                                 why 192 oom0 (aof oom)))
-                       (block (set ok 0) break)))
+                 (if (and ok again) (set ok (coco_zg_refresh z pi rows n why (aof oom))))
+                 (for ((size_t i . 0)) (and ok (and (not again) (< i n))) ((++ i))
+                   (let ((int rc . #'(coco_zg_row_in z name arity (aof (nth i rows))
+                                                     (? (== known nil) nil (aof (nth nknown known)))
+                                                     (cast size_t -1) why oom0 (aof oom))))
+                     (if (== rc 0) (set ok 0))
+                     (if (== rc 3) (set moved 1))
+                     (if (or (== rc 1) (== rc 3)) (set nknown (+ nknown 1)))))
                  (set (-> st clause_max) fit)
                  (set (-> z write_through) was))))
 
           (for ((size_t i . 0)) (< i n) ((++ i)) (free ($ (nth i rows) body)))
           (free (cast (void *) rows))
-          (if (not ok) (return (coco_zg_fetch_fail st z why wire oom)))
+          (if (not ok) (block (free (cast (void *) known)) (return (coco_zg_fetch_fail st z why wire oom))))
+          (if again (return 1))
           ;; THE ROWS ARE WHAT THE STORE NOW HOLDS (3.63.1): every clause of
           ;; the predicate that is no module's came out of them (a write
           ;; fetches first, `coco_assert_from'), so an assertz after this
           ;; writes its own row and no other
-          (coco_zg_rows z (coco_pred_find st name arity) 1 top)
+          (set pi (coco_pred_find st name arity))
+          (coco_zg_rows z pi 1 top)
+          (if (not coco_zg_old)
+              (let ((coco_wrows * r . #'(coco_zg_row_of z pi)))
+                (if (and moved (< pi (-> st npreds)))
+                    (if (not (coco_zg_align m (aof (coco-pred-at (-> st predp) pi)) known nknown))
+                        (coco_oom (coco_zg_machine z))))
+                (if (== r nil) (free (cast (void *) known))
+                  (block (coco_rows_drop r)
+                         (coco_rows_put r known nknown n)
+                         (coco_rows_settle r)))))
           (return 1)))
 
-  ;;; ---- writing a predicate back ----------------------------------------
+  ;;; ---- writing a predicate back, whole ----------------------------------
 
   ;;; THE WHOLE PREDICATE, not the one clause that was added. `asserta' puts a
   ;;; clause at the FRONT, which changes the ordinal of every clause after it;
@@ -877,7 +1742,11 @@
   ;;; slots from W are written, a row each, and nothing is forgotten; the
   ;;; owner's sync, and anything else, is the whole predicate, as it always
   ;;; was (the owner's is a turn's: one rewrite of each predicate it changed).
-  (func coco_zg_sync_pred ((coco_zg * z) (size_t pi)) (out int)
+  ;;;
+  ;;; FOR A SERVER WHOSE PROCEDURES ARE A RELEASE BEFORE 4.3.0's ALONE
+  ;;; (`coco_zg_old'): every other knowledge base's rows are known one by one.
+  (static)
+  (func coco_zg_sync_whole ((coco_zg * z) (size_t pi)) (out int)
         (let ((coco_store * st . #'(-> z st))
               (coco_machine * m . #'(-> z m))
               (i64 ignored . 0))
@@ -1036,27 +1905,900 @@
             (coco_zg_rows z pi 1 last)
             (return 1))))
 
+  ;;; ---- writing a predicate back, a row at a time (4.3.0) -----------------
+  ;;;
+  ;;; A SESSION WRITES WHAT IT CHANGED. It knows the row of every clause it
+  ;;; read or wrote (`coco_dbrow'), and what a commit sends is the rows of the
+  ;;; clauses that are gone, deleted by their ids, and the clauses that have
+  ;;; none, inserted. A row it has never seen is another session's, and is left
+  ;;; where it is.
+  ;;;
+  ;;; Through 4.2.1 a predicate was written back WHOLE: its rows forgotten by
+  ;;; its name and every clause of this session's copy sent. Of two sessions
+  ;;; that changed one predicate at one moment the second took the first one's
+  ;;; rows for its own old ones, or, waiting for the first one's locks, found
+  ;;; its own old rows gone and did not see the new: forty visitors who ordered
+  ;;; at once were all told that their order was kept, and the store had 36 of
+  ;;; them in 1 671 rows.
+  ;;;
+  ;;; A ROW THAT ANOTHER SESSION TOOK FIRST REFUSES THE COMMIT. The clause it
+  ;;; held is what this turn went by -- the job it was given, the count it
+  ;;; added one to -- so the turn is to be made again from what is there now:
+  ;;; `forget_rows' answers fewer rows than it was asked for, nothing of the
+  ;;; transaction can be committed any more (`zg_bar'), and the rollback reads
+  ;;; the predicate again.
+  ;;;
+  ;;; THE ORDER is each row's ordinal, and the id where two sessions gave one
+  ;;; ordinal at once. A clause keeps its ordinal as long as it lives; a new
+  ;;; one takes one between its neighbours', or the one before's where there is
+  ;;; none between them, or stands past every row there is, at the end or in
+  ;;; front (`coco_zg_plan_order').
+  ;;;
+  ;;; AND A CLAUSE THAT IS WHAT A ROW SAID IS THAT ROW'S: where some went and
+  ;;; some came at one place, one that reads as one that went takes its row.
+  ;;; A file consulted again puts every clause of its anew, and writes those
+  ;;; that changed.
+
+  ;;; WHETHER THE KNOWLEDGE BASE AT THE OTHER END KNOWS ITS ROWS, asked by the
+  ;;; process's first connection before anything stands on it: a server has no
+  ;;; other answer to a procedure it has not than to end the connection. 1 go
+  ;;; on with DB; 0 it is to be opened again
+  (func coco_zg_probe ((zg_conn * db)) (out int)
+        (let ((zg_result_t r) (i64 took . 0) (int ok . 1))
+          (if (or coco_zg_asked (zg_embedded db)) (return 1))
+          (set coco_zg_asked 1)
+          (set ok (and (zg_call db "cocolog::forget_rows")
+                       (and (zg_write_string db "")
+                            (and (zg_write_string db "")
+                                 (and (zg_write_int db 0)
+                                      (and (zg_write_long db 1) (zg_write_long db 0)))))))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) (return 1))
+            (if (== r ZG_RETURN_VALUE)
+                (if (not (zg_read_long db (aof took) nil)) (set ok 0))
+              (set ok 0)))
+          (if (!= (strstr (zg_error db) "FORGET_ROWS") nil)
+              (block
+                (set coco_zg_old 1)
+                (fprintf stderr "cocolog: the server's procedures are an older cocolog's -- run `make schema' for it: until then two sessions that write one predicate at once lose and double each other's rows\n"))
+            (set coco_zg_asked 0))
+          (return 0)))
+
+  (static)
+  (func coco_zg_memory ((coco_zg * z)) (out int)
+        (snprintf (-> z err) 256 "%s" "writing a clause: out of memory")
+        (if (zg_owns (-> z db)) (zg_bar (-> z db) (-> z err)) (zg_rollback (-> z db)))
+        (return 0))
+
+  ;;; The text of the row that holds the clause at CELL of the file ORIGIN
+  ;;; says, put on B: 1, or 0 where memory was refused a piece of it (3.64.6:
+  ;;; through 3.64.5 such a row was written as it stood)
+  (static)
+  (func coco_zg_row_text ((coco_zg * z) (size_t cell) (u64 origin) (coco_strbuf * b)) (out int)
+        (let ((coco_machine * m . #'(-> z m)) (size_t mark . #'(-> m heap_len)) (size_t r0 . #'(coco_refusals))
+              (size_t t . #'(coco_store_get m (-> z st) cell)))
+          ;; A CLAUSE A FILE CONSULTED TRAVELS WITH THE FILE'S NAME, as
+          ;; `'$from'(Path, Clause)' in the same text column -- one wrapper
+          ;; term the fetch takes off again -- so the next consult of that
+          ;; file, in this process or another, replaces exactly what it put
+          ;; here. A row that never said stays a bare clause, and is nobody's
+          ;; to replace.
+          (if (!= origin 0)
+              (set t (coco_make2 m "$from" (coco_new_atom m (coco_atom_name m (- origin 1))) t)))
+          (coco_write_storable m b t)
+          (set (-> m heap_len) mark)
+          (return (and (== (coco_refusals) r0) (== (-> m oom) 0)))))
+
+  ;; whether clause I of P is one a row holds: no module's, and not dead
+  (static)
+  (func coco_zg_kept ((coco_pred * p) (size_t i)) (out int)
+        (return (and (== (nth i (-> p muted)) 0) (not (coco_pred_dead p i)))))
+
+  ;;; ---- what is to be written ---------------------------------------------
+
+  ;;; V, of N, the predicate's rows as they are to be, one a clause in the
+  ;;; clauses' order, those that are not there yet with an id of 0 (BYFILE 2 on
+  ;;; one that asserta/1 put in front, and 3 on a row that a file's clause has
+  ;;; but for what it says); and G, of NG, the rows that go, one that
+  ;;; is to stay after all with an id of 0, and BYFILE on one that refuses
+  ;;; nobody where it is gone already. Once `coco_zg_plan_order' has been over
+  ;;; it AT says how each new one is to have its place: 0 by its ordinal, 1
+  ;;; after every clause there is, and 2 before them all, whoever wrote them
+  (struct coco_zg_plan
+    (member coco_dbrow * v)
+    (member size_t   n)
+    (member coco_dbrow * g)
+    (member size_t   ng))
+
+  (static)
+  (func coco_zg_plan_free ((coco_zg_plan * w))
+        (free (cast (void *) (-> w v)))
+        (free (cast (void *) (-> w g)))
+        (memset w 0 (sizeof coco_zg_plan)))
+
+  ;; the row D is to be taken away and its clause written anew
+  (static)
+  (func coco_zg_plan_anew ((coco_zg_plan * w) (coco_dbrow * d) (int byfile))
+        (let ((coco_dbrow * o . #'(aof (nth (-> w ng) (-> w g)))))
+          (set (cof o) (cof d))
+          (set (-> o byfile) byfile)
+          (set (-> w ng) (+ (-> w ng) 1))
+          (set (-> d id) 0)
+          (set (-> d byfile) 0)))
+
+  ;;; THE CLAUSES OF A FILE THAT HAVE NO ROW, against what the knowledge base
+  ;;; says at this moment (4.3.0): S its NS rows. A row that says one of them is
+  ;;; that clause's, whoever wrote it -- this session, before the file was
+  ;;; consulted again, or another one that has consulted the same file since --
+  ;;; and nothing is written. FILE: the predicate is one of cocolog's own
+  ;;; (`coco_kb_private'), whose facts are a load's.
+  ;;;
+  ;;; NOT A GOAL'S: `retract(token), ..., assertz(token)' is how a program says
+  ;;; that nobody else is to have had it meanwhile, and with the row left alone
+  ;;; neither of two such sessions was told of the other. The row goes, and a
+  ;;; new one comes.
+  ;;;
+  ;;; Through this release's first cut the rows that went and the clauses that
+  ;;; came were matched in this session's memory alone. Two processes that ran
+  ;;; one file at one moment stored it twice, or one was refused over a clause
+  ;;; that both had dropped from it
+  (static)
+  (func coco_zg_plan_file ((coco_zg * z) (coco_zg_plan * w) (coco_zg_said * s) (size_t ns) (int file)) (out int)
+        (let ((coco_zg_by x) (int ok . 1))
+          (memset (aof x) 0 (sizeof coco_zg_by))
+          (if (not (coco_zg_by_make (aof x) s ns)) (return 0))
+          (for ((size_t i . 0)) (and ok (< i (-> w n))) ((++ i))
+            (let ((coco_dbrow * d . #'(aof (nth i (-> w v)))) (size_t k . 0))
+              (if (and (== (-> d id) 0) (or file (!= (-> d origin) 0)))
+                  (block
+                    (if (not (-> d hashed))
+                        (set ok (coco_zg_clause_hash z (-> d cell) (-> d origin) (aof (-> d h1)) (aof (-> d h2)))))
+                    (if ok (set k (coco_zg_by_find (aof x) s (-> d h1) (-> d h2))))
+                    (if (!= k 0)
+                        (let ((coco_zg_said * y . #'(aof (nth (- k 1) s))))
+                          (if (> (-> y known) 1) (set ($ (nth (- (-> y known) 2) (-> w g)) id) 0))
+                          (set (-> y known) 1)
+                          (set (-> d id) (-> y id))
+                          (set (-> d ord) (-> y ord))
+                          (set (-> d byfile) 3)))))))
+          (coco_zg_by_free (aof x))
+          (return ok)))
+
+  ;;; THE MOST ROWS OF V, of M, THAT STAND IN THEIR ORDER ALREADY: STAY 1 for
+  ;;; each. A file whose first clause has become its last writes that one, and
+  ;;; none of the others. ONE THAT NO FILE'S LOAD HAS TOUCHED STAYS, whatever a
+  ;;; file says around it: written again it would be this session's to lose,
+  ;;; and a commit refused over a clause it left alone. 0 no memory
+  (static)
+  (func coco_zg_longest ((coco_dbrow * v) (size_t m) (char * stay)) (out int)
+        (let ((size_t last . 0) (int straight . 1) (size_t len . 0) (size_t * t . nil) (size_t * from . nil))
+          (for ((size_t i . 0)) (< i m) ((++ i))
+            (if (!= ($ (nth i v) id) 0)
+                (block (if (and (!= last 0) (>= (coco_dbrow_ord_cmp (aof (nth (- last 1) v)) (aof (nth i v))) 0)) (set straight 0))
+                       (set (nth i stay) (cast char 1))
+                       (set last (+ i 1)))))
+          (if straight (return 1))
+          ;; a file's between two that stay whatever it says: not in their
+          ;; order, and it is out (STAY 2)
+          (set last 0)
+          (for ((size_t i . 0)) (< i m) ((++ i))
+            (if (!= ($ (nth i v) id) 0)
+                (if (!= ($ (nth i v) byfile) 3) (set last (+ i 1))
+                  (if (and (!= last 0) (>= (coco_dbrow_ord_cmp (aof (nth (- last 1) v)) (aof (nth i v))) 0))
+                      (set (nth i stay) (cast char 2))))))
+          (set last 0)
+          (for ((size_t i . m)) (> i 0) ((-- i))
+            (if (!= ($ (nth (- i 1) v) id) 0)
+                (if (!= ($ (nth (- i 1) v) byfile) 3) (set last i)
+                  (if (and (!= last 0) (<= (coco_dbrow_ord_cmp (aof (nth (- last 1) v)) (aof (nth (- i 1) v))) 0))
+                      (set (nth (- i 1) stay) (cast char 2))))))
+          (set t (cast (size_t *) (malloc (* (+ (* m 2) 1) (sizeof size_t)))))
+          (if (== t nil) (return 0))
+          (set from (+ t m))
+          (for ((size_t i . 0)) (< i m) ((++ i))
+            (if (and (!= ($ (nth i v) id) 0) (!= (nth i stay) (cast char 2)))
+                (let ((size_t lo . 0) (size_t hi . len))
+                  (while (< lo hi)
+                    (let ((size_t mid . #'(+ lo (/ (- hi lo) 2))))
+                      (if (< (coco_dbrow_ord_cmp (aof (nth (nth mid t) v)) (aof (nth i v))) 0) (set lo (+ mid 1)) (set hi mid))))
+                  (set (nth i from) (? (== lo 0) 0 (+ (nth (- lo 1) t) 1)))
+                  (set (nth lo t) i)
+                  (if (== lo len) (set len (+ len 1)))))
+            (set (nth i stay) (cast char 0)))
+          (set last (? (== len 0) 0 (+ (nth (- len 1) t) 1)))
+          (while (!= last 0)
+            (set (nth (- last 1) stay) (cast char 1))
+            (set last (nth (- last 1) from)))
+          (free t)
+          (return 1)))
+
+  ;;; How many of V's first go before every clause there is, where none of its
+  ;;; M rows is there: what asserta/1 put in front of the rest. A file's clauses
+  ;;; stand together
+  (static)
+  (func coco_zg_fronts ((const coco_dbrow * v) (size_t m)) (out size_t)
+        (let ((size_t k . 0))
+          (while (and (< k m) (and (== ($ (nth k v) byfile) 2) (== ($ (nth k v) origin) 0))) (set k (+ k 1)))
+          (return k)))
+
+  ;;; AN ORDINAL FOR EACH ROW THAT HAS NONE, and for the ones after it whose
+  ;;; own would come before it now. FIRST is where a predicate none of whose
+  ;;; rows stays begins, and LAST the cell of its rules' last clause, (size_t)
+  ;;; -1 for none. 0 no memory.
+  ;;;
+  ;;; WHAT COMES AFTER EVERY ROW THIS SESSION KNOWS COMES AFTER THE OTHERS TOO,
+  ;;; and what comes before them before: assertz/1 says the end, and the end is
+  ;;; past what others have committed since this session read the predicate. By
+  ;;; its own last ordinal, as in this release's first cut, a job that was
+  ;;; given last of all stood among the ones five sessions had given before it
+  ;;;
+  ;;; BETWEEN TWO ROWS WHOSE ORDINALS LEAVE NO ROOM one is given the first's:
+  ;;; rows of one ordinal stand by their ids, and a new one's is the greatest.
+  ;;; The rows after it stay as they are. Each was written again behind it in
+  ;;; this release's first cut, and where another session had taken one of them
+  ;;; the commit was refused over a clause it had not touched
+  (static)
+  (func coco_zg_plan_order ((coco_zg_plan * w) (i64 first) (size_t last)) (out int)
+        (let ((coco_dbrow * v . #'(-> w v)) (size_t n . #'(-> w n)) (size_t m . #'(-> w n))
+              (size_t a . 0) (size_t e . 0) (size_t x . 0) (int kept . 0) (int fresh . 0)
+              (i64 top . #'(- first 1)) (i64 lid . 0) (i64 base . first)
+              (char * stay . #'(cast (char *) (calloc (+ n 1) 1))))
+          (if (== stay nil) (return 0))
+          (for ((size_t k . 0)) (< k (-> w ng)) ((++ k)) (if (!= ($ (nth k (-> w g)) id) 0) (set fresh 1)))
+          (if (and (> m 0) (and (!= last (cast size_t -1)) (== ($ (nth (- m 1) v) cell) last))) (set m (- m 1)))
+          (if (not (coco_zg_longest v m stay)) (block (free stay) (return 0)))
+          (for ((size_t i . 0)) (< i m) ((++ i))
+            (if (and (!= ($ (nth i v) id) 0) (== (nth i stay) (cast char 0)))
+                (coco_zg_plan_anew w (aof (nth i v)) (== ($ (nth i v) byfile) 3))))
+          (free stay)
+          (set e m)
+          (while (and (> e 0) (== ($ (nth (- e 1) v) id) 0)) (set e (- e 1)))
+          (while (and (< a e) (== ($ (nth a v) id) 0)) (set a (+ a 1)))
+          (if (== e 0) (block (set a (coco_zg_fronts v m)) (set e a)) (set base ($ (nth a v) ord)))
+          (if (or (> a 0) (< e m)) (set fresh 1))
+          (for ((size_t i . 0)) (< i a) ((++ i))
+            (set ($ (nth i v) ord) (- base (cast i64 (- a i))))
+            (set ($ (nth i v) at) 2))
+          (set x a)
+          (while (< x e)
+            (let ((coco_dbrow * d . #'(aof (nth x v))))
+              (if (and (!= (-> d id) 0)
+                       (or (== x a)
+                           (or (> (-> d ord) top)
+                               (and kept (and (== (-> d ord) top) (> (-> d id) lid))))))
+                  (block (set kept 1) (set top (-> d ord)) (set lid (-> d id)) (set x (+ x 1)))
+                ;; from X to Y they are to be written, before the next row that
+                ;; stands behind them
+                (let ((size_t y . x) (i64 one . 1))
+                  (while (and (< y e) (or (== ($ (nth y v) id) 0) (<= ($ (nth y v) ord) top))) (set y (+ y 1)))
+                  (if (and (< y e) (<= (- ($ (nth y v) ord) top) (cast i64 (- y x)))) (set one 0))
+                  (while (< x y)
+                    (set d (aof (nth x v)))
+                    (if (!= (-> d id) 0) (coco_zg_plan_anew w d (== (-> d byfile) 3)))
+                    (set top (+ top one))
+                    (set (-> d ord) top)
+                    (set (-> d at) 0)
+                    (set x (+ x 1)))
+                  (set kept 0)
+                  (set fresh 1)))))
+          (for ((size_t i . e)) (< i m) ((++ i))
+            (set top (+ top 1))
+            (set ($ (nth i v) ord) top)
+            (set ($ (nth i v) at) 1))
+          ;; the rules' last clause, once and for all: a row of an older store
+          ;; where something changes beside it. Two sessions that do so at one
+          ;; moment each write one, and the second is a spare
+          (if (< m n)
+              (let ((coco_dbrow * d . #'(aof (nth m v))))
+                (if (and (!= (-> d id) 0) (and (< (-> d ord) (coco-zg-far)) (or fresh (<= (-> d ord) top))))
+                    (coco_zg_plan_anew w d 1))
+                (if (== (-> d id) 0)
+                    (block (set (-> d ord) (coco-zg-far)) (set (-> d at) 0)))))
+          (for ((size_t i . 0)) (< i n) ((++ i)) (set ($ (nth i v) byfile) 0))
+          (return 1)))
+
+  ;;; ---- and the writing ---------------------------------------------------
+
+  ;;; THE NEWEST GO FIRST: the engine finds a row's entry in the predicate's
+  ;;; index from where it found the last one's, and each came in before the
+  ;;; ones already there (`UnmapMark' in ZiguratIP's mvccs-lib.cicili). The
+  ;;; other way about ten thousand rows taken from among twenty thousand walked
+  ;;; past all that were left each time: 16 s, and 0.1 so
+
+  ;; past the run of ids that begins at K of DEL's N, each one less than the
+  ;; one before it, 4096 at most
+  (static)
+  (func coco_zg_run ((const i64 * del) (size_t n) (size_t k)) (out size_t)
+        (let ((size_t e . #'(+ k 1)))
+          (while (and (< e n) (and (< (- e k) 4096) (== (nth e del) (- (nth (- e 1) del) 1)))) (set e (+ e 1)))
+          (return e)))
+
+  (static)
+  (func coco_zg_id_cmp ((const void * a) (const void * b)) (out int)
+        (let ((i64 x . #'(cof (cast (const i64 *) a))) (i64 y . #'(cof (cast (const i64 *) b))))
+          (return (? (< x y) -1 (? (> x y) 1 0)))))
+
+  (static)
+  (func coco_zg_id_down ((const void * a) (const void * b)) (out int)
+        (return (coco_zg_id_cmp b a)))
+
+  ;;; The rows of NM/AR with the N ids of DEL deleted: 1, 0 a call that
+  ;;; failed, -1 where another session had taken one of them
+  (static)
+  (func coco_zg_take_rows ((coco_zg * z) (const char * nm) (u32 ar) (i64 * del) (size_t n)) (out int)
+        (let ((size_t head . 0) (size_t tail . 0) (size_t flying . 0) (int gone . 0)
+              (size_t window . #'(? (zg_embedded (-> z db)) 1 128)))
+          (if (> n 1) (qsort (cast (void *) del) n (sizeof i64) coco_zg_id_down))
+          (while (< tail n)
+            (if (and (< head n) (< flying window))
+                (let ((size_t e . #'(coco_zg_run del n head)))
+                  (if (not (zg_call_send (-> z db) "cocolog::forget_rows")) (return (coco_zg_fail z "forget_rows")))
+                  (if (not (and (zg_write_string (-> z db) (-> z kb))
+                                (and (zg_write_string (-> z db) nm)
+                                     (and (zg_write_int (-> z db) (cast i32 ar))
+                                          (and (zg_write_long (-> z db) (nth (- e 1) del))
+                                               (zg_write_long (-> z db) (nth head del)))))))
+                      (return (coco_zg_fail z "forget_rows")))
+                  (set head e)
+                  (set flying (+ flying 1)))
+              (let ((size_t e . #'(coco_zg_run del n tail)) (i64 took . 0))
+                (if (not (zg_call_wait (-> z db) "cocolog::forget_rows")) (return (coco_zg_fail z "forget_rows")))
+                (if (not (coco_zg_finish z (aof took))) (return (coco_zg_fail z "forget_rows")))
+                (if (!= took (cast i64 (- e tail))) (set gone 1))
+                (set tail e)
+                (set flying (- flying 1)))))
+          (return (? gone -1 1))))
+
+  ;;; THE ROWS OF V, of N, THAT HAVE NO ID, INSERTED, each given its own; 1, or
+  ;;; 0 refused.
+  ;;;
+  ;;; THE CLAUSES GO DOWN IN A WINDOW, NOT ONE ROUND TRIP EACH. A
+  ;;; call is three waits on the wire before the procedure has done
+  ;;; anything (see zg_call_send in client/zigurat.c), and a base
+  ;;; loads one clause per call, so 7000 clauses were 21000 waits
+  ;;; around a quarter as much work. Up to 128 calls stand sent and
+  ;;; unanswered; past that, one is answered for every one sent, so
+  ;;; the server is never idle while the client writes nor the
+  ;;; client while the server works (a burst of 64 sent and then
+  ;;; waited for measured as ping-pong at burst size). The answers
+  ;;; are a few dozen bytes each, so 128 of them sit inside a
+  ;;; socket buffer and neither end can fill the other's. The
+  ;;; embedded arrangement holds ONE call at a time -- ce_call
+  ;;; runs the procedure against the arguments as they stand, so a
+  ;;; second call sent before the first is answered lost its answer
+  ;;; ("writing the consulted clauses: nothing left to read") --
+  ;;; and there is no wire to pipeline anyway: its window is one.
+  (static)
+  (func coco_zg_send_rows ((coco_zg * z) (const char * nm) (u32 ar) (coco_dbrow * v) (size_t n) (int back)) (out int)
+        (let ((size_t head . 0) (size_t tail . 0) (size_t flying . 0) (size_t end . n) (int refused . 0)
+              (size_t window . #'(? (zg_embedded (-> z db)) 1 128)))
+          (while (< tail end)
+            (cond
+              ((and (< head end) (!= ($ (nth (coco-zg-nth head) v) id) 0)) (set head (+ head 1)))
+              ((and (< head end) (< flying window))
+               (let ((coco_strbuf b) (int sent . 0))
+                 (coco_sb_init (aof b))
+                 ;; A CLAUSE'S TEXT SHORT OF A PIECE IS NO ROW (3.64.6): the
+                 ;; write fails, and the turn's transaction with it. Nothing
+                 ;; more is sent, and the answers of the calls in flight are
+                 ;; read first: a server's window holds up to 127 the
+                 ;; connection would otherwise answer to its next call
+                 (if (not (coco_zg_row_text z ($ (nth (coco-zg-nth head) v) cell) ($ (nth (coco-zg-nth head) v) origin) (aof b)))
+                     (block (set refused 1) (set end head))
+                   (block
+                     (set sent (and (zg_call_send (-> z db) "cocolog::add_clause")
+                                    (and (zg_write_string (-> z db) (-> z kb))
+                                         (and (zg_write_string (-> z db) nm)
+                                              (and (zg_write_int (-> z db) (cast i32 ar))
+                                                   (and (zg_write_long (-> z db) ($ (nth (coco-zg-nth head) v) ord))
+                                                        (and (zg_write_int (-> z db) (cast i32 ($ (nth (coco-zg-nth head) v) at)))
+                                                             (zg_write_text (-> z db) (? (== ($ b s) nil) "" ($ b s))))))))))
+                     (if (not sent)
+                         (block (coco_sb_free (aof b)) (return (coco_zg_fail z "add_clause"))))
+                     (set head (+ head 1))
+                     (set flying (+ flying 1))))
+                 (coco_sb_free (aof b))))
+              ((!= ($ (nth (coco-zg-nth tail) v) id) 0) (set tail (+ tail 1)))
+              (#t
+                (let ((i64 id . 0))
+                  (if (not (zg_call_wait (-> z db) "cocolog::add_clause")) (return (coco_zg_fail z "add_clause")))
+                  (if (not (coco_zg_finish z (aof id))) (return (coco_zg_fail z "add_clause")))
+                  (let ((coco_dbrow * d . #'(aof (nth (coco-zg-nth tail) v))))
+                    (set (-> d id) id)
+                    ;; the place the procedure gave it
+                    (if (and (== (-> d at) 1) (> id (-> d ord))) (set (-> d ord) id))
+                    (if (and (== (-> d at) 2) (< (- 0 id) (-> d ord))) (set (-> d ord) (- 0 id))))
+                  (set tail (+ tail 1))
+                  (set flying (- flying 1))))))
+          (return (? refused (coco_zg_memory z) 1))))
+
+  ;;; Those before every other are sent the last first, each in front of the
+  ;;; one before it
+  (static)
+  (func coco_zg_add_rows ((coco_zg * z) (const char * nm) (u32 ar) (coco_dbrow * v) (size_t n)) (out int)
+        (let ((size_t a . 0))
+          (while (and (< a n) (and (== ($ (nth a v) id) 0) (== ($ (nth a v) at) 2))) (set a (+ a 1)))
+          (if (> a 0) (if (not (coco_zg_send_rows z nm ar v a 1)) (return 0)))
+          (return (coco_zg_send_rows z nm ar (+ v a) (- n a) 0))))
+
+  ;;; THE PROGRAM CALLED PROCEDURE PROC of cocolog's, with these for its first
+  ;;; three parameters (nil and -1 where it gave none such). One that takes
+  ;;; clause rows leaves this session knowing of rows that are gone by its own
+  ;;; doing, and no other session's: which they are is asked at the
+  ;;; predicate's next write (`coco_zg_look_again'). THAT AND NO OTHER: any
+  ;;; procedure was taken for one in this release's first cut, and a program
+  ;;; that read a table before its commit was not told that another session had
+  ;;; taken its job.
+  ;;;
+  ;;; LOOK says so: 1 in the owner's open transaction, which a rollback takes
+  ;;; back with the rows, and 2 from its commit on, or by another thread's call
+  (func coco_zg_called ((coco_zg * z) (const char * proc) (const char * kb) (const char * nm) (i64 ar))
+        (let ((coco_store * st . #'(-> z st)) (int all . #'(== 0 (strcasecmp proc "cocolog::forget_all")))
+              (int mine . #'(zg_owns (-> z db))))
+          (if (not (or all (or (== 0 (strcasecmp proc "cocolog::forget"))
+                               (or (== 0 (strcasecmp proc "cocolog::forget_clauses"))
+                                   (== 0 (strcasecmp proc "cocolog::forget_rows"))))))
+              (return))
+          (if (or (== kb nil) (!= 0 (strcmp kb (-> z kb)))) (return))
+          (for ((size_t i . 0)) (and (< i (-> st wrcap)) (< i (-> st npreds))) ((++ i))
+            (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) i))))
+              (if (or all (and (and (!= nm nil) (== ar (cast i64 (-> p arity))))
+                               (== 0 (strcmp nm (coco_atom_name (-> z m) (-> p name))))))
+                  (block
+                    (if (not mine) (set ($ (nth i (-> st wr)) look) 2)
+                      (if (== ($ (nth i (-> st wr)) look) 0) (set ($ (nth i (-> st wr)) look) 1)))
+                    (if mine (set (-> z turned) 1))))))))
+
+  ;;; THE IDS OF NM/AR'S ROWS AS THEY ARE NOW, least first, into *IDS (the
+  ;;; caller's to free) and *N: 1, or 0 refused, with nothing to free
+  (static)
+  (func coco_zg_ids ((coco_zg * z) (const char * nm) (u32 ar) (i64 ** out) (size_t * many)) (out int)
+        (let ((zg_result_t rs) (char cols [256]) (i64 * ids . nil) (size_t n . 0) (size_t cap . 0) (int oom . 0))
+          (if (not (and (zg_call (-> z db) "cocolog::clause_rows")
+                        (and (zg_write_string (-> z db) (-> z kb))
+                             (and (zg_write_string (-> z db) nm) (zg_write_int (-> z db) (cast i32 ar))))))
+              (return (coco_zg_fail z "clause_rows")))
+          (while 1
+            (if (not (zg_result (-> z db) (aof rs))) (block (free ids) (return (coco_zg_fail z "clause_rows"))))
+            (if (== rs ZG_SUCCESSFUL_DONE) break)
+            (if (== rs ZG_CURSOR_OPEN)
+                (if (not (zg_columns (-> z db) cols 256)) (block (free ids) (return (coco_zg_fail z "clause_rows")))))
+            (if (== rs ZG_CURSOR_FETCH)
+                (let ((i64 id . 0))
+                  (if (not (and (zg_read_long (-> z db) (aof id) nil)
+                                (and (zg_skip_field (-> z db)) (zg_skip_field (-> z db)))))
+                      (block (free ids) (return (coco_zg_fail z "clause_rows"))))
+                  (if (and (not oom) (== n cap))
+                      (let ((size_t c2 . #'(? (== cap 0) 64 (* cap 2)))
+                            (i64 * grown . #'(cast (i64 *) (realloc ids (* c2 (sizeof i64))))))
+                        (if (== grown nil) (set oom 1)
+                          (block (set ids grown) (set cap c2)))))
+                  (if (not oom) (block (set (nth n ids) id) (set n (+ n 1)))))))
+          (if oom (block (free ids) (return (coco_zg_memory z))))
+          (if (> n 1) (qsort (cast (void *) ids) n (sizeof i64) coco_zg_id_cmp))
+          (set (cof out) ids)
+          (set (cof many) n)
+          (return 1)))
+
+  (static)
+  (func coco_zg_id_there ((const i64 * ids) (size_t n) (i64 want)) (out int)
+        (let ((size_t lo . 0) (size_t hi . n))
+          (while (< lo hi)
+            (let ((size_t mid . #'(+ lo (/ (- hi lo) 2))))
+              (if (< (nth mid ids) want) (set lo (+ mid 1)) (set hi mid))))
+          (return (and (< lo n) (== (nth lo ids) want)))))
+
+  ;;; WHICH OF THE ROWS R KNOWS ARE THERE STILL, asked where the program has
+  ;;; itself called a procedure that takes some: a clause the program holds and
+  ;;; no row does is written again, as it always was. 1, or 0 refused
+  (static)
+  (func coco_zg_look_again ((coco_zg * z) (coco_wrows * r) (const char * nm) (u32 ar)) (out int)
+        (let ((i64 * ids . nil) (size_t n . 0) (coco_dbrow * v . nil) (size_t k . 0))
+          (if (not (coco_zg_ids z nm ar (aof ids) (aof n))) (return 0))
+          ;; taken by a call that is committed: gone from what a rollback gives
+          ;; back as well
+          (if (== (-> r look) 2)
+              (if (== (-> r crows) nil)
+                  (let ((size_t c . 0))
+                    (for ((size_t j . 0)) (< j (-> r nrows)) ((++ j))
+                      (if (coco_zg_id_there ids n ($ (nth j (-> r rows)) id))
+                          (block (if (< j (-> r ncrows)) (set c (+ c 1)))
+                                 (set (nth k (-> r rows)) (nth j (-> r rows))) (set k (+ k 1)))))
+                    (free ids)
+                    (set (-> r nrows) k) (set (-> r ncrows) c)
+                    (return 1))
+                (block
+                  (for ((size_t j . 0)) (< j (-> r ncrows)) ((++ j))
+                    (if (coco_zg_id_there ids n ($ (nth j (-> r crows)) id))
+                        (block (set (nth k (-> r crows)) (nth j (-> r crows))) (set k (+ k 1)))))
+                  (set (-> r ncrows) k)
+                  (set k 0))))
+          (set v (cast (coco_dbrow *) (malloc (* (+ (-> r nrows) 1) (sizeof coco_dbrow)))))
+          (if (== v nil) (block (free ids) (return (coco_zg_memory z))))
+          (for ((size_t j . 0)) (< j (-> r nrows)) ((++ j))
+            (if (coco_zg_id_there ids n ($ (nth j (-> r rows)) id))
+                (block (set (nth k v) (nth j (-> r rows))) (set k (+ k 1)))))
+          (free ids)
+          (coco_rows_put r v k (+ (-> r nrows) 1))
+          (return 1)))
+
+  ;; the greatest ordinal of the N rows of V, but the rules' last clause's
+  (static)
+  (func coco_zg_top ((const coco_dbrow * v) (size_t n)) (out i64)
+        (while (and (> n 0) (>= ($ (nth (- n 1) v) ord) (coco-zg-far))) (set n (- n 1)))
+        (return (? (> n 0) ($ (nth (- n 1) v) ord) -1)))
+
+  ;; which of P's clauses asserta/1 has put in front since the last commit (R's
+  ;; FR), 2 for each, into MARK
+  (static)
+  (func coco_zg_mark_fronts ((coco_machine * m) (coco_pred * p) (coco_wrows * r) (char * mark)) (out int)
+        (if (== (-> r nfr) 0) (return 1))
+        (if (not (coco_rows_tie m p (-> r fr) (-> r nfr))) (return 0))
+        (for ((size_t j . 0)) (< j (-> r nfr)) ((++ j))
+          (if (!= ($ (nth j (-> r fr)) at) 0) (set (nth (- ($ (nth j (-> r fr)) at) 1) mark) (cast char 2))))
+        (return 1))
+
+  ;;; ...AND ALL OF IT GONE THROUGH, where more than an assertz's has changed: R
+  ;;; its record, LCELL the rules' last clause, and FILE whether the predicate
+  ;;; is one of cocolog's own. 1, or 0 refused
+  (static)
+  (func coco_zg_sync_plan ((coco_zg * z) (size_t pi) (coco_wrows * r) (const char * nm) (u32 ar)
+                           (size_t lcell) (int file)) (out int)
+        (let ((coco_store * st . #'(-> z st)) (coco_machine * m . #'(-> z m))
+              (coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (size_t none . #'(cast size_t -1)) (size_t nc . #'(-> p nclauses)) (size_t nr . #'(-> r nrows))
+              (coco_zg_plan w) (coco_dbrow * q . #'(-> r rows)) (coco_dbrow * v . nil)
+              ;; the rows this writes nothing of and says nothing of: the
+              ;; spare last clauses', and in another thread's write the owner's
+              (coco_dbrow * keep . nil) (size_t nkeep . 0)
+              ;; which row each clause is, plus one, and which went in front
+              (size_t * row . nil) (char * front . nil) (i64 * ids . nil) (size_t nids . 0)
+              (coco_zg_said * s . nil) (size_t ns . 0)
+              (int ok . 0) (int took . 1) (int said . 0) (int far . 0) (i64 first . 0) (int met . 0))
+          (memset (aof w) 0 (sizeof coco_zg_plan))
+          (set ($ w v) (cast (coco_dbrow *) (malloc (* (+ (+ nc nr) 1) (sizeof coco_dbrow)))))
+          (set ($ w g) (cast (coco_dbrow *) (malloc (* (+ (+ nc (* 2 nr)) 1) (sizeof coco_dbrow)))))
+          (set keep (cast (coco_dbrow *) (malloc (* (+ nr 1) (sizeof coco_dbrow)))))
+          (set row (cast (size_t *) (calloc (+ nc 1) (sizeof size_t))))
+          (set front (cast (char *) (calloc (+ nc 1) 1)))
+          (set ids (cast (i64 *) (malloc (* (+ (+ nc (* 2 nr)) 1) (sizeof i64)))))
+          (set ok (and (and (!= ($ w v) nil) (and (!= ($ w g) nil) (!= keep nil)))
+                       (and (!= row nil) (and (!= front nil) (!= ids nil)))))
+          (if ok (set ok (and (coco_rows_tie m p q nr) (coco_zg_mark_fronts m p r front))))
+          (if ok
+              (for ((size_t j . 0)) (< j nr) ((++ j))
+                (let ((coco_dbrow * d . #'(aof (nth j q))) (size_t at . #'($ (nth j q) at)))
+                  (cond
+                    ((or (and (!= lcell none) (coco_zg_spare d))
+                         (and (> (-> z ntid) 0) (coco_zg_id_there (-> z tid) (-> z ntid) (-> d id))))
+                     (block (set (nth nkeep keep) (cof d)) (set nkeep (+ nkeep 1))))
+                    ;; NOT ONE THAT SAYS ANOTHER FILE THAN ITS CLAUSE: a clause
+                    ;; of the program's that a file read again says too is the
+                    ;; file's from then on (`coco_reload_adopt'), and is written
+                    ;; again, with its name. In this release's first cut it was
+                    ;; not, and stayed when the file said it no more
+                    ((and (!= at 0) (and (coco_zg_kept p (- at 1))
+                                         (and (== (-> d origin) (nth (- at 1) (-> p origins))) (== (nth (- at 1) row) 0))))
+                     (set (nth (- at 1) row) (+ j 1)))
+                    (#t
+                      (let ((coco_dbrow * o . #'(aof (nth ($ w ng) ($ w g)))))
+                        (set (cof o) (cof d))
+                        (if (or file (and (!= at 0) (coco_zg_kept p (- at 1)))) (set (-> o byfile) 1))
+                        (if (>= (-> d ord) (coco-zg-far)) (set far 1))
+                        (set ($ w ng) (+ ($ w ng) 1))))))))
+          (if ok
+              (for ((size_t i . 0)) (< i nc) ((++ i))
+                (if (coco_zg_kept p i)
+                    (let ((coco_dbrow * d . #'(aof (nth ($ w n) ($ w v)))))
+                      (if (!= (nth i row) 0)
+                          (block
+                            (set (cof d) (nth (- (nth i row) 1) q))
+                            (set (-> d byfile) (? (-> d resaid) 3 0))
+                            (if (-> d resaid) (set said 1))
+                            (if (and (not met) (< (-> d ord) (coco-zg-far))) (block (set met 1) (set first (-> d ord))))
+                            (set ($ w n) (+ ($ w n) 1)))
+                        (if (or (== (-> z theirs) 0) (not (coco_zg_their_clause z (nth i (-> p clauses)))))
+                            (block
+                              (memset d 0 (sizeof coco_dbrow))
+                              (set (-> d cell) (nth i (-> p clauses)))
+                              (set (-> d origin) (nth i (-> p origins)))
+                              (set (-> d byfile) (cast int (nth i front)))
+                              (if (or file (!= (-> d origin) 0)) (set said 1))
+                              (set ($ w n) (+ ($ w n) 1)))))))))
+          ;; the last clause goes with a rule: a task's write that adds none
+          ;; beside its host's says nothing of it
+          (if (and ok (and (!= (-> z theirs) 0) (and (== ($ w n) 1) (and (== ($ (nth 0 ($ w v)) cell) lcell) (== ($ (nth 0 ($ w v)) id) 0)))))
+              (set ($ w n) 0))
+          (free row) (free front)
+          (set v ($ w v))
+          (if (and ok (or said (and far (== lcell none))))
+              (block
+                (if (not (coco_zg_say_now z nm ar (aof s) (aof ns)))
+                    (block (free ids) (free (cast (void *) keep)) (coco_zg_plan_free (aof w)) (return 0)))
+                ;; what this session makes of each
+                (for ((size_t j . 0)) (< j nkeep) ((++ j)) (set (nth nids ids) ($ (nth j keep) id)) (set nids (+ nids 1)))
+                (for ((size_t j . 0)) (< j ($ w n)) ((++ j))
+                  (if (!= ($ (nth j v) id) 0) (block (set (nth nids ids) ($ (nth j v) id)) (set nids (+ nids 1)))))
+                (qsort (cast (void *) ids) nids (sizeof i64) coco_zg_id_cmp)
+                (qsort (cast (void *) ($ w g)) ($ w ng) (sizeof coco_dbrow) coco_dbrow_id_cmp)
+                (for ((size_t j . 0)) (< j ns) ((++ j))
+                  (if (coco_zg_id_there ids nids ($ (nth j s) id)) (set ($ (nth j s) known) 1)
+                    (let ((size_t k . #'(coco_dbrow_there ($ w g) ($ w ng) ($ (nth j s) id))))
+                      ;; (what a goal took is no file's to say again)
+                      (if (< k ($ w ng)) (set ($ (nth j s) known) (? (!= ($ (nth k ($ w g)) byfile) 0) (+ k 2) 1))))))
+                ;; one that another session has taken since is written again
+                (for ((size_t j . 0)) (< j ($ w n)) ((++ j))
+                  (let ((coco_dbrow * d . #'(aof (nth j v))))
+                    (if (and (-> d resaid) (!= (-> d id) 0))
+                        (let ((size_t lo . 0) (size_t hi . ns) (int there . 0))
+                          ;; S stands by ordinals, and this row's is known
+                          (while (< lo hi)
+                            (let ((size_t mid . #'(+ lo (/ (- hi lo) 2)))
+                                  (coco_zg_said * y . #'(aof (nth (+ lo (/ (- hi lo) 2)) s))))
+                              (if (or (< (-> y ord) (-> d ord)) (and (== (-> y ord) (-> d ord)) (< (-> y id) (-> d id))))
+                                  (set lo (+ mid 1)) (set hi mid))))
+                          (set there (and (< lo ns) (== ($ (nth lo s) id) (-> d id))))
+                          (if (not there) (block (set (-> d id) 0) (set (-> d byfile) 0)))))
+                    (set (-> d resaid) 0)))
+                (if (and said (or (> ns 0) (> ($ w ng) 0))) (set ok (coco_zg_plan_file z (aof w) s ns file)))
+                ;; NO RULE OF THIS SESSION'S IS LEFT, and there are others': the
+                ;; last clause is theirs, and its row stays, as a spare here
+                (if (and ok (and far (== lcell none)))
+                    (let ((int rules . 0))
+                      (for ((size_t j . 0)) (< j ns) ((++ j))
+                        (if (and (== ($ (nth j s) known) 0) ($ (nth j s) rule)) (set rules 1)))
+                      (for ((size_t k . 0)) (and rules (< k ($ w ng))) ((++ k))
+                        (let ((coco_dbrow * d . #'(aof (nth k ($ w g)))))
+                          (if (and (!= (-> d id) 0) (>= (-> d ord) (coco-zg-far)))
+                              (block (set (nth nkeep keep) (cof d))
+                                     (set ($ (nth nkeep keep) cell) none)
+                                     (set nkeep (+ nkeep 1))
+                                     (set (-> d id) 0)))))))
+                (free (cast (void *) s))))
+          (if ok (set ok (coco_zg_plan_order (aof w) first lcell)))
+          (if (not ok)
+              (block (free ids) (free (cast (void *) keep)) (coco_zg_plan_free (aof w)) (return (coco_zg_memory z))))
+          ;; what another session is told of if it is gone, and then what not
+          (for ((int soft . 0)) (and (== took 1) (< soft 2)) ((++ soft))
+            (set nids 0)
+            (for ((size_t k . 0)) (< k ($ w ng)) ((++ k))
+              (let ((coco_dbrow * d . #'(aof (nth k ($ w g)))))
+                (if (and (!= (-> d id) 0) (== (!= (-> d byfile) 0) (!= soft 0)))
+                    (block (set (nth nids ids) (-> d id)) (set nids (+ nids 1))))))
+            (set took (coco_zg_take_rows z nm ar ids nids))
+            (if (and soft (== took -1)) (set took 1)))
+          (free ids)
+          (if (== took 1) (set ok (coco_zg_add_rows z nm ar v ($ w n))))
+          (if (or (!= took 1) (not ok))
+              (block
+                (free (cast (void *) keep))
+                (coco_zg_plan_free (aof w))
+                (if (== took -1)
+                    (block
+                      (snprintf (-> z err) 256 "another session changed %s/%u since it was read" nm ar)
+                      (if (not (zg_owns (-> z db))) (zg_rollback (-> z db)))))
+                ;; and so did one that has a row of these and waits for one
+                ;; of this transaction's (the engine's words)
+                (let ((int circle . #'(!= (strstr (-> z err) "roll back and try again") nil)))
+                  (if (or (== took -1) circle)
+                      (block
+                        (set (-> st wclash) (+ pi 1))
+                        (if (zg_owns (-> z db))
+                            (block (set (-> z clash) (+ pi 1))
+                                   (if circle (set (-> z circled) 1)))
+                          ;; a task has no rollback that reads it again
+                          (block (set (-> r stale) 2)
+                                 (set (-> p loaded) 0))))))
+                (return 0)))
+          (free (cast (void *) ($ w g)))
+          (for ((size_t j . 0)) (< j nkeep) ((++ j))
+            (set (nth ($ w n) v) (nth j keep))
+            (set ($ w n) (+ ($ w n) 1)))
+          (free (cast (void *) keep))
+          (if (> nkeep 0)
+              (if (not (coco_zg_align m p v ($ w n))) (coco_oom (coco_zg_machine z))))
+          (coco_rows_put r v ($ w n) (+ (+ nc nr) 1))
+          ;; every slot is written, but the owner's
+          (if (== (-> z theirs) 0)
+              (block (coco_zg_rows z pi 1 (coco_zg_top v ($ w n)))
+                     (set (-> r nfr) 0)))
+          (return 1)))
+
+  (static)
+  (func coco_zg_sync_rows ((coco_zg * z) (size_t pi)) (out int)
+        (if coco_zg_old (return (coco_zg_sync_whole z pi)))
+        (if (>= pi ($ (cof (-> z st)) npreds)) (return 0))
+        (let ((coco_store * st . #'(-> z st)) (coco_machine * m . #'(-> z m))
+              (coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (coco_wrows * r . #'(coco_zg_row_of z pi))
+              (const char * nm . #'(coco_atom_name m (-> p name)))
+              (u32 ar . #'(-> p arity)) (int ok . 1)
+              ;; the rules' last clause, where a row holds it (`coco-zg-far')
+              (size_t lx . 0) (size_t lcell . #'(cast size_t -1))
+              ;; one of cocolog's own predicates, whose facts a load writes;
+              ;; whether a file's clause has no row yet; and how many have none
+              (int file . #'(coco_kb_private nm)) (int said . 0) (size_t added . 0))
+          (if (== r nil) (return (coco_zg_memory z)))
+          ;; what was noted of another predicate, or by another's goal, is over
+          (if (or (zg_owns (-> z db)) (!= (-> z theirs) (+ pi 1))) (coco_zg_theirs_end z))
+          ;; given back by a rollback, and not called since: level with its
+          ;; rows first, or it would be written against rows that are gone
+          (if (-> r stale)
+              (if (coco_pred_ensure st pi) (set r (coco_zg_row_of z pi))
+                (block (snprintf (-> z err) 256 "%s" (-> st fetch_err)) (return 0))))
+          (set (-> st wclash) 0)
+
+          ;; ROWS OF A NAME THE PROGRAM TOOK SAY WHOSE IT IS (4.2.1): the
+          ;; name was told where the definition was written (`coco_own_tell'),
+          ;; and a module's, an `-s' file's, is written nowhere. Its goals'
+          ;; rows are, and through 4.2.0 the next process joined them to the
+          ;; library's clauses, or, a builtin's name, never called them
+          (if (and (and (!= (-> p taken) 0) (coco_pred_kb p)) (not (coco_zg_own_known st pi -1)))
+              (if (not (coco_zg_own st (-> st ctx) nm ar 1)) (return 0)))
+
+          (if (and (> (-> r nrows) 0) (-> r look))
+              (if (not (coco_zg_look_again z r nm ar)) (return 0)))
+          (set (-> r look) 0)
+          (set lx (coco_ssu_last_ix st m pi))
+          (if (and (!= lx (cast size_t -1)) (coco_zg_kept p lx)) (set lcell (nth lx (-> p clauses))))
+
+          ;; NOTHING BUT ASSERTZ'S SINCE THE ROWS WERE WRITTEN OR READ (3.63.1,
+          ;; `coco_zg_rows'): the slots from W, and nothing else is looked at
+          ;; -- but a file's clauses, which another session may have written
+          ;; meanwhile (`coco_zg_plan_file'), and one that asserta/1 put into
+          ;; a predicate with none: the last there is, and to go before others'
+          (if (> (-> r nfr) 0) (set said 1))
+          (if (and (== (-> z theirs) 0) (coco_zg_rows z pi 0 0))
+              (for ((size_t i . #'(-> r w))) (< i (-> p nclauses)) ((++ i))
+                (if (coco_zg_kept p i)
+                    (block (set added (+ added 1))
+                           (if (or file (!= (nth i (-> p origins)) 0)) (set said 1))))))
+          (if (and (== (-> z theirs) 0) (and (not said) (coco_zg_rows z pi 0 0)))
+              (let ((size_t more . added) (i64 last . #'(-> r max)))
+                (coco_zg_rows z pi 3 0)
+                (if (> (+ (-> r nrows) more) (-> r rcap))
+                    (let ((size_t cap . #'(+ (+ (-> r nrows) more) (/ (+ (-> r nrows) more) 2)))
+                          (coco_dbrow * grown . #'(cast (coco_dbrow *)
+                                                        (realloc (cast (void *) (-> r rows)) (* (+ cap 4) (sizeof coco_dbrow))))))
+                      (if (== grown nil) (return (coco_zg_memory z)))
+                      (set (-> r rows) grown)
+                      (set (-> r rcap) (+ cap 4))))
+                (set more 0)
+                (for ((size_t i . #'(-> r w))) (< i (-> p nclauses)) ((++ i))
+                  (if (coco_zg_kept p i)
+                      (let ((coco_dbrow * d . #'(aof (nth (+ (-> r nrows) more) (-> r rows)))))
+                        (memset d 0 (sizeof coco_dbrow))
+                        (set (-> d cell) (nth i (-> p clauses)))
+                        (set (-> d origin) (nth i (-> p origins)))
+                        (if (== (-> d cell) lcell) (set (-> d ord) (coco-zg-far))
+                          (block (set last (+ last 1))
+                                 (set (-> d ord) last)
+                                 (set (-> d at) 1)))
+                        (set more (+ more 1)))))
+                (if (> more 0)
+                    (if (not (coco_zg_add_rows z nm ar (+ (-> r rows) (-> r nrows)) more)) (return 0)))
+                (set (-> r nrows) (+ (-> r nrows) more))
+                (coco_zg_rows z pi 1 (coco_zg_top (-> r rows) (-> r nrows)))
+                (return 1)))
+
+          ;; known no more until this sync has written all it means to -- and not
+          ;; then, where it leaves some of the owner's
+          (coco_zg_rows z pi 3 0)
+
+          ;; ANOTHER THREAD'S ASSERTZ beside what the owner has not written: its
+          ;; one clause, the last, and nothing else is looked at
+          (if (and (!= (-> z theirs) 0)
+                   (and (== lcell (cast size_t -1))
+                        (and (== (cast u32 (+ (-> z tver) 1)) (-> p tver))
+                             (and (> (-> p nclauses) 0)
+                                  (== (nth (- (-> p nclauses) 1) (-> p clauses)) (-> z tlast))))))
+              (let ((coco_dbrow d))
+                (memset (aof d) 0 (sizeof coco_dbrow))
+                (set ($ d cell) (-> z tlast))
+                (set ($ d origin) (nth (- (-> p nclauses) 1) (-> p origins)))
+                (set ($ d ord) (+ (coco_zg_top (-> r rows) (-> r nrows)) 1))
+                (set ($ d at) 1)
+                ;; the one clause there is, by asserta/1: before every row
+                (if (-> z tfront)
+                    (block
+                      (set ($ d at) 2)
+                      (set ($ d ord) (? (and (> (-> r nrows) 0) (< ($ (nth 0 (-> r rows)) ord) (coco-zg-far)))
+                                        (- ($ (nth 0 (-> r rows)) ord) 1) 0))))
+                (if (>= (-> r nrows) (-> r rcap))
+                    (let ((size_t cap . #'(+ (+ (-> r nrows) (/ (-> r nrows) 2)) 8))
+                          (coco_dbrow * grown . #'(cast (coco_dbrow *)
+                                                        (realloc (cast (void *) (-> r rows)) (* cap (sizeof coco_dbrow))))))
+                      (if (== grown nil) (return (coco_zg_memory z)))
+                      (set (-> r rows) grown)
+                      (set (-> r rcap) cap)))
+                (if (not (coco_zg_add_rows z nm ar (aof d) 1)) (return 0))
+                (set (nth (-> r nrows) (-> r rows)) d)
+                (set (-> r nrows) (+ (-> r nrows) 1))
+                (if (-> z tfront)
+                    (if (not (coco_zg_align m p (-> r rows) (-> r nrows))) (coco_oom (coco_zg_machine z))))
+                (return 1)))
+
+          (return (coco_zg_sync_plan z pi r nm ar lcell file))))
+
+  ;;; A PREDICATE THAT COULD NOT BE WRITTEN ENDS THE TURN, whatever refused it:
+  ;;; the owner's transaction is held until a rollback (4.3.0, `zg_bar'), as
+  ;;; what else the turn changed would be committed without this. Through 4.2.1
+  ;;; it was held only where the store had been written to before: a retract
+  ;;; that waited ten seconds for a row and gave up was forgotten, and the
+  ;;; assert beside it kept
+  (func coco_zg_sync_pred ((coco_zg * z) (size_t pi)) (out int)
+        (if (not (zg_owns (-> z db)))
+            (return (? (coco_zg_begins z pi) (coco_zg_sync_rows z pi) (coco_zg_memory z))))
+        (if (coco_zg_sync_rows z pi) (return 1))
+        (zg_bar (-> z db) (-> z err))
+        (return 0))
+
+  ;;; A PROGRAM FILE'S READ BEGINS, or is over (4.3.0, `on_load'). A connection
+  ;;; whose writes are each made where the program makes them -- a thread's, an
+  ;;; isolated run's -- holds a file's till the file is read: a consult takes
+  ;;; every clause of the file's and gives each again, and written one by one
+  ;;; each clause that the text says as before had another row afterwards, which
+  ;;; refused whoever had retracted it by then. Not a green task's worker, whose
+  ;;; every write is a transaction. 1, or 0 where they could not be written, the
+  ;;; reason on the store
+  (static)
+  (func coco_zg_on_load ((coco_store * st) (void * ctx) (int begin)) (out int)
+        (let ((coco_zg * z . #'(cast (coco_zg *) ctx)))
+          (if (or (not (-> z write_through)) (not (zg_owns (-> z db)))) (return 1))
+          (if begin
+              (block
+                (set (-> z loads) (+ (-> z loads) 1))
+                (if (and (== (-> z loads) 1) (not (-> z batch))) (block (set (-> z batch) 1) (set (-> z lbatch) 1)))
+                (return 1)))
+          (if (> (-> z loads) 0) (set (-> z loads) (- (-> z loads) 1)))
+          (if (or (> (-> z loads) 0) (not (-> z lbatch))) (return 1))
+          (set (-> z lbatch) 0)
+          (set (nth 0 (-> st write_err)) (cast char 0))
+          (if (coco_zg_batch z 0) (return 1))
+          (snprintf (-> st write_err) 256 "%s" (? (== (nth 0 (-> z err)) (cast char 0)) (zg_error (-> z db)) (-> z err)))
+          (return 0)))
+
+  ;; asserta/1 has put CLAUSE into PI (`coco_wrows' FR)
+  (static)
+  (func coco_zg_in_front ((coco_zg * z) (size_t pi) (size_t clause))
+        (let ((coco_wrows * r . #'(coco_zg_row_of z pi)))
+          (if (or (== r nil) (>= (-> r nfr) 65536)) (return))
+          (if (>= (-> r nfr) (-> r frcap))
+              (let ((size_t cap . #'(+ (* (-> r frcap) 2) 8))
+                    (coco_dbrow * grown . #'(cast (coco_dbrow *) (realloc (cast (void *) (-> r fr)) (* cap (sizeof coco_dbrow))))))
+                (if (== grown nil) (block (coco_oom (coco_zg_machine z)) (return)))
+                (set (-> r fr) grown)
+                (set (-> r frcap) cap)))
+          (memset (cast (void *) (aof (nth (-> r nfr) (-> r fr)))) 0 (sizeof coco_dbrow))
+          (set ($ (nth (-> r nfr) (-> r fr)) cell) clause)
+          (set (-> r nfr) (+ (-> r nfr) 1))))
+
   (func coco_zg_on_assert ((coco_store * st) (void * ctx) (size_t clause)) (out int)
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx))
               (coco_machine * m))
           (if (not (-> z write_through)) (return 1))
           (set m (-> z m))
+          (set (-> z tlast) clause)
+          (set (-> z tfront) (-> st wfront))
           (set (nth 0 (-> z err)) (cast char 0))
           ;; which predicate this clause landed under: the head decides, and
           ;; the head is behind ':-' if there is one
           (let ((size_t mark . #'(-> m heap_len))
                 (size_t t . #'(coco_store_get m (-> z st) clause))
-                (size_t head) (size_t body) (int rc . 1))
+                (size_t head) (size_t body) (int rc . 1) (size_t wrote . #'(-> st npreds)))
             (coco_clause_parts m t (aof head) (aof body))
             (set head (coco_deref m head))
             (if (coco_is_callable m head)
                 (let ((size_t pi . #'(coco_pred_find (-> z st) (coco_name_of m head)
                                                    (coco_arity m head))))
+                  (set wrote pi)
                   ;; an assertz the rows can follow, or the end of knowing them
                   ;; (3.63.1): asked of every write, batched or not, as the
                   ;; next sync reads it
                   (coco_zg_rows z pi 2 (cast i64 clause))
                   (coco_zg_turn_note z pi)
+                  (if (-> st wfront) (coco_zg_in_front z pi clause))
                   (if (< pi ($ (cof (-> z st)) npreds))
                       ;; A THREAD THAT IS NOT THE STORE'S NEVER BATCHES: its
                       ;; session's transaction is committed where the write
@@ -1068,8 +2810,11 @@
                           (set rc (coco_zg_mark_dirty z pi))
                         (set rc (coco_zg_sync_pred z pi))))))
             (set (-> m heap_len) mark)
-            (if (and (== rc 1) (not (zg_owns (-> z db))))
-                (if (not (zg_commit (-> z db))) (set rc (coco_zg_fail z "commit"))))
+            (if (not (zg_owns (-> z db)))
+                (block
+                  (if (== rc 1)
+                      (if (not (zg_commit (-> z db))) (set rc (coco_zg_fail z "commit"))))
+                  (coco_zg_ended z wrote rc)))
             ;; A WRITE THE KNOWLEDGE BASE REFUSED IS SAID (3.62.6), on the
             ;; store where the assert reads it (`coco_assert_from'), in the
             ;; backend's words: through 3.62.5 the answer was dropped there,
@@ -1114,9 +2859,9 @@
           ;; in a fresh one and is flushed by whoever comes next.
           (let ((size_t n . #'(-> z ndirty)))
             (set (-> z ndirty) 0)
-            (for ((size_t i . 0)) (< i n) ((++ i))
-              (if (not (coco_zg_sync_pred z (nth i (-> z dirty))))
-                  (set ok 0))))
+            (for ((size_t i . 0)) (and ok (< i n)) ((++ i))
+              (set ok (coco_zg_sync_pred z (nth i (-> z dirty))))))
+          (if (not ok) (zg_bar (-> z db) (-> z err)))
           (return ok)))
 
   ;; the owner's list: a thread that is not the owner has none, and one of its
@@ -1124,6 +2869,14 @@
   ;; emptied it, and what its host had asserted by then was never written
   (func coco_zg_forget_dirty ((coco_zg * z))
         (if (zg_owns (-> z db)) (set (-> z ndirty) 0)))
+
+  (func coco_zg_task_ended ((coco_store * st) (int ok) (char * why) (size_t cap)) (out int)
+        (let ((coco_zg * z . #'(coco_zg_of st)))
+          (if (or (== z nil) (or (zg_owns (-> z db)) (not (zg_owed (-> z db))))) (return 1))
+          (if (and ok (zg_commit (-> z db))) (return 1))
+          (snprintf why cap "%s" (zg_error (-> z db)))
+          (if (not (zg_renew (-> z db))) (zg_renew (-> z db)))
+          (return (not ok))))
 
   (func coco_zg_of ((coco_store * st)) (out coco_zg *)
         (if (== st nil) (return nil))
@@ -1139,6 +2892,7 @@
                    (return 1)))
         (set (-> z batch) 0)
         (let ((int ok . #'(coco_zg_flush z)))
+          (coco_zg_theirs_end z)
           (free (cast (void *) (-> z dirty)))
           (set (-> z dirty) nil)
           (set (-> z dirty_cap) 0)
@@ -1238,11 +2992,11 @@
   ;;; A predicate has just been declared dynamic. One row, idempotent at the
   ;;; other end, so two interpreters declaring the same thing is not a conflict.
   ;;; OR ABOLISHED (3.36.0, `coco_pred_undeclare'), its DYNAMIC 0: the
-  ;;; declaration's row goes, through `cocolog::forget', which takes the
-  ;;; predicate's clause rows with it -- none by now, abolish/1 having taken
-  ;;; every clause first, and the next flush of the predicate writes none --
-  ;;; so another process's call of it raises existence_error, as this one's
-  ;;; does, where its warm would have found the row and failed the call.
+  ;;; declaration's row goes, through `cocolog::undeclare' (4.3.0), and the
+  ;;; clauses' with the predicate's next write, abolish/1 having taken every
+  ;;; clause first -- so another process's call of it raises existence_error, as
+  ;;; this one's does, where its warm would have found the row and failed the
+  ;;; call.
   (func coco_zg_on_dynamic ((coco_store * st) (void * ctx) (size_t pi)) (out int)
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx)))
           (if (not (-> z write_through)) (return 1))
@@ -1257,13 +3011,14 @@
               (block
                 (if (not ($ (coco-pred-at (-> st predp) pi) dynamic)) (coco_zg_turn_note z pi))
                 (coco_zg_turn_said z pi 8)))
-          (if (not (coco_zg_say_dynamic z pi)) (return 0))
+          (if (zg_owns (-> z db)) (return (coco_zg_say_dynamic z pi)))
           ;; A THREAD THAT IS NOT THE STORE'S COMMITS ITS OWN WRITE: its
           ;; session has a transaction of its own (a green worker's), and
           ;; the load's commit runs on the owner's.
-          (if (not (zg_owns (-> z db)))
-              (if (not (zg_commit (-> z db))) (return (coco_zg_dynamic_fail st z "commit"))))
-          (return 1)))
+          (let ((int rc . #'(? (coco_zg_begins z pi) (coco_zg_say_dynamic z pi) (coco_zg_memory z))))
+            (if rc (if (not (zg_commit (-> z db))) (set rc (coco_zg_dynamic_fail st z "commit"))))
+            (coco_zg_ended z pi rc)
+            (return rc))))
 
   ;;; PI's declaration's row, as PI is: made, or taken away. 1, or 0 refused.
   ;;; A FAILURE NAMES THE PROCEDURE AS THE HOOK'S OTHER CALLS DO, without its
@@ -1273,8 +3028,14 @@
   (func coco_zg_say_dynamic ((coco_zg * z) (size_t pi)) (out int)
         (let ((coco_store * st . #'(-> z st)) (i64 wrote . 0)
               (coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
-              (const char * what . #'(? (-> p dynamic) "declare_dynamic" "forget")))
-          (if (not (zg_call (-> z db) (? (-> p dynamic) "cocolog::declare_dynamic" "cocolog::forget")))
+              (const char * what . #'(? (-> p dynamic) "declare_dynamic" (? coco_zg_old "forget" "undeclare"))))
+          ;; NO ROW OF A CLAUSE'S GOES WITH A DECLARATION (4.3.0): the ones this
+          ;; session read go by their ids, as after any retract, so that one
+          ;; another session has taken is noticed, and those it never read are
+          ;; the others'. `cocolog::forget' took them all by the predicate's
+          ;; name, and told nobody
+          (if (not (zg_call (-> z db) (? (-> p dynamic) "cocolog::declare_dynamic"
+                                         (? coco_zg_old "cocolog::forget" "cocolog::undeclare"))))
               (return (coco_zg_dynamic_fail st z what)))
           (if (not (zg_write_string (-> z db) (-> z kb)))
               (return (coco_zg_dynamic_fail st z "kb")))
@@ -1500,22 +3261,33 @@
               (return (coco_zg_fail z "tensors_forget")))
           (return 1)))
 
-  ;;; A clause has just left a predicate. The whole predicate goes out again --
-  ;;; the same thing `on_assert' does, and for the same reason: clauses are
-  ;;; stored by ordinal, and taking one out of the middle renumbers every clause
-  ;;; after it.
+  ;;; A clause has just left a predicate, and its row leaves the knowledge base
+  ;;; (`coco_zg_sync_pred'): now, or, under a batch, with the turn's. Now is
+  ;;; how a thread writes (library(thread)'s, a pool's request): the row is its
+  ;;; own from here to its commit, and another session that wants the same
+  ;;; clause waits for that and then finds it gone, before it has done anything
+  ;;; with it.
   (func coco_zg_on_retract ((coco_store * st) (void * ctx) (size_t pi)) (out int)
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx)))
           (if (not (-> z write_through)) (return 1))
-          ;; a clause gone: the rows are the whole predicate again (3.63.1)
+          (set (-> z tlast) (cast size_t -1))
+          ;; a clause gone: more than the slots from W is to be looked at
           (coco_zg_rows z pi 3 0)
           (coco_zg_turn_note z pi)
           (if (and (-> z batch) (zg_owns (-> z db)))
               (return (coco_zg_mark_dirty z pi)))
-          (if (not (coco_zg_sync_pred z pi)) (return 0))
-          (if (not (zg_owns (-> z db)))
-              (if (not (zg_commit (-> z db))) (return (coco_zg_fail z "commit"))))
-          (return 1)))
+          (set (nth 0 (-> z err)) (cast char 0))
+          (let ((int rc . #'(coco_zg_sync_pred z pi)))
+            (if (not (zg_owns (-> z db)))
+                (block
+                  (if rc (if (not (zg_commit (-> z db))) (set rc (coco_zg_fail z "commit"))))
+                  (coco_zg_ended z pi rc)))
+            ;; said, as a refused assert's is (`coco_zg_on_assert')
+            (if (not rc)
+                (block
+                  (if (== (nth 0 (-> z err)) (cast char 0)) (coco_zg_fail z "retract"))
+                  (snprintf (-> st write_err) 256 "%s" (-> z err))))
+            (return rc))))
 
   (func coco_zg_consult ((coco_zg * z) (const char * text)) (out int)
         (let ((char err [256]) (int n))
@@ -1614,8 +3386,11 @@
           (coco_sb_free (aof b))
           (return 1)))
 
-  (func coco_zg_load ((coco_zg * z) (coco_engine * e) (coco_machine * m)
-                    (coco_store * st) (const char * name)) (out int)
+  ;;; MACHINE NAME AS THE KNOWLEDGE BASE HAS IT: its state on BLOB, which the
+  ;;; caller has made and frees, its *ID, and, where WHO is given, who holds it
+  ;;; -- `suspended', or a worker's name. 1, or 0 with the reason in Z
+  (static)
+  (func coco_zg_blob ((coco_zg * z) (const char * name) (i64 * id) (char * who) (size_t cap) (coco_strbuf * blob)) (out int)
         (let ((i64 mid . -1) (i32 chunks . 0)
               (zg_result_t r) (char cols [256])
               (int ok . 1) (int rows . 0))
@@ -1631,12 +3406,13 @@
               ((== r ZG_CURSOR_OPEN)
                (if (not (zg_columns (-> z db) cols 256)) (set ok 0)))
               ((== r ZG_CURSOR_FETCH)
-               (let ((char kb [64]) (char status [64]))
+               (let ((char kb [64]) (char status [256]))
                  (if (not (zg_read_long (-> z db) (aof mid) nil)) (block (set ok 0) break))
                  (if (not (zg_read_string (-> z db) kb (sizeof kb) nil)) (block (set ok 0) break))
                  (if (not (zg_read_string (-> z db) status (sizeof status) nil))
                      (block (set ok 0) break))
                  (if (not (zg_read_int (-> z db) (aof chunks) nil)) (block (set ok 0) break))
+                 (if (!= who nil) (snprintf who cap "%s" status))
                  (set rows (+ rows 1))))
               ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field (-> z db))) (set ok 0)))
               (#t (block))))
@@ -1655,14 +3431,11 @@
                                "the machine '%s' has %d header rows; a name has one"
                                name rows)
                      (return 0)))
-          ;; THE ID THE SAVE WILL WRITE BACK THROUGH. Read here rather than
-          ;; looked up again at save time, which is the whole point -- see the
-          ;; `mid' member.
-          (set (-> z mid) mid)
+          (set (cof id) mid)
 
           ;; then the state, put back in `seq' order -- the cursor is not
           ;; ordered, which is what `seq' is a column for
-          (let ((char ** parts . nil) (size_t np . 0) (coco_strbuf blob) (size_t r0 . 0))
+          (let ((char ** parts . nil) (size_t np . 0))
             (set np (cast size_t (? (> chunks 0) chunks 1)))
             (set parts (cast (char **) (calloc np (sizeof (char *)))))
             (if (== parts nil) (return (coco_zg_fail z "out of memory")))
@@ -1697,8 +3470,6 @@
                      (block (coco_zg_fail z "machine_load") (set ok 0))))
                 (#t (block))))
 
-            (coco_sb_init (aof blob))
-            (set r0 (coco_refusals))
             (if ok
                 (for ((size_t i . 0)) (< i np) ((++ i))
                   (if (== (nth i parts) nil)
@@ -1706,12 +3477,42 @@
                                        "the machine '%s' is missing chunk %lu of %lu"
                                        name (cast ulong i) (cast ulong np))
                              (set ok 0))
-                    (coco_sb_put (aof blob) (nth i parts)))))
+                    (coco_sb_put blob (nth i parts)))))
 
             (for ((size_t i . 0)) (< i np) ((++ i)) (free (nth i parts)))
             (free parts)
 
-            (if (not ok) (block (coco_sb_free (aof blob)) (return 0)))
+            (return ok))))
+
+  ;; what a machine's state is, as a number
+  (static)
+  (func coco_zg_blob_hash ((const coco_strbuf * b)) (out u64)
+        (let ((u64 h . #'(cast u64 -3750763034362895579)))
+          (for ((size_t i . 0)) (< i (-> b len)) ((++ i))
+            (set h (* (xor h (cast u64 (cast u8 (nth i (-> b s))))) 1099511628211)))
+          (return h)))
+
+  (func coco_zg_machine_same ((coco_zg * z) (const char * worker)) (out int)
+        (let ((coco_strbuf b) (i64 id . 0) (char who [256]) (int same . 0))
+          (coco_sb_init (aof b))
+          (set (nth 0 who) (cast char 0))
+          (if (coco_zg_blob z (-> z mname) (aof id) who (sizeof who) (aof b))
+              (set same (and (== 0 (strcmp who worker))
+                             (and (== ($ b len) (-> z mlen)) (== (coco_zg_blob_hash (aof b)) (-> z mhash))))))
+          (coco_sb_free (aof b))
+          (return same)))
+
+  (func coco_zg_load ((coco_zg * z) (coco_engine * e) (coco_machine * m)
+                    (coco_store * st) (const char * name)) (out int)
+        (let ((i64 mid . -1) (coco_strbuf blob) (size_t r0 . #'(coco_refusals)) (u64 hash . 0) (size_t len . 0))
+          (block
+            (coco_sb_init (aof blob))
+            (if (not (coco_zg_blob z name (aof mid) nil 0 (aof blob)))
+                (block (coco_sb_free (aof blob)) (return 0)))
+            ;; THE ID THE SAVE WILL WRITE BACK THROUGH. Read here rather than
+            ;; looked up again at save time, which is the whole point -- see the
+            ;; `mid' member.
+            (set (-> z mid) mid)
             ;; A BLOB SHORT OF A CHUNK IS NO MACHINE (3.64.6): a chunk its
             ;; buffer was refused room for is not in it (the thread's count
             ;; moved, `coco_refusals': no engine runs here, so the count is
@@ -1723,6 +3524,9 @@
                        (snprintf (-> z err) 256 "%s"
                                  "the frozen machine could not be read: out of memory")
                        (return 0)))
+
+            (set hash (coco_zg_blob_hash (aof blob)))
+            (set len ($ blob len))
 
             ;; Thawing empties the store but keeps its backend -- see
             ;; coco_store_reset -- so the choice points it restores can ask the
@@ -1738,15 +3542,31 @@
             ;; it a pointer into Z meant it read back an empty knowledge-base
             ;; name -- after which every fetch asked for the clauses of a
             ;; knowledge base called "" and got none.
-            (let ((char kb_name [64]))
+            ;; SO IS THE TURN'S BATCH (4.3.0): through 4.2.1 it went with the
+            ;; id, and each clause a turn asserted was written where it was
+            ;; asserted, its predicate whole
+            ;; AND WHAT THE THAW LEARNED OF THE ROWS (4.3.0): it reads the
+            ;; predicate of each call that is open, and an attachment knows
+            ;; nothing. In this release's first cut the turn's next write of
+            ;; one put every clause in again beside the rows
+            (let ((char kb_name [64]) (int batch . #'(-> z batch)) (coco_wrows * wr . nil) (size_t wrcap . 0))
               (snprintf kb_name (sizeof kb_name) "%s" (-> z kb))
-              (coco_zg_attach z (-> z db) m st kb_name))
+              (if (and (== (-> st ctx) (cast (void *) z)) (== (-> z st) st))
+                  (block (set wr (-> st wr)) (set wrcap (-> st wrcap))
+                         (set (-> st wr) nil) (set (-> st wrcap) 0)))
+              (coco_zg_theirs_end z)
+              (coco_zg_attach z (-> z db) m st kb_name)
+              (if (!= wr nil) (block (set (-> st wr) wr) (set (-> st wrcap) wrcap)))
+              (set (-> z batch) batch))
             ;; AND THE ID IS PUT BACK. coco_zg_attach memsets Z, and it runs
             ;; AFTER the header was read -- which is how `mid' was 0 at every
             ;; save from the day it was added: machine_save was never called,
             ;; every save still went through machine_open, and a change
             ;; measured as "not helping" had never run at all.
             (set (-> z mid) mid)
+            (snprintf (-> z mname) (sizeof (-> z mname)) "%s" name)
+            (set (-> z mhash) hash)
+            (set (-> z mlen) len)
             (return 1))))
 
   (func coco_zg_drop ((coco_zg * z) (const char * name)) (out int)
