@@ -256,17 +256,24 @@
           ;;
           ;; It is written LAST, so that a blob made before this section
           ;; existed still reads: the reader stops when the text runs out.
-          (coco_sb_put b "O ") (coco_sb_put_sz b (coco_op_dyn_count))
-          (coco_sb_putc b (cast char 10))
-          (for ((size_t i . 0)) (< i (coco_op_dyn_count)) ((++ i))
-            (let ((const char * nm . nil) (int prec . 0) (int type . 0) (int kind . 0))
-              (if (coco_op_dyn_at i (aof nm) (aof prec) (aof type) (aof kind))
-                  (block
-                   (coco_sb_put_sz b (cast size_t prec)) (coco_sb_putc b (cast char 32))
-                   (coco_sb_put_sz b (cast size_t type)) (coco_sb_putc b (cast char 32))
-                   (coco_sb_put_sz b (cast size_t kind)) (coco_sb_putc b (cast char 32))
-                   (coco_sb_put_name b nm (strlen nm))
-                   (coco_sb_putc b (cast char 10))))))
+          ;; Counted as they are written (4.7.1): another thread may declare
+          ;; one, or take one away, between the count and the rows
+          (let ((coco_strbuf rows) (size_t nrows . 0))
+            (coco_sb_init (aof rows))
+            (for ((size_t i . 0)) (< i (coco_op_dyn_count)) ((++ i))
+              (let ((const char * nm . nil) (int prec . 0) (int type . 0) (int kind . 0))
+                (if (coco_op_dyn_at i (aof nm) (aof prec) (aof type) (aof kind))
+                    (block
+                     (set nrows (+ nrows 1))
+                     (coco_sb_put_sz (aof rows) (cast size_t prec)) (coco_sb_putc (aof rows) (cast char 32))
+                     (coco_sb_put_sz (aof rows) (cast size_t type)) (coco_sb_putc (aof rows) (cast char 32))
+                     (coco_sb_put_sz (aof rows) (cast size_t kind)) (coco_sb_putc (aof rows) (cast char 32))
+                     (coco_sb_put_name (aof rows) nm (strlen nm))
+                     (coco_sb_putc (aof rows) (cast char 10))))))
+            (coco_sb_put b "O ") (coco_sb_put_sz b nrows)
+            (coco_sb_putc b (cast char 10))
+            (if (!= ($ rows s) nil) (coco_sb_put b ($ rows s)))
+            (coco_sb_free (aof rows)))
 
           ;; THE STEPS THAT WERE NO INFERENCE (1.12.2): `true' and `=/2', and
           ;; the limit in inferences a turn set -- after the operators, so a
@@ -657,18 +664,24 @@
           ;; of the text, and that is not an error -- it is an older blob.
           (if (and ok (not ($ z bad)))
               (if (coco_scan_section (aof z) 79)          ; `O'
-                  (let ((size_t nops . #'(coco_scan_u64 (aof z) 10)))
+                  (let ((size_t nops . #'(coco_scan_u64 (aof z) 10)) (size_t n . 0) (coco_op_said * v . nil))
                     ;; a thawed machine's table is ITS table and not this
                     ;; process's: whatever was declared here before is gone
-                    (coco_op_dyn_clear)
+                    (if (> nops 65536) (set ok 0))
+                    (if (and ok (> nops 0))
+                        (block (set v (cast (coco_op_said *) (calloc nops (sizeof coco_op_said))))
+                               (if (== v nil) (set ok 0))))
                     (for ((size_t i . 0)) (and ok (< i nops)) ((++ i))
-                      (let ((int prec . #'(cast int (coco_scan_u64 (aof z) 10)))
-                            (int type . #'(cast int (coco_scan_u64 (aof z) 10)))
-                            (int kind . #'(cast int (coco_scan_u64 (aof z) 10))))
-                        (if (not (coco_scan_name (aof z) (aof nm))) (block (set ok 0) break))
-                        (if (not (coco_op_define (? (== ($ nm s) nil) "" ($ nm s))
-                                               prec type kind))
-                            (block (set ok 0) break)))))))
+                      (set ($ (nth i v) prec) (cast int (coco_scan_u64 (aof z) 10)))
+                      (set ($ (nth i v) type) (cast int (coco_scan_u64 (aof z) 10)))
+                      (set ($ (nth i v) kind) (cast int (coco_scan_u64 (aof z) 10)))
+                      (if (not (coco_scan_name (aof z) (aof nm))) (block (set ok 0) break))
+                      (set ($ (nth i v) name) (strdup (? (== ($ nm s) nil) "" ($ nm s))))
+                      (if (== ($ (nth i v) name) nil) (block (set ok 0) break))
+                      (set n (+ n 1)))
+                    (if ok (set ok (coco_op_dyn_replace v n)))
+                    (for ((size_t i . 0)) (< i n) ((++ i)) (free ($ (nth i v) name)))
+                    (free (cast (void *) v)))))
 
           ;; ---- the steps that were no inference (1.12.2), if it has them --
           (if (and ok (not ($ z bad)))

@@ -3316,10 +3316,10 @@
                               (and (== (-> st cln) (coco_arity m head))
                                    (== (-> st clgen) coco_claims_gen))))
                     (block
+                      (set (-> st clgen) coco_claims_gen)
                       (set claim (coco_claim_kind m (coco_name_of m head) (coco_arity m head)))
                       (set (-> st clnid) (? (== claim 0) (+ (coco_name_of m head) 1) 0))
-                      (set (-> st cln) (coco_arity m head))
-                      (set (-> st clgen) coco_claims_gen)))
+                      (set (-> st cln) (coco_arity m head))))
                 ;; one redefine_system_predicate/1 named (`redef'): taken over
                 ;; as any other, but a construct, which a clause never reaches
                 (if (== claim 2)

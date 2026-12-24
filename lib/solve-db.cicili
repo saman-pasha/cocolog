@@ -2693,7 +2693,7 @@
               (let ((coco_functor * f . #'(aof (nth (cast size_t (coco_functor_id m nid n)) (-> m functors)))))
                 (if (>= (-> f bix) 2) (set (-> f bix) 1))
                 (if (and (== (-> f dgen) coco_extern_generation) (>= (-> f dmod) 0))
-                    (set coco_extern_generation (+ coco_extern_generation 1)))
+                    (coco_extern_moved))
                 (if (or (coco_is_construct m nid) (coco_iso_predicate (coco_atom_name m nid) n))
                     (coco_code_forget_all st))))
           ;; and the libraries' calls of it stay the builtin's, or the

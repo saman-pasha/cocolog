@@ -801,15 +801,22 @@
   ;;; module under NAME, so reset-and-reload and never-twice come free. ASK
   ;;; is the encoding the load asks (a machine's `lenc', 0 none): the text
   ;;; is registered decoded (3.58.0), and every store's read of it takes it
-  ;;; as UTF-8.
+  ;;; as UTF-8. ONE THAT ANOTHER THREAD HAS REGISTERED MEANWHILE is there (4.7.1):
+  ;;; asked again under the registry's lock, and all that is said of a module
+  ;;; said before it is let go. IS_LIB 0 is a file of the program's own, not a
+  ;;; library: its predicates are counted as the program's (1.10.28, `own' in
+  ;;; lib/kb.cicili)
   (static)
-  (func lb_load_pl_as ((const char * path) (const char * name) (int ask)
+  (func lb_load_pl_as ((const char * path) (const char * name) (int ask) (int is_lib)
                        (char * err) (size_t errlen)) (out int)
         (let ((int cls . 0) (char * text . #'(coco_source_text path ask (aof cls))) (double t . 0.0))
           (if (== text nil)
               (block (snprintf err errlen "cannot read %s" path) (return 0)))
           ;; the time the text was read at, which if(changed) asks (2.14.0)
           (if (not (coco_file_mtime path (aof t))) (set t 0.0))
+          (coco_module_lock)
+          (if (!= (coco_module_find name) nil)
+              (block (coco_module_unlock) (free text) (return 1)))
           (let ((char * nm . #'(strdup name)))
             ;; THE NAME'S COPY AND THE REGISTRY'S GROWTH ARE A REGISTRATION'S
             ;; ONLY REFUSALS, each memory's (3.78.0): the machine reading is
@@ -818,7 +825,8 @@
             ;; the load went on without the module
             (if (or (== nm nil)
                     (not (coco_module_register nm nil text nil)))
-                (block (free nm) (free text)
+                (block (coco_module_unlock)
+                       (free nm) (free text)
                        (coco_refuse)
                        (snprintf err errlen "cannot register %s: out of memory" path)
                        (return 0)))
@@ -835,13 +843,15 @@
               ;; (3.78.0), so the machine reading is finished
               (if (== fc nil) (coco_refuse))
               (coco_module_set_file nm fc))
-            (coco_module_set_text nm text t cls))
+            (coco_module_set_text nm text t cls)
+            (if (not is_lib) (coco_module_set_own nm)))
+          (coco_module_unlock)
           (return 1)))
 
   (static)
   (func lb_load_pl ((const char * path) (const char * name)
                     (char * err) (size_t errlen)) (out int)
-        (return (lb_load_pl_as path name 0 err errlen)))
+        (return (lb_load_pl_as path name 0 1 err errlen)))
 
   ;;; ---- lending the operators -------------------------------------------
   ;;;
@@ -1112,7 +1122,9 @@
               (const char * real . #'(-> mod real))
               (int mown . #'(-> mod own)) (u64 outer . #'(-> m ldefs)))
           (if (== text nil) (return -1))
+          (coco_module_lock)
           (coco_module_set_text name text now cls)
+          (coco_module_unlock)
           (coco_module_read_begin name)
           (set (-> m ldefs) 0)
           (coco_store_mute st)
@@ -1243,14 +1255,14 @@
           (let ((char abs [4096]))
             (lb_absolute path abs (sizeof abs))
             (if (== kind 1)
-                (block (if (not (lb_load_so abs err errlen)) (return 0)))
-              (block (if (not (lb_load_pl_as abs name (-> m lenc) err errlen))
-                         (block (set (-> m lenc) 0) (return 0)))
-                     (set (-> m lenc) 0)
-                     ;; a file named by its path is the program's own, not a
-                     ;; library: its predicates are counted as the program's
-                     ;; (1.10.28, `own' in lib/kb.cicili)
-                     (if (not is_lib) (coco_module_set_own name)))))
+                (let ((int ok . 1))
+                  (coco_module_lock)
+                  (if (== (coco_module_find name) nil) (set ok (lb_load_so abs err errlen)))
+                  (coco_module_unlock)
+                  (if (not ok) (return 0)))
+              (let ((int ok . #'(lb_load_pl_as abs name (-> m lenc) is_lib err errlen)))
+                (set (-> m lenc) 0)
+                (if (not ok) (return 0)))))
 
           ;; its operators, for the rest of the file being read
           (let ((const coco_module * mod . #'(coco_module_find name)))

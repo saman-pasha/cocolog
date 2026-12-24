@@ -3229,7 +3229,7 @@
   ;; moved on by whatever may change what a name claims: a module
   ;; registered, a loaded object's names known (`clgen' on the store)
   (static) (var u64 coco_claims_gen)
-  (func coco_claims_moved () (set coco_claims_gen (+ coco_claims_gen 1)))
+  (func coco_claims_moved () (code "__atomic_add_fetch(&coco_claims_gen, 1, __ATOMIC_RELEASE)"))
   (static) (var func coco_heldname_hook ((const char * name) (u32 arity)) (out int))
   (func coco_heldname_install ((func h ((const char * name) (u32 arity)) (out int)))
         (set coco_heldname_hook h))
@@ -3669,8 +3669,9 @@
 
   (func coco_store_init ((coco_store * st))
         (memset st 0 (sizeof coco_store))
-        (set coco_store_serials (+ coco_store_serials 1))
-        (set (-> st serial) coco_store_serials))
+        ;; its own whichever thread makes another at this moment (4.7.1): a
+        ;; functor's stamp names a store by it
+        (set (-> st serial) (code "__atomic_add_fetch(&coco_store_serials, 1, __ATOMIC_RELAXED)")))
 
   (func coco_store_free ((coco_store * st))
         (for ((size_t i . 0)) (< i (-> st npreds)) ((++ i))

@@ -2882,6 +2882,11 @@
   ;; the registry's generation: 0 is what a fresh functor carries, so it
   ;; starts at 1 and whoever changes the registry raises it
   (var u32 coco_extern_generation . 1)
+  ;; raised by one step whoever else raises it (4.7.1): two threads that each
+  ;; read 5 and wrote 6 left the second's module unasked for by whoever looked
+  ;; between the two
+  (func coco_extern_moved ()
+        (code "__atomic_add_fetch(&coco_extern_generation, 1, __ATOMIC_RELEASE)"))
 
   (func coco_extern_install_resolve
         ((func resolving ((coco_engine * e) (const char * name) (u32 arity)
@@ -2890,7 +2895,7 @@
                         (size_t g) (int * found)) (out int)))
         (set coco_extern_resolving resolving)
         (set coco_extern_call_at call_at)
-        (set coco_extern_generation (+ coco_extern_generation 1)))
+        (coco_extern_moved))
 
   ;;; WHETHER A NAME IS A LIBRARY'S MODULE (3.1.0, `coco_colon'): one the
   ;;; registry holds that no program file loaded. `lists:succ(1, X)' calls

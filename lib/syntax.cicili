@@ -934,6 +934,14 @@
   (decl) (func coco_op_define ((const char * name) (int prec) (int type) (int kind))
                (out int))
   (decl) (func coco_op_dyn_clear ())
+  ;;; an operator as a machine's saved state says it, and the ones it says in
+  ;;; place of those that are there (4.7.1)
+  (struct coco_op_said
+    (member char * name)
+    (member int prec)
+    (member int type)
+    (member int kind))
+  (decl) (func coco_op_dyn_replace ((const coco_op_said * v) (size_t n)) (out int))
 
   ;;; The five specifiers cocolog's reader has, from their names. `xf' and `yf'
   ;;; are POSTFIX and the reader has none, so they are refused rather than
@@ -1405,57 +1413,81 @@
   ;;; ---- the table a program can add to -----------------------------------
 
   ;;; A NAME OF ANY LENGTH (3.34.1, swipl's): a copy of its own, made by
-  ;;; `coco_op_define' and freed by `coco_op_dyn_clear'. Through 3.34.0 it
+  ;;; `coco_op_define'. Through 3.34.0 it
   ;;; was a `char [64]', and op/3 of a longer name -- 64 bytes, 32 `é' --
   ;;; raised cocolog_error('that operator name will not fit').
+  ;;;
+  ;;; THE TABLE IS THE PROCESS'S, AND ITS ENTRIES STAY WHERE THEY ARE (4.7.1): a
+  ;;; thread that reads is walking it while another declares one, or takes up a
+  ;;; suspended machine, whose operators take the place of those that are there.
+  ;;; Those that go are marked so (`live'), their names never given back, and
+  ;;; one declared again is the entry it was. Through 4.7.0 the array moved as it
+  ;;; grew, and a thaw freed each name under whoever was reading it.
   (struct coco_opdef
     (member char * name)
     (member int  prec)
     (member int  type)
-    (member int  kind))
+    (member int  kind)
+    (member int  live))
 
-  (static) (var coco_opdef * coco_dynops)
+  (static) (var coco_opdef coco_dynops [65536])
   (static) (var size_t coco_ndynops)
-  (static) (var size_t coco_dynopcap)
+  (static) (var pthread_mutex_t coco_op_mx . PTHREAD_MUTEX_INITIALIZER)
 
-  ;;; An entry for NAME of this kind, or the count if there is none.
+  ;;; An entry for NAME of this kind, live or not, or the count if there is none.
   (static)
-  (func coco_op_dyn_find ((const char * name) (int kind)) (out size_t)
-        (for ((size_t i . 0)) (< i coco_ndynops) ((++ i))
-          (if (and (== ($ (nth i coco_dynops) kind) kind)
-                   (== 0 (strcmp ($ (nth i coco_dynops) name) name)))
-              (return i)))
-        (return coco_ndynops))
+  (func coco_op_dyn_any ((const char * name) (int kind)) (out size_t)
+        (let ((size_t n . #'(code "__atomic_load_n(&coco_ndynops, __ATOMIC_ACQUIRE)")))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (if (and (== ($ (nth i coco_dynops) kind) kind)
+                     (== 0 (strcmp ($ (nth i coco_dynops) name) name)))
+                (return i)))
+          (return n)))
 
-  ;;; 1 with NAME defined, 0 when memory was refused (or NAME is nil)
-  (func coco_op_define ((const char * name) (int prec) (int type) (int kind)) (out int)
-        (if (== name nil) (return 0))
-        (let ((size_t at . #'(coco_op_dyn_find name kind)))
-          (if (< at coco_ndynops)
-              (block (set ($ (nth at coco_dynops) prec) prec)
-                     (set ($ (nth at coco_dynops) type) type)
-                     (return 1)))
-          (if (>= coco_ndynops coco_dynopcap)
-              (let ((size_t ncap . #'(? (== coco_dynopcap 0) 8 (* coco_dynopcap 2)))
-                    (coco_opdef * nb))
-                (set nb (cast (coco_opdef *)
-                              (realloc coco_dynops (* ncap (sizeof coco_opdef)))))
-                (if (== nb nil) (return 0))
-                (set coco_dynops nb)
-                (set coco_dynopcap ncap)))
-          (let ((char * copy . #'(strdup name)))
-            (if (== copy nil) (return 0))
-            (set ($ (nth coco_ndynops coco_dynops) name) copy))
-          (set ($ (nth coco_ndynops coco_dynops) prec) prec)
-          (set ($ (nth coco_ndynops coco_dynops) type) type)
-          (set ($ (nth coco_ndynops coco_dynops) kind) kind)
-          (set coco_ndynops (+ coco_ndynops 1))
+  ;;; 1 with NAME defined, 0 when memory was refused (or NAME is nil), under the
+  ;;; lock
+  (static)
+  (func coco_op_define_in ((const char * name) (int prec) (int type) (int kind)) (out int)
+        (let ((size_t at . #'(coco_op_dyn_any name kind)))
+          (if (>= at coco_ndynops)
+              (let ((char * copy . #'(? (>= at 65536) nil (strdup name))))
+                (if (== copy nil) (return 0))
+                (set ($ (nth at coco_dynops) name) copy)
+                (set ($ (nth at coco_dynops) kind) kind)
+                (set ($ (nth at coco_dynops) live) 0)))
+          (set ($ (nth at coco_dynops) prec) prec)
+          (set ($ (nth at coco_dynops) type) type)
+          (code "__atomic_store_n(&coco_dynops[at].live, 1, __ATOMIC_RELEASE)")
+          (if (>= at coco_ndynops) (code "__atomic_store_n(&coco_ndynops, at + 1, __ATOMIC_RELEASE)"))
           (return 1)))
 
-  (func coco_op_dyn_clear ()
-        (for ((size_t i . 0)) (< i coco_ndynops) ((++ i))
-          (free ($ (nth i coco_dynops) name)))
-        (set coco_ndynops 0))
+  (func coco_op_define ((const char * name) (int prec) (int type) (int kind)) (out int)
+        (if (== name nil) (return 0))
+        (let ((int ok . 0))
+          (pthread_mutex_lock (aof coco_op_mx))
+          (set ok (coco_op_define_in name prec type kind))
+          (pthread_mutex_unlock (aof coco_op_mx))
+          (return ok)))
+
+  ;;; THE N OPERATORS OF V, AND NO OTHERS (4.7.1): what a thawed machine declared.
+  ;;; One that stands already stands throughout, for whoever reads meanwhile
+  (func coco_op_dyn_replace ((const coco_op_said * v) (size_t n)) (out int)
+        (let ((int ok . 1))
+          (pthread_mutex_lock (aof coco_op_mx))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (if (not (coco_op_define_in ($ (nth i v) name) ($ (nth i v) prec) ($ (nth i v) type) ($ (nth i v) kind)))
+                (set ok 0)))
+          (for ((size_t i . 0)) (< i coco_ndynops) ((++ i))
+            (let ((int said . 0))
+              (for ((size_t j . 0)) (and (not said) (< j n)) ((++ j))
+                (if (and (== ($ (nth j v) kind) ($ (nth i coco_dynops) kind))
+                         (== 0 (strcmp ($ (nth j v) name) ($ (nth i coco_dynops) name))))
+                    (set said 1)))
+              (if (not said) (code "__atomic_store_n(&coco_dynops[i].live, 0, __ATOMIC_RELEASE)"))))
+          (pthread_mutex_unlock (aof coco_op_mx))
+          (return ok)))
+
+  (func coco_op_dyn_clear () (coco_op_dyn_replace nil 0))
 
   (func coco_op_type_of ((const char * name) (int * type) (int * kind)) (out int)
         (set (cof kind) 0)
@@ -1536,7 +1568,7 @@
 
   (func coco_op_dyn_at ((size_t i) (const char ** name) (int * prec)
                       (int * type) (int * kind)) (out int)
-        (if (>= i coco_ndynops) (return 0))
+        (if (or (>= i coco_ndynops) (not ($ (nth i coco_dynops) live))) (return 0))
         (set (cof name) ($ (nth i coco_dynops) name))
         (set (cof prec) ($ (nth i coco_dynops) prec))
         (set (cof type) ($ (nth i coco_dynops) type))
@@ -1552,8 +1584,8 @@
   (static)
   (func coco_op_dyn_lookup ((const char * s) (int kind) (int * prec) (int * type))
         (out int)
-        (let ((size_t at . #'(coco_op_dyn_find s kind)))
-          (if (>= at coco_ndynops) (return -1))
+        (let ((size_t at . #'(coco_op_dyn_any s kind)))
+          (if (or (>= at coco_ndynops) (not ($ (nth at coco_dynops) live))) (return -1))
           (if (== ($ (nth at coco_dynops) prec) 0) (return 0))
           (set (cof prec) ($ (nth at coco_dynops) prec))
           (set (cof type) ($ (nth at coco_dynops) type))

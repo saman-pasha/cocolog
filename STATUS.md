@@ -28630,3 +28630,23 @@ promoted, and that stops the old primary. One that does not answer stops the com
 
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
+
+## Threads that load, and that declare operators, at one moment (4.7.1)
+
+**THREADS THAT LOADED THE SAME FILES CRASHED.** Three threads of library(thread), each of which loads the
+same three hundred files with `use_module/1`: 45 runs of 60 went wrong, with a file's clauses there twice,
+`Aborted`, or a segmentation fault. The registry of modules is the process's one, and grew by moving under
+whoever was walking it; and two threads that asked at once whether a file was loaded were both told no,
+and each registered it. It stays where it is now, and a load asks and registers under one lock. 60 runs of
+60 are right.
+
+**AND SO DID THREADS THAT DECLARED OPERATORS**, 20 runs of 20: `op/3` in one while another read a term. The table
+of operators is the process's too, moved as it grew, and gave its names back whenever a suspended machine
+was taken up -- under a swarm's other workers, who read theirs by it. Its entries stay, and the operators
+of a machine that is taken up take the place of the others in one step, those that are in both never away.
+
+Found by a review of what a C library of cocolog would need (NOTDONE.md), and in every release since
+library(thread). What an engine costs is as it was (tools/flow/zero.sh, within 0.0005 %).
+
+CHECKED. test/thread.pl's section `threads that load the same files, and that declare operators, at the
+same moment', red on 4.7.0 in both its checks.

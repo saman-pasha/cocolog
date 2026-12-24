@@ -2092,8 +2092,15 @@ a session must keep:
   table also rows what swipl's autoloader brings from a library cocolog
   does not carry (`also/1` in the generator: random/1,
   make_directory_path/1, string_to_atom/2, sumlist/2).
-* **Register modules before spawning threads**: the registry is
-  process-wide and unguarded.
+* **The registry of modules and the table of operators are the process's, and
+  NEVER MOVE** (4.7.1, test/thread.pl's last section): static arrays, an entry
+  published by its count, never given back (`live` 0 an operator that is gone).
+  A load asks whether a module is there and registers it under
+  `coco_module_lock`, to its last word about it (file, text, `own`):
+  coco_module_register and the setters take no lock, so **a new road that
+  registers takes it, and asks again under it**. A stamp of the registry's
+  generation is the one read BEFORE the walk (`g0`), and the generation is
+  raised by `coco_extern_moved` alone.
 * `cocolint`'s index picks `modules/NAME/NAME.cicili` by name; a header
   signature list counts only at column 0.
 * **The whole tree lints clean, and `test/lint.pl` holds it to that**

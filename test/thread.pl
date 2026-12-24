@@ -104,6 +104,7 @@ main :-
     thread_inits(D),
     thread_create_opts(D),
     shl(['rm -rf ', D]),
+    at_once(D),
     checks_done.
 
 a_thread :-
@@ -817,3 +818,31 @@ thread_create_opts(D) :-
         'type_error(option,bad(1,2))-(system:thread_create/3)',
         'type_error(bool,maybe)-(system:thread_create/3)'], '\n', Want1),
     check('options, errors and their order, as swipl 9.0.4 answers', Got1-Rc1, Want1-0).
+
+%% ---- what the process has one of, and every thread uses (4.7.1) -------------
+%%
+%% THREE THREADS THAT LOAD THE SAME THREE HUNDRED FILES, and three that declare
+%% operators and read terms with them. The registry of modules and the table of
+%% operators grew by moving, under whoever was walking them, and two threads that
+%% loaded one new file at once each registered it. Through 4.7.0 45 runs of 60 of
+%% the first ended in a crash or a clause twice, and 20 of 20 of the second: eight
+%% runs of each say so all but surely
+at_once(D) :-
+    section('threads that load the same files, and that declare operators, at the same moment'),
+    atom_concat(D, '/same', Same),
+    sh_join(['mkdir -p ', Same, '; i=0; while [ $i -lt 300 ]; do echo "s$i(one)." > ', Same, '/s$i.pl; i=$((i+1)); done'], Mk), shl([Mk]),
+    atom_concat(D, '/loads.pl', F1),
+    sh_join(['w :- forall(between(0, 299, I), ( atomic_list_concat([\'', Same, '/s\', I, \'.pl\'], F), atom_concat(s, I, P), use_module(F), G =.. [P, X], findall(X, G, L), ( L == [one] -> true ; throw(wrong(I, L)) ) )).'], W1),
+    fixture(F1, [ ':- use_module(library(thread)).', W1,
+                  'main :- findall(T, ( member(_, [1,2,3]), thread_create(w, T, []) ), Ts), findall(S, ( member(T, Ts), thread_join(T, S) ), Ss), print(Ss), nl.' ]),
+    eight(F1, R1), check('each finds each file\'s one clause, in eight runs', R1, []),
+    atom_concat(D, '/ops.pl', F2),
+    fixture(F2, [ ':- use_module(library(thread)).',
+                  'w(K) :- forall(between(1, 400, I), ( atomic_list_concat([op_, K, \'_\', I], N), op(700, xfx, N), atomic_list_concat([\'a \', N, \' b\'], T), term_to_atom(X, T), X =.. [N, a, b], term_to_atom(p + q * r, \'p + q * r\') )).',
+                  'main :- findall(T, ( member(K, [1,2,3]), thread_create(w(K), T, []) ), Ts), findall(S, ( member(T, Ts), thread_join(T, S) ), Ss), print(Ss), nl.' ]),
+    eight(F2, R2), check('and each reads by its own operators and the system\'s, in eight', R2, []).
+
+%% what eight runs of FILE said that is not three threads ended well
+eight(File, Wrong) :-
+    cocolog(C), sh_join([C, ' -s ', File, ' 2>&1 | tail -1'], Cmd),
+    findall(O, ( between(1, 8, _), shell(Cmd, O, _), O \== '[true,true,true]' ), Wrong).

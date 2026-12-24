@@ -4289,7 +4289,10 @@
                               ;; read after the walk, never across it.
                               (let ((size_t fi . #'(cast size_t (coco-payload (nth g (-> m heap))))))
                                 (if (!= ($ (nth fi (-> m functors)) dgen) coco_extern_generation)
-                                    (let ((size_t at . 0) (u64 d0 . #'(-> e declines)))
+                                    (let ((size_t at . 0) (u64 d0 . #'(-> e declines))
+                                          ;; the registry as it is walked: another
+                                          ;; thread's may be registered meanwhile (4.7.1)
+                                          (u32 g0 . coco_extern_generation))
                                       ;; the walk, and a row the program
                                       ;; called imported (3.91.0)
                                       (set rc (coco_extern_resolve e nid n (aof found) (aof at) b))
@@ -4299,7 +4302,7 @@
                                           (block
                                            (set ($ (nth fi (-> m functors)) dmod)
                                                 (? found (cast i32 at) -2))
-                                           (set ($ (nth fi (-> m functors)) dgen) coco_extern_generation))))
+                                           (set ($ (nth fi (-> m functors)) dgen) g0))))
                                   (if (>= ($ (nth fi (-> m functors)) dmod) 0)
                                       (block
                                        (set rc (coco_extern_call_at e (cast size_t ($ (nth fi (-> m functors)) dmod))

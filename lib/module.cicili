@@ -253,6 +253,11 @@
   (decl) (func coco_module_free ())
 
   (decl) (func coco_module_count () (out size_t))
+  ;;; THE REGISTRY'S LOCK (4.7.1), held by whoever asks whether a module is there
+  ;;; and registers it where it is not, to its last word about it: its file, its
+  ;;; text, whose it is. coco_module_register and the setters take none
+  (decl) (func coco_module_lock ())
+  (decl) (func coco_module_unlock ())
   (decl) (func coco_module_at ((size_t i)) (out const coco_module *))
 
   ;;; A registered module by its name, or null. What `use_module' asks first:
@@ -749,12 +754,41 @@
 (generic impl-module
   ()
 
-  ;; The registry. Grown by doubling like every other array in cocolog rather
-  ;; than fixed at some number nobody can justify, and holding the descriptors
-  ;; BY VALUE so that a module does not have to find somewhere to keep its own.
-  (static) (var coco_module * coco_modules)
+  ;; The registry, holding the descriptors BY VALUE so that a module does not
+  ;; have to find somewhere to keep its own. IT NEVER MOVES (4.7.1): the process's
+  ;; one registry is walked by every thread that runs an engine, and any of them
+  ;; may load a file. It grew by doubling, its old array given back under whoever
+  ;; was walking it, and two threads that loaded one new file each registered it:
+  ;; three threads over three hundred files went wrong in 50 runs of 60, clauses
+  ;; twice, or a crash. An entry that is there stays where it is, the count is
+  ;; published after the entry, and a load holds the lock from asking whether a
+  ;; module is there to its last word about it (`coco_module_lock').
+  (static) (var coco_module coco_modules [16384])
   (static) (var size_t coco_nmodules)
-  (static) (var size_t coco_modcap)
+  (static) (var pthread_mutex_t coco_mod_mx . PTHREAD_MUTEX_INITIALIZER)
+
+  (func coco_module_lock () (pthread_mutex_lock (aof coco_mod_mx)))
+  (func coco_module_unlock () (pthread_mutex_unlock (aof coco_mod_mx)))
+
+  ;;; the modules there are, each with all that its load says of it
+  (static)
+  (func coco_modules_now () (out size_t)
+        (let ((size_t n . 0))
+          (coco_module_lock)
+          (set n coco_nmodules)
+          (coco_module_unlock)
+          (return n)))
+
+  ;;; module I's next read by a store: its text, and the class it is in, which a
+  ;;; load of the file again puts there together
+  (static)
+  (func coco_module_text_at ((size_t i) (int * cls)) (out const char *)
+        (let ((const char * t . nil))
+          (coco_module_lock)
+          (set t ($ (nth i coco_modules) prolog))
+          (set (cof cls) ($ (nth i coco_modules) cls))
+          (coco_module_unlock)
+          (return t)))
 
   ;;; ---- the two hooks solve.cicili left --------------------------------
 
@@ -902,7 +936,7 @@
           (set (nth 0 (-> st load_err)) (cast char 0))
           (coco_store_mute st)
           (set (-> m double_quotes) 0)
-          (while (and (== ok 1) (< (-> st libs) coco_nmodules))
+          (while (and (== ok 1) (< (-> st libs) (coco_modules_now)))
             (let ((size_t i . #'(-> st libs)))
               (let ((coco_module * mod . #'(aof (nth i coco_modules))))
                 (cond
@@ -967,24 +1001,24 @@
                            (if (-> m lagain) (set (-> m style) 0))
                            (set (-> st noexp) (? (or (== (-> mod file) nil) (-> mod noexp)) 1 0))
                            (if (or (== (-> mod file) nil) (-> mod noexp)) (set (-> m nodbg) 0))
-                           (set (-> m lcls) (-> mod cls))
-                           (set cr (coco_consult_owner st m (-> mod prolog)
-                                                       (? (== (-> mod file) nil) (-> mod name) (-> mod file))
-                                                       (-> mod real) 0 err (sizeof err)))
+                           (let ((int cls . 0) (const char * text . #'(coco_module_text_at i (aof cls))))
+                             (set (-> m lcls) cls)
+                             (set cr (coco_consult_owner st m text
+                                                         (? (== (-> mod file) nil) (-> mod name) (-> mod file))
+                                                         (-> mod real) 0 err (sizeof err))))
                            (set (-> m lagain) la)
                            (set (-> m style) sty)
                            (set (-> m nodbg) nd)
                            (set (-> st noexp) nx))
                          (set (-> st ownload) ow)
                          (set (-> m dgc) 0)
-                         ;; THE REGISTRY BY INDEX, after the read: a
-                         ;; directive in it may have registered a module and
-                         ;; moved the array MOD points into. What the read
-                         ;; defined is the module's (3.6.0)
-                         (set ($ (nth i coco_modules) reading) 0)
-                         (set ($ (nth i coco_modules) reads)
-                              (+ ($ (nth i coco_modules) reads) 1))
-                         (if (!= (-> m ldefs) 0) (set ($ (nth i coco_modules) defined) 1))
+                         ;; What the read defined is the module's (3.6.0),
+                         ;; and said first: another thread that asks between
+                         ;; the three takes one that was read and defined
+                         ;; nothing for no loaded file
+                         (if (!= (-> m ldefs) 0) (set (-> mod defined) 1))
+                         (set (-> mod reads) (+ (-> mod reads) 1))
+                         (set (-> mod reading) 0)
                          (set (-> m ldefs) outer)
                          (if (< cr 0)
                              (block (set ok 0)
@@ -1017,12 +1051,9 @@
   (func coco_module_free ()
         (for ((size_t i . 0)) (< i coco_nmodules) ((++ i))
           (free ($ (nth i coco_modules) names)))
-        (free coco_modules)
-        (set coco_modules nil)
         (set coco_nmodules 0)
-        (set coco_modcap 0)
         ;; every functor's remembered owner is stale now
-        (set coco_extern_generation (+ coco_extern_generation 1)))
+        (coco_extern_moved))
 
   (func coco_module_register ((const char * name)
                             (func dispatch ((coco_engine * e) (const char * nm)
@@ -1032,25 +1063,18 @@
                             (func init ((coco_engine * e)) (out int))) (out int)
         (if (== name nil) (return 0))
         (if (and (== dispatch nil) (== prolog nil)) (return 0))
-        (if (>= coco_nmodules coco_modcap)
-            (let ((size_t ncap . #'(? (== coco_modcap 0) 8 (* coco_modcap 2)))
-                  (coco_module * nb))
-              (set nb (cast (coco_module *)
-                            (realloc coco_modules (* ncap (sizeof coco_module)))))
-              (if (== nb nil) (return 0))
-              (set coco_modules nb)
-              (set coco_modcap ncap)))
+        (if (>= coco_nmodules 16384) (return 0))
         (let ((coco_module * slot . #'(aof (nth coco_nmodules coco_modules))))
           (memset slot 0 (sizeof coco_module))
           (set (-> slot name) name)
           (set (-> slot dispatch) dispatch)
           (set (-> slot prolog) prolog)
           (set (-> slot init) init))
-        (set coco_nmodules (+ coco_nmodules 1))
+        (code "__atomic_store_n(&coco_nmodules, coco_nmodules + 1, __ATOMIC_RELEASE)")
         ;; a name nobody owned may be this module's now: every functor's
         ;; remembered owner is asked again (solve.cicili, `dmod'), and what a
         ;; program file's clause claims (4.0.0)
-        (set coco_extern_generation (+ coco_extern_generation 1))
+        (coco_extern_moved)
         (coco_claims_moved)
         (return 1))
 
@@ -1177,9 +1201,9 @@
         (if (== name nil) (return))
         (for ((size_t i . 0)) (< i coco_nmodules) ((++ i))
           (if (== 0 (strcmp name ($ (nth i coco_modules) name)))
-              (block (set ($ (nth i coco_modules) reading) 0)
+              (block (if defined (set ($ (nth i coco_modules) defined) 1))
                      (set ($ (nth i coco_modules) reads) (+ ($ (nth i coco_modules) reads) 1))
-                     (if defined (set ($ (nth i coco_modules) defined) 1))))))
+                     (set ($ (nth i coco_modules) reading) 0)))))
 
   ;;; ---- the author's API -----------------------------------------------
 
