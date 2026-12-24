@@ -28543,3 +28543,51 @@ test/rollback.pl over a disk that refuses the write. The engine's own instructio
 CHECKED. test/files/exists_source.pl (79 lines) and test/files/reread_guard.pl (27) are swipl's to
 the letter; a section of test/reconsult.pl, over an embedded store and a server, and of
 test/library.pl.
+
+## A query that is split ends where it would have ended (4.6.0)
+
+`cocolog work --split`, `cocolog split` and library(distribute) share one query's search between
+workers, and the answers are to be those of one sequential run, in its order. In these cases they
+were not, and nothing said so:
+
+- **AN ANSWER THAT AN EARLIER ERROR RULES OUT WAS SAID.** An error was filed where its piece
+  stood when it was raised, and not at the choice point it is thrown to. `late/1`, whose first
+  alternative throws after a while, gave the answers of the other two, and then the error.
+- **ONE OF TWO ERRORS WAS THE WRONG ONE.** `two/1` throws `first`, a sequential run says so, and
+  the pool said `second`.
+- **A HALT WAS NO END.** The piece that called halt/0,1 was over and the others' answers were all
+  that was said. `cocolog answers` says `halt: halt(3)` now, and library(distribute) raises
+  `query_error(Name, halt(3))`.
+- **A CUT THAT WAS NOT SEEN.** The split passes by a choice point that a cut ahead may take. It did
+  not know `$/0` for one, nor a cut under a qualifier: `p(X) :- member(X, [1,2,3]), user:(true, !)`
+  gave three answers.
+- **`cocolog answers` READ WHILE THE LAST PIECE COMMITS** said `1499 answer(s), finished` of a
+  query that has 3000. How many machines are left is asked first now. And while one is, an error is
+  said to be the end `so far`: an earlier piece may still find an answer, or an error, before it.
+
+**WHAT IS PAST THE END IS NOT LOOKED FOR.** The first error's place is a row of the store, and a
+machine that stands past it is dropped at its next turn, without a run: 410 turns for a query whose
+first alternative throws, four now. `cocolog answers` and `cocolog drop` clear the row with the
+query's answers.
+
+**A CALL'S OTHER CLAUSES ARE DIVIDED**, as between/3's and member/2's alternatives were: a fact
+table's remaining clauses go to two pieces, half each, whatever argument the call is keyed on, and so
+do the elements nth0/3 and nth1/3 have still to give. A clause that may cut ends the half before it,
+since its cut would take what the other piece holds.
+
+**A WORKER THAT IS GONE IS WAITED FOR TWO SECONDS.** A worker on the same host is asked after, as
+before. One on another host cannot be, and its machine waited until its note was a minute old by the
+reader's clock: longer by as much as the other's was ahead. Now the reader watches the note by its own
+clock alone. A worker that lives writes a new one at each turn, and holds the machine's row during it,
+so a note that has said the same for two seconds, over a machine nobody holds, was left. A turn that
+lasts longer is not taken from its worker, and the other does not wait for it either: it asks for the
+row, and is told at once that it is held (`cocolog::machine_claim_idle`). `cocolog reap` asks twice, two
+seconds apart, and so takes away what a host that is gone left behind. Two containers on one host are
+two hosts here, as a process number of one names nobody in the other.
+
+**AFTER AN UPDATE, `make schema` AND A RESTART OF THE SERVER**, for the one new procedure. A worker
+that meets a server without it waits for the row as 4.5.0 did.
+
+CHECKED. test/distribute.pl, 97 checks over a server and an embedded store, 31 of them new; the new
+ones are red on 4.5.0, but for those that say what stayed. The untraced engine's instructions are
+4.5.0's (tools/flow/zero.sh, within 0.0003 %).

@@ -56,7 +56,7 @@
 %%   dist_run(+Name, +Options)                        a pool of workers until the query is done
 %%   dist_step(+Name, -Outcome, +Options)             one turn by one process: finished or more
 %%   dist_answers(+Name, -Answers, -End, +Options)    the answers so far, terms in Prolog's order;
-%%                                                    End: finished, running(Machines), error(Message)
+%%                                                    End: finished, running(Machines), error(Message), halt(Code)
 %%   dist_drop(+Name, +Options)                       the query, its pieces, its answers, its snapshot
 %%   dist_copy(+To, +Options)                         the knowledge base's snapshot, into To
 %%   dist_consult(+Files, +Options)                   a program into the knowledge base
@@ -309,6 +309,8 @@ dist_rows([], [], none).
 dist_rows([L|Ls], As, Err) :-
     (   append("  error: ", Text, L)
     ->  atom_codes(Err, Text), As = []
+    ;   append("  halt: halt(", Text, L), append(Code, ")", Text)
+    ->  number_codes(N, Code), Err = halt(N), As = []
     ;   append("  ", Rest, L), dist_numbered(Rest, Text)
     ->  atom_codes(TA, Text),
         dist_term(T, TA),
@@ -333,19 +335,23 @@ dist_numbered([D|Cs], Text) :-
 dist_numbered_([D|Cs], Text) :- code_type(D, digit), !, dist_numbered_(Cs, Text).
 dist_numbered_([46, 32|Text], Text).
 
-dist_end(none, Last, End) :-
-    (   sub_atom(Last, _, _, 0, ', finished')
-    ->  End = finished
-    ;   sub_atom(Last, B, _, _, 'so far, '),
+%% An error, or a halt, is the end once no machine is left (4.6.0): an earlier
+%% piece at work may still find answers, or an error before it.
+dist_end(Err, Last, End) :-
+    (   sub_atom(Last, B, _, _, 'so far, '),
         B1 is B + 8,
         sub_atom(Last, B1, _, 0, Rest),
         atomic_list_concat([MA|_], ' ', Rest),
         atom_number(MA, M)
     ->  End = running(M)
+    ;   Err = halt(_)
+    ->  End = Err
+    ;   Err \== none
+    ->  End = error(Err)
+    ;   sub_atom(Last, _, _, 0, ', finished')
+    ->  End = finished
     ;   End = unknown(Last)
     ).
-dist_end(Err, _, error(Err)) :-
-    Err \== none.
 
 dist_drop(Name, Options) :-
     dist_name(Name),
@@ -382,6 +388,8 @@ dist_findall(Template, Goal, List, Options) :-
 dist_ended(finished, _).
 dist_ended(error(Message), Name) :-
     throw(error(query_error(Name, Message), _)).
+dist_ended(halt(Code), Name) :-
+    throw(error(query_error(Name, halt(Code)), _)).
 dist_ended(running(Machines), Name) :-
     throw(error(query_unfinished(Name, Machines), _)).
 dist_ended(unknown(Said), Name) :-

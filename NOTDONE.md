@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 4.5.0, 2026-12-24.
+As of cocolog 4.6.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -188,24 +188,19 @@ that entry has the detail.
   - Restoring `tback` and the probe's doubling of it are stores with no
     lock. A lost store only delays the next attempt by one doubling.
 - **What a query's pieces cannot do apart** (3.79.0: `cocolog split`,
-  `work --split`, STATUS.md's entry). A split shares one query's search
-  between machines, and these are the parts of the problem left open:
+  `work --split`; 4.6.0). A split shares one query's search between machines,
+  and these are the parts of the problem left open:
   - **One snapshot for all the pieces, without a copy.** Each turn is one
     transaction and reads the knowledge base as committed when the turn
-    begins. The pieces of a query take their turns at different times, so
-    in a knowledge base others write, a write committed between two turns
-    is seen by one piece and not by another. Since 3.80.0
-    library(distribute) gives a query a knowledge base of its own, a copy
-    taken in one SNAPSHOT transaction (`cocolog copy`), so every piece
-    reads one snapshot -- at the copy's cost, 0.5 to 0.9 s for 20 000
-    clauses over the server. Pinning a query to the snapshot it started at
-    with no copy needs ZiguratIP: a transaction takes its snapshot stamp
-    when the one before it ends (`transaction_reset`'s `init_time` in
-    MVCCS-cicili), and no call sets an earlier one. The versions such a
-    snapshot would read are kept until a vacuum. The change would be a
-    transaction that begins at a stamp the client names, refused when a
-    vacuum has passed that stamp; the query would record its stamp at
-    `start`.
+    begins, and the pieces of a query take their turns at different times. So
+    library(distribute) gives a query a knowledge base of its own, a copy taken
+    in one SNAPSHOT transaction (`cocolog copy`), at the copy's cost: 0.5 to
+    0.9 s for 20 000 clauses over the server. Pinning a query to the moment it
+    started at needs ZiguratIP: a transaction draws the moment it reads at when
+    it opens (`init_time`), and no call names an earlier one. Nor would the rows
+    be there: a transaction that rewrites a row may take its old version's room
+    before any vacuum, so the change would have to keep every version a pinned
+    query may still read.
   - **A query's own writes, seen by its other pieces in commit order.** In
     its snapshot a query's asserts and retracts land in the copy, and a
     piece sees another's once that piece's turn commits: commit order, not
@@ -218,45 +213,26 @@ that entry has the detail.
     query whose answers depend on what other parts of its search wrote
     should not be split.
   - **Choice points a pending cut, catch or cleanup can reach.** A split
-    refuses them: the taker's work could be pruned by the cut, or unwound
-    by a throw, in a sequential run. The leftmost rule would split them
-    anyway and treat the taker's work as speculative until the cut is
-    passed or the catch is left. So a search inside an if-then-else's
-    condition, or under catch/3 or setup_call_cleanup/3, is not split.
-  - **Speculative work is not stopped.** After the first error in Prolog's
-    order, the pieces past it run on to their end. `cocolog answers` does
-    not say what they find, but they spend the turns.
-  - **Most choice points' alternatives are given away whole.** A split
-    divides between/3's and member/2's remaining alternatives between two
-    pieces, half each (`coco_split_divide`). Any other choice point goes to
-    one piece whole: the remaining clauses of a fact table, nth0/3 and
-    nth1/3 enumerating, select/3, append/3 splitting a list, a program's own
-    recursive generator. Over such a choice point the pieces form a chain,
-    each split leaving the keeper its current alternative and the taker
-    all the rest, so a piece starts one alternative after the one before
-    it. Measured on between/3 before the halves, three workers ran twelve
-    costly answers 1.7 to 1.8 times as fast as three taking turns, where
-    the halves run them 2.0 to 2.4 times as fast. A clause frame's
-    remaining clauses could be divided by changing its `clause_ix` and
-    `cend`, once the selection's walk under an index is followed to the
-    middle candidate.
-  - **A piece another host's dead worker held waits for its note to go
-    stale.** A pool worker's saves note the machine as its own (`by:`,
-    stale after 60 s), and a split notes a piece as the hungry worker's
-    (`for:`, stale after 5 s). Since 3.82.0 a note names its worker's
-    incarnation, and a worker whose process is gone is passed over at once
-    -- on an embedded store every worker but this process's is gone. Over a
-    server, a worker on another host cannot be asked after, and its notes,
-    and any note from before 3.82.0, are still waited out.
+    passes them by, so a search inside an if-then-else's condition, or under
+    catch/3 or setup_call_cleanup/3, is not shared. To share one, the taker's
+    answers would have to wait until the cut is passed or the catch is left,
+    which only the piece that holds it can say: an answer that is an answer only
+    if another machine's turn ends one way is another kind of row, and every
+    reader of the answers would have to ask it.
+  - **A piece past the query's end is dropped at its next turn**, not in the
+    middle of the one it is in.
+  - **`;`, select/3's elements, append/3's splits and a program's own recursive
+    generator go to one piece whole** past the alternative in hand. Over such a
+    choice point the pieces form a chain, each starting one alternative after the
+    one before it.
   - **AND-parallelism is opt-in and strict (3.93.0).** library(andpar)'s
     `A & B` runs B as a green task only when A and B share no unbound
     variable at the call; a plain `,` still runs in order, nothing finds
     independence by itself, and B's answers are all collected (a B with
     infinitely many never joins).
   - **A hungry row of another host's dead worker stays** in
-    `cocolog::hungry`. Since 3.82.0 a row names its worker's incarnation:
-    busy workers pass over the row of a process that is gone, and `cocolog
-    reap` takes it away. Over a server a worker on another host cannot be
+    `cocolog::hungry`. Busy workers pass over the row of a process that is
+    gone, and `cocolog reap` takes it away; a worker on another host cannot be
     asked after, so busy workers split for its row until one of them takes
     it, or `cocolog reap all` clears it.
 - **What a replica cannot do** (3.81.0: `cocolog dump` and `cocolog

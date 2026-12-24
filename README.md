@@ -189,7 +189,8 @@ named jobs held by the store.
 
 **One query, several workers at once.** `cocolog --split work W` runs a pool:
 a busy worker gives an idle one a piece of its query, the oldest choice point
-no pending cut can reach (between/3's and member/2's alternatives in halves).
+no pending cut can reach (the alternatives of between/3, member/2, nth0/3 and a
+table of facts in halves).
 Each turn writes its answers into the store in its own transaction, so
 `cocolog answers NAME` reads them back once each and in Prolog's order,
 whichever worker found them, and a worker killed at any moment loses none.

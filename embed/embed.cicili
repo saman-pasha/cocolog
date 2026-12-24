@@ -1248,6 +1248,7 @@
   ;; was, `suspended'. A claim of whatever is free asks for one that is free NOW,
   ;; and waits for one another worker has only when there is no other; a claim by
   ;; name waits for its partner's turn. 02-procedures.parsi says the same.
+  ;; NAMED 2 is by name and waits for nobody (4.6.0, `machine_claim_idle').
   ;;
   ;; Through 4.0.3 it was a read and a write at SERIALIZABLE, whose second writer
   ;; wrote on the row as it had been: both had the machine, and the machine two
@@ -1259,8 +1260,8 @@
       (while looking
         (let ((MachinesCtx c))
           (set ($ c s) s)
-          (set ($ c kb) (? (== named 1) nil (arg_str s 0)))
-          (set ($ c name) (? (== named 1) (arg_str s 0) nil))
+          (set ($ c kb) (? (!= named 0) nil (arg_str s 0)))
+          (set ($ c name) (? (!= named 0) (arg_str s 0) nil))
           (set ($ c status) "suspended")
           (set ($ c emit) 0)
           (set ($ c first_only) 1)
@@ -1270,7 +1271,7 @@
           (engine_skip_held 0)
           (if (== ($ c got) 0)
               ;; none that is free: one in a worker's hands, or none at all
-              (if (== free_only 1) (set free_only 0) (set looking 0))
+              (if (and (== free_only 1) (!= named 2)) (set free_only 0) (set looking 0))
             (let ((COCOLOG_MACHINES claimed . #'($ c row))
                   (int64_t before . tl_rows_written))
               (set ($ claimed STATUS) (std::string (arg_str s 1)))
@@ -2123,6 +2124,7 @@
         ((== 0 (strcmp p "cocolog::machine_drop"))       (run_machine_drop s))
         ((== 0 (strcmp p "cocolog::machine_claim"))      (run_machine_claim s 0))
         ((== 0 (strcmp p "cocolog::machine_claim_named")) (run_machine_claim s 1))
+        ((== 0 (strcmp p "cocolog::machine_claim_idle"))  (run_machine_claim s 2))
         ((== 0 (strcmp p "cocolog::machine_release"))    (run_machine_release s))
         ((== 0 (strcmp p "cocolog::answer_put"))         (run_answer_put s))
         ((== 0 (strcmp p "cocolog::answers_of"))         (run_answers_of s))

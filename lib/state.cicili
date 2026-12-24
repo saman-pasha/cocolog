@@ -87,13 +87,20 @@
   (decl) (func coco_split_parent ((coco_engine * e) (size_t i) (char ** child)) (out int))
   ;;; The marks backtracking has passed taken off, the machine's region the
   ;;; one below the last: asked before each answer is placed.
-  (decl) (func coco_split_cross ((coco_engine * e)))
+  ;;; (4.6.0: lib/solve-control.cicili's, which a throw asks too)
   ;;; The region M stands in.
   (decl) (func coco_split_place ((coco_machine * m)) (out const char *))
   ;;; How many alternatives choice point I of E holds that a split may
-  ;;; divide between two pieces: between/3's and member/2's, two or more;
-  ;;; 0 for any other.
+  ;;; divide between two pieces: between/3's, member/2's and nth0/3's, two or
+  ;;; more; 0 for any other.
   (decl) (func coco_split_count ((coco_engine * e) (size_t i)) (out u64))
+  ;;; And how many clauses a call that is choice point I may still try (4.6.0),
+  ;;; asked of a taker wound back to it: with K of them in the first half and
+  ;;; MID the clause where the other begins, 0 for a frame to be given whole
+  (decl) (func coco_split_mid ((coco_engine * e) (size_t i) (size_t * mid) (u64 * k)) (out u64))
+  ;;; WHAT LIES PAST THE PLACE CUT IS NOT FOR E TO FIND (4.6.0): the frames
+  ;;; under the highest mark whose region is past it are dead
+  (decl) (func coco_split_trim ((coco_engine * e) (const char * cut)))
   ;;; Choice point I of E, a taker's (`coco_split_child'), rewritten to hold
   ;;; the first K of its alternatives (PART 0) or the rest (PART 1). 0 when
   ;;; memory refused.
@@ -894,7 +901,10 @@
   ;;; construct a cut passes into -- `,' `;' `|' `->' `*->', a condition's
   ;;; too, which only refuses more -- each read the same way. Every other
   ;;; goal is opaque to a cut (call/N, catch/3, \+, findall/3: their goals
-  ;;; run under a barrier of their own). All ones for none; a goal too big
+  ;;; run under a barrier of their own). `$' cuts as `!' does, and a cut under
+  ;;; a qualifier, `M:(G, !)' or `(G, !)@M', is its clause's as well (4.6.0:
+  ;;; through 4.5.0 neither was seen, and `member(X, L), p(X), $' split gave an
+  ;;; answer a piece). All ones for none; a goal too big
   ;;; to read through sets BAD, which refuses the split.
   (static)
   (func coco_split_goal_floor ((coco_machine * m) (size_t g) (u64 b) (int * bad)) (out u64)
@@ -910,7 +920,9 @@
               (set w (nth c (-> m heap)))
               (cond
                 ((coco-tag-is ATOM w)
-                 (if (and (== (cast u64 (coco-payload w)) (coco-id m "!")) (< b lo))
+                 (if (and (or (== (cast u64 (coco-payload w)) (coco-id m "!"))
+                              (== (cast u64 (coco-payload w)) (coco-id m "$")))
+                          (< b lo))
                      (set lo b)))
                 ((coco-tag-is FUN w)
                  (let ((u64 nid . #'(coco_name_of m c)) (u32 ar . #'(coco_arity m c)))
@@ -919,6 +931,10 @@
                       (let ((u64 h . #'(cast u64 (coco-signed-payload
                                                   (nth (coco_deref m (coco_arg m c 0)) (-> m heap))))))
                         (if (< h lo) (set lo h))))
+                     ((and (== ar 2) (== w (coco-cell FUN (coco-fid m ":" 2))))
+                      (block (set (nth n st) (coco_arg m c 1)) (set n (+ n 1))))
+                     ((and (== ar 2) (== nid (coco-id m "@")))
+                      (block (set (nth n st) (coco_arg m c 0)) (set n (+ n 1))))
                      ((and (== ar 2) (or (== nid (coco-id m ",")) (== nid (coco-id m ";"))
                                          (== nid (coco-id m "|")) (== nid (coco-id m "->"))
                                          (== nid (coco-id m "*->"))))
@@ -1174,18 +1190,18 @@
           (set (cof child) r1)
           (return 1)))
 
-  (func coco_split_cross ((coco_engine * e))
-        (let ((coco_machine * m . #'(-> e m)))
-          (while (> (-> m dnm) 0)
-            (let ((coco_dmark * d . #'(aof (nth (- (-> m dnm) 1) (-> m dms)))))
-              (if (and (< (-> d at) (-> e nchoices))
-                       (== ($ (nth (-> d at) (-> e choices)) kind) COCO_CH_DEAD)
-                       (== (cast u64 ($ (nth (-> d at) (-> e choices)) clause_ix)) (-> d tag)))
-                  (return))
-              (free (-> m dplace))
-              (set (-> m dplace) (-> d below))
-              (set (-> d below) nil)
-              (set (-> m dnm) (- (-> m dnm) 1))))))
+  (func coco_split_trim ((coco_engine * e) (const char * cut))
+        (let ((coco_machine * m . #'(-> e m)) (size_t k . #'(-> (-> e m) dnm)))
+          (while (> k 0)
+            (set k (- k 1))
+            (let ((coco_dmark * d . #'(aof (nth k (-> m dms)))))
+              (if (and (!= (-> d below) nil) (> (strcmp (-> d below) cut) 0))
+                  (block
+                    (for ((size_t j . 0)) (and (< j (-> d at)) (< j (-> e nchoices))) ((++ j))
+                      (if (!= ($ (nth j (-> e choices)) kind) COCO_CH_DEAD)
+                          (block (set ($ (nth j (-> e choices)) kind) COCO_CH_DEAD)
+                                 (set ($ (nth j (-> e choices)) clause_ix) 0))))
+                    (return)))))))
 
   (func coco_split_place ((coco_machine * m)) (out const char *)
         (return (? (== (-> m dplace) nil) "r" (-> m dplace))))
@@ -1204,11 +1220,14 @@
   ;;; taker whose frame's goal is rewritten to hold its part: between/3's
   ;;; '$between_n'(N, L, X), whose N answers after the one given are L+1 to
   ;;; L+N, and member/2's '$member_'(T, X, H), whose answers after the one
-  ;;; given are T's elements. Any other choice point is given away whole.
+  ;;; given are T's elements; and since 4.6.0 nth0/3's and nth1/3's
+  ;;; '$nth_gen'(T, E, H, N, I), T's elements too, the first the N+1st. The
+  ;;; clauses that a call of the PROGRAM'S may still try are divided where they
+  ;;; stand (`coco_split_mid'). Any other choice point is given away whole.
 
   ;;; Which generator choice point I of E is, by its goal and its next
-  ;;; clause, the library's last: 1 between/3's, 2 member/2's, 0 neither. A
-  ;;; thawed machine's store holds no clause yet to ask.
+  ;;; clause, the library's last: 1 between/3's, 2 member/2's, 3 nth0/3's, 0
+  ;;; none of them. A thawed machine's store holds no clause yet to ask.
   (static)
   (func coco_split_gen ((coco_engine * e) (size_t i)) (out int)
         (let ((coco_machine * m . #'(-> e m))
@@ -1216,8 +1235,10 @@
               (size_t a . 0) (const char * nm . nil))
           (if (!= (-> c kind) COCO_CH_CLAUSE) (return 0))
           (set a (coco_deref m (-> c call)))
-          (if (or (not (coco-tag-is FUN (nth a (-> m heap)))) (!= (coco_arity m a) 3)) (return 0))
+          (if (not (coco-tag-is FUN (nth a (-> m heap)))) (return 0))
           (set nm (coco_atom_name m (coco_name_of m a)))
+          (if (and (== (coco_arity m a) 5) (and (== 0 (strcmp nm "$nth_gen")) (== (-> c clause_ix) 1))) (return 3))
+          (if (!= (coco_arity m a) 3) (return 0))
           (if (and (== 0 (strcmp nm "$between_n")) (== (-> c clause_ix) 4)) (return 1))
           (if (and (== 0 (strcmp nm "$member_")) (== (-> c clause_ix) 1)) (return 2))
           (return 0)))
@@ -1259,7 +1280,7 @@
   (func coco_split_divide ((coco_engine * e) (size_t i) (u64 k) (int part)) (out int)
         (let ((coco_machine * m . #'(-> e m))
               (int g . #'(coco_split_gen e i))
-              (size_t a . 0) (size_t nw . 0) (size_t args [3]))
+              (size_t a . 0) (size_t nw . 0) (size_t args [5]))
           (if (== g 0) (return 0))
           (set a (coco_deref m ($ (nth i (-> e choices)) call)))
           (if (== g 1)
@@ -1297,12 +1318,71 @@
                   (set (nth 0 args) t)))
               (set (nth 1 args) (coco_arg m a 1))
               (set (nth 2 args) (coco_arg m a 2))
-              (set nw (coco_make m "$member_" 3 args))))
+              (if (== g 3)
+                  (block
+                    (set (nth 3 args) (? (== part 0) (coco_arg m a 3)
+                                         (coco_new_int m (+ (coco_int_val m (nth (coco_deref m (coco_arg m a 3)) (-> m heap)))
+                                                            (cast i64 k)))))
+                    (set (nth 4 args) (coco_arg m a 4))
+                    (set nw (coco_make m "$nth_gen" 5 args)))
+                (set nw (coco_make m "$member_" 3 args)))))
           (if (-> m oom) (return 0))
           ;; the frame's goal the new one, and its mark over it: a retry winds
           ;; the heap back to the mark before it reads the goal
           (set ($ (nth i (-> e choices)) call) nw)
           (set ($ (nth i (-> e choices)) heap_mark) (-> m heap_len))
           (return 1)))
+
+  ;;; ---- a call's clauses divided (4.6.0) -----------------------------------
+  ;;;
+  ;;; A CALL OF A FACT TABLE LEAVES ITS OTHER CLAUSES, and the first half of
+  ;;; those that may match goes to one piece and the rest to another, as a
+  ;;; generator's do: the frame's end is moved for the one (`cend') and its
+  ;;; next clause for the other (`clause_ix'). Any clause is a sound place to
+  ;;; cut at, an index passing by only clauses that cannot match; the
+  ;;; candidates are counted for the two to be a half each.
+  ;;;
+  ;;; NO CLAUSE OF THE FIRST HALF MAY CUT: its cut takes away the clauses after
+  ;;; it, and the other piece's are among them. So the first half ends before
+  ;;; the first that does, and a call whose next clause cuts is given whole --
+  ;;; its cut stays inside the piece, as through 4.5.0; the rules `=>' cut, each
+  ;;; of them. A cut in the second half takes away only what that piece holds.
+  ;;; A library's predicate has no clause in a thawed store, and is whole.
+  (static)
+  (func coco_split_cuts ((coco_machine * m) (coco_store * st) (size_t cl)) (out int)
+        (let ((size_t h . 0) (size_t b . 0) (size_t top . #'(-> m heap_len)) (int bad . 0) (u64 f . 0))
+          (coco_store_clause_parts st m cl (coco-id m ":-") (aof h) (aof b))
+          (if (== b 0) (return 0))
+          (set f (coco_split_goal_floor m (coco_store_get m st b) 0 (aof bad)))
+          (set (-> m heap_len) top)
+          (return (or (or bad (-> m oom)) (== f 0)))))
+
+  (static)
+  (func coco_split_from ((coco_store * st) (coco_machine * m) (coco_pred * p) (coco_ixsel * s) (size_t from)) (out size_t)
+        (return (? (== (-> s pos) 0) (coco_pred_next_clause st p (-> s key) from)
+                   (coco_pred_next_at st m p (-> s pos) (-> s key) from))))
+
+  (func coco_split_mid ((coco_engine * e) (size_t i) (size_t * mid) (u64 * k)) (out u64)
+        (let ((coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
+              (coco_choice * c . #'(aof (nth i (-> e choices)))) (coco_ixsel s)
+              (coco_pred * p . nil) (size_t hi . 0) (size_t ix . 0) (u64 n . 0) (u64 j . 0))
+          (set (cof mid) 0) (set (cof k) 0)
+          (if (or (!= (-> c kind) COCO_CH_CLAUSE) (>= (-> c pred) (-> st npreds))) (return 0))
+          (set p (aof (coco-pred-at (-> st predp) (-> c pred))))
+          (if (or (== (-> p nclauses) 0) (!= (-> p ntomb) 0)) (return 0))
+          (if (not (-> m ids_ready)) (coco_ids_fill m))
+          (set hi (-> p nclauses))
+          (if (< (cast size_t (-> c cend)) hi) (set hi (cast size_t (-> c cend))))
+          (set s (coco_pred_select st m p (-> c call)))
+          (set ix (coco_split_from st m p (aof s) (-> c clause_ix)))
+          (while (< ix hi) (set n (+ n 1)) (set ix (coco_split_from st m p (aof s) (+ ix 1))))
+          (if (< n 2) (return 0))
+          (set ix (coco_split_from st m p (aof s) (-> c clause_ix)))
+          (while (and (< j (/ n 2)) (not (coco_split_cuts m st (nth ix (-> p clauses)))))
+            (set j (+ j 1))
+            (set ix (coco_split_from st m p (aof s) (+ ix 1))))
+          (if (== j 0) (return 0))
+          (set (cof mid) ix) (set (cof k) j)
+          (return n)))
 
   ) ; impl-state

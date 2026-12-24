@@ -1642,8 +1642,8 @@ Each worker keeps the machine it runs. One with nothing to do says so in a
 table of the store, and a busy worker whose machine has run two full turns
 since its last split gives it a piece at the end of a turn: the oldest choice
 point no pending cut, catch or cleanup can reach. Here that is between/3's,
-whose remaining alternatives go to two pieces, half each. The pieces are
-copies, each with its own heap and trail, and between them they cover the
+whose remaining alternatives go to two pieces, half each, as those of member/2,
+nth0/3 and a table of facts do. The pieces are copies, each with its own heap and trail, and between them they cover the
 search once.
 
 **Every answer is a row of the turn that found it**, written in that turn's
@@ -1652,7 +1652,8 @@ Prolog's order: each piece knows where its part of the search stands in the
 tree. So the answers come out once each and in order, whichever worker found
 them and whenever, and a worker killed at any moment loses none: its turn
 was rolled back, or its answers were committed with it. Read in order, the
-first error ends the query, as it would end a sequential run.
+first error, or halt, ends the query, as it would end a sequential run, and
+what stands past it is not looked for.
 
 On this box, three workers ran that query 2.0 to 2.4 times as fast as three
 taking turns on it; STATUS.md has the runs.

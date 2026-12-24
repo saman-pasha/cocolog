@@ -56,12 +56,16 @@ main :-
     program(Program),
     sh_join([Base, ' forget >/dev/null 2>&1'], Forget), cocolog_run(Forget, _, _, 20000),
     sh_join([Base, ' consult ', Program, ' >/dev/null 2>&1'], Consult), cocolog_run(Consult, _, _, 20000),
-    forall(member(G, [fam, sq, pk, late, gd, killed, pool]), drop(Base, G)),
+    forall(member(G, [fam, sq, pk, late, gd, killed, pool, two, early, hlt, dl, qu, many, bad, ga, qc, tb, nn, own]), drop(Base, G)),
     answers_rows(Base),
     split_order(Base),
     member_halves(Base),
     error_order(Base),
+    other_ends(Base),
     cut_refused(Base),
+    clause_halves(Base),
+    counted_first(Base, D),
+    left_machines(Base, D),
     killed_workers(Base, D),
     pool_split(Base, D),
     embedded(D),
@@ -88,6 +92,23 @@ program(File) :-
               'limit(5).',
               'small(X) :- limit(L), between(1, 9, X), X =< L, spin(300).',
               ':- dynamic(queue/1).',
+              %% what ends a query, and where (4.6.0)
+              'two(X) :- member(X, [1, 2, 3]), ( X == 1 -> spin(900), throw(first) ; X == 2 -> throw(second) ; true ).',
+              'early(X) :- member(X, [1, 2, 3, 4]), ( X == 2 -> spin(900), throw(at_two) ; spin(100) ).',
+              'hlt(X) :- member(X, [1, 2, 3, 4]), ( X == 2 -> spin(900), halt(3) ; spin(20) ).',
+              'dol(X) :- member(X, [1, 2, 3]), spin(200), $, true.',
+              'qual(X) :- member(X, [1, 2, 3]), spin(200), user:(true, !).',
+              'bad(X) :- member(X, [1, 2, 3, 4, 5]), ( X == 1 -> spin(300), throw(late) ; spin(5000) ).',
+              'many(X, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) :- between(1, 3000, X).',
+              %% a fact table, one an argument picks from, and clauses that cut
+              'f(1). f(2). f(3). f(4). f(5). f(6). f(7). f(8). f(9). f(10). f(11). f(12).',
+              'fact(X) :- f(X), spin(200).',
+              'g(a, 1). g(b, 2). g(c, 3). g(a, 4). g(a, 5). g(a, 6). g(a, 7). g(a, 8). g(d, 9). g(e, 10).',
+              'ga(Y) :- g(a, Y), spin(200).',
+              'pc(1). pc(X) :- spin(50), X = 2. pc(X) :- spin(50), X = 3, !. pc(4). pc(5).',
+              'qc(X) :- pc(X), spin(200).',
+              'nn(I-X) :- nth0(I, [a, b, c, d, e, f, g, h], X), spin(200).',
+              'naps(0) :- !.', 'naps(N) :- sleep(0.2), M is N - 1, naps(M).',
               'odd(\'A b\', "it\'s", [1, 2|T], T).',
               %% a library's name the program defines for itself (4.0.0),
               %% beside a library predicate that calls the library's
@@ -234,21 +255,75 @@ member_halves(Base) :-
 
 %% ---- the first error ends the query where a sequential run ends it ---------
 
+%% a query started, run for STEPS inferences and split: split's words and exit
+split_at(Base, G, Goal, Steps, Said, Rc) :-
+    sh_join([Base, ' start ', G, ' "', Goal, '" >/dev/null 2>&1'], Start), cocolog_run(Start, _, _, 20000),
+    sh_join([Base, ' --steps ', Steps, ' --answers 0 step ', G, ' >/dev/null 2>&1'], Step), cocolog_run(Step, _, _, 20000),
+    sh_join([Base, ' split ', G, ' 2>&1'], Split), cocolog_run(Split, Said, Rc, 20000).
+
+%% `work' again and again until no machine is left: a turn that ends on the
+%% program's error ends its worker too, and through 4.5.0 this section's one
+%% worker stopped there, the pieces that hold the other answers never run --
+%% so it was green over a query that said them
+work_out(Base, Steps) :- work_out(Base, Steps, 12).
+work_out(_, _, 0) :- !.
+work_out(Base, Steps, N) :-
+    work_all(Base, Steps),
+    sh_join([Base, ' list 2>/dev/null'], List), cocolog_run(List, Out, _, 20000),
+    (   sub_atom(Out, _, _, _, 'no suspended machines') -> true
+    ;   M is N - 1, work_out(Base, Steps, M)
+    ).
+
 error_order(Base) :-
     section('the first error ends the query where a sequential run ends it'),
     %% late/1 throws under its first answer, after a while: a sequential run
     %% says the error and nothing else. Split while the error is still ahead,
     %% the two pieces that take member/2's other two answers find them --
-    %% which a sequential run never reaches, so they are not said
-    sh_join([Base, ' start late "late(X)" >/dev/null 2>&1'], Start), cocolog_run(Start, _, _, 20000),
-    sh_join([Base, ' --steps 200 --answers 0 step late >/dev/null 2>&1'], Step), cocolog_run(Step, _, _, 20000),
-    sh_join([Base, ' split late 2>&1'], Split), cocolog_run(Split, _, R1, 20000),
+    %% which a sequential run never reaches, so they are not said (4.6.0:
+    %% through 4.5.0 they were, the error filed behind them)
+    split_at(Base, late, 'late(X)', 200, _, R1),
     check('the choice point under the error is split off', R1, 0),
-    work_all(Base, 500),
+    work_out(Base, 500),
     answers_of(Base, late, Texts, Last),
     check('no answer past the error is said', Texts, []),
     check('the error is the end', Last, 'late: 0 answer(s), then an error: a sequential run ends there'),
     drop(Base, late).
+
+%% ---- what else ends a query, and what is past it ---------------------------
+
+other_ends(Base) :-
+    section('two errors, a halt, and an answer before the error'),
+    split_at(Base, two, 'two(X)', 200, _, _), work_out(Base, 300),
+    sh_join([Base, ' answers two 2>&1'], A1), cocolog_run(A1, O1, _, 20000),
+    ( sub_atom(O1, _, _, _, 'error: uncaught exception: first') -> R1 = first ; R1 = O1 ),
+    check('of two errors in two pieces, the one that is first in Prolog\'s order', R1, first),
+    drop(Base, two),
+    split_at(Base, early, 'early(X)', 400, _, _), work_out(Base, 300),
+    answers_of(Base, early, T2, L2),
+    check('an answer before the error is said', T2-L2, ['early(1)']-'early: 1 answer(s), then an error: a sequential run ends there'),
+    drop(Base, early),
+    split_at(Base, hlt, 'hlt(X)', 150, _, _), work_out(Base, 300),
+    answers_of(Base, hlt, T3, L3),
+    check('a halt in a piece ends the query as an error does', T3-L3, ['hlt(1)']-'hlt: 1 answer(s), then a halt: a sequential run ends there'),
+    drop(Base, hlt),
+    %% THE PIECES PAST THE ERROR ARE DROPPED, NOT RUN: 410 turns through 4.5.0
+    split_at(Base, bad, 'bad(X)', 100, _, _),
+    work_turns(Base, 100, 60, Turns), ( Turns < 40 -> R4 = few ; R4 = Turns ),
+    check('what is past the error is not run', R4, few),
+    answers_of(Base, bad, T4, L4),
+    check('     and the query ended there', T4-L4, []-'bad: 0 answer(s), then an error: a sequential run ends there'),
+    drop(Base, bad).
+
+%% workers one after the other till nothing is left, MOST of them at most:
+%% the turns they took
+work_turns(Base, Steps, Most, N) :- work_turns(Base, Steps, Most, 0, N).
+work_turns(_, _, 0, N, N) :- !.
+work_turns(Base, Steps, Most, N0, N) :-
+    sh_join([Base, ' --steps ', Steps, ' --answers 0 work W 2>&1'], Args), timed(60, Args, Out, _),
+    atomic_list_concat(Parts, ': took ', Out), length(Parts, P), N1 is N0 + P - 1,
+    (   P =< 1 -> N = N1
+    ;   M is Most - 1, work_turns(Base, Steps, M, N1, N)
+    ).
 
 %% ---- a choice point a pending cut may take is not split --------------------
 
@@ -261,10 +336,97 @@ cut_refused(Base) :-
     sh_join([Base, ' split gd 2>&1'], Split), cocolog_run(Split, S1, R1, 20000),
     check('split refuses', R1, 1),
     has('and says why', 'has no choice point a split may take', S1),
-    work_all(Base, 5000),
+    %% `$' cuts, and a cut under a qualifier is a cut (4.6.0; through 4.5.0
+    %% either was split, and each piece gave an answer)
+    split_at(Base, dl, 'dol(X)', 120, S2, R2),
+    check('a `$\' ahead is a cut', R2, 1), has('     and says so', 'has no choice point a split may take', S2),
+    split_at(Base, qu, 'qual(X)', 120, _, R3),
+    check('user:(true, !) ahead is a cut', R3, 1),
+    work_out(Base, 500),
+    answers_of(Base, dl, T2, _), answers_of(Base, qu, T3, _),
+    check('     and each has its one answer', T2/T3, ['dol(1)']/['qual(1)']),
+    drop(Base, dl), drop(Base, qu),
     answers_of(Base, gd, Texts, Last),
     check('the query is the one it was', Texts-Last, ['guarded(400)']-'gd: 1 answer(s), finished'),
     drop(Base, gd).
+
+%% ---- the clauses a call may still try are divided (4.6.0) -------------------
+
+clause_halves(Base) :-
+    section('a call\'s other clauses go to two pieces, and nth0/3\'s elements'),
+    forall(member(q(G, Goal, Steps, Want, Texts),
+                  [ q(tb, 'fact(X)', 250, 5-6, ['fact(1)','fact(2)','fact(3)','fact(4)','fact(5)','fact(6)','fact(7)','fact(8)','fact(9)','fact(10)','fact(11)','fact(12)']),
+                    q(ga, 'ga(Y)', 250, 2-3, ['ga(1)','ga(4)','ga(5)','ga(6)','ga(7)','ga(8)']),
+                    %% pc/1's third clause cuts, so the first piece ends before it
+                    q(qc, 'qc(X)', 250, 1-3, ['qc(1)','qc(2)','qc(3)']),
+                    q(nn, 'nn(X)', 250, 3-4, ['nn(0-a)','nn(1-b)','nn(2-c)','nn(3-d)','nn(4-e)','nn(5-f)','nn(6-g)','nn(7-h)']) ]),
+           ( split_at(Base, G, Goal, Steps, Said, _), halves(Said, G, Halves),
+             sh_join([Goal, ': the first of its alternatives, and the others'], L1), check(L1, Halves, Want),
+             work_out(Base, 300), answers_of(Base, G, Got, Last),
+             check('     every answer once, in Prolog\'s order', Got, Texts),
+             length(Texts, N), sh_join([G, ': ', N, ' answer(s), finished'], Done), check('     and the query done', Last, Done),
+             drop(Base, G) )).
+
+%% HOW MANY MACHINES ARE LEFT IS COUNTED BEFORE THE ANSWERS ARE READ (4.6.0): a
+%% reader that stops the pipe for a while, and the rest of the query found
+%% meanwhile. Through 4.5.0 `1499 answer(s), finished'
+counted_first(Base, D) :-
+    section('a query is finished once every answer is said'),
+    sh_join([Base, ' start many "many(X, P)" >/dev/null 2>&1'], Start), cocolog_run(Start, _, _, 20000),
+    sh_join([Base, ' --steps 6000 --answers 0 step many >/dev/null 2>&1'], Step), cocolog_run(Step, _, _, 20000),
+    cocolog(C),
+    sh_join(['sh -c "', C, ' ', Base, ' answers many 2>&1 | ( sleep 1.5; tail -1 ) > ', D, '/many.last"'], Cmd), spawn(Cmd, Pid),
+    proc_sleep(300), work_out(Base, 100000),
+    ( proc_wait(Pid, 60000, _) -> true ; proc_stop(Pid) ),
+    sh_join(['cat ', D, '/many.last'], Cat), shell(Cat, Last, _),
+    ( sub_atom(Last, _, _, _, 'still at work') -> R = at_work ; R = Last ),
+    check('one read while it was at work is said to be at work', R, at_work),
+    answers_of(Base, many, T, L), length(T, N),
+    check('     and read once it is, it is', N-L, 3000-'many: 3000 answer(s), finished'),
+    drop(Base, many).
+
+%% ---- a machine whose worker left it (4.6.0) --------------------------------
+%%
+%% WHOSE NOTE CANNOT BE ASKED ABOUT -- another host's -- is waited for by the
+%% reader's own clock, two seconds, and by no other's: through 4.5.0 a minute
+%% for a worker's own, five seconds for a split's, and as much more as the two
+%% clocks were apart. One that lives and is in the middle of a turn keeps it
+left_machines(Base, D) :-
+    section('a machine that a worker of another host left'),
+    get_time(Now), T0 is truncate(Now), Ahead is T0 + 600,
+    forall(member(Kind-T, [by-T0, for-T0, by-Ahead]),
+           ( sh_join([Base, ' start own "member(X, [1, 2])" >/dev/null 2>&1'], Start), cocolog_run(Start, _, _, 20000),
+             format(atom(Note), "~w:gone@~w inc=elsewhere:0123abcd:77:88", [Kind, T]),
+             note_set(Base, own, Note),
+             get_time(A), sh_join([Base, ' --split --answers 0 work W 2>&1'], Work), timed(60, Work, _, _), get_time(B),
+             Took is B - A, ( Took < 6, Took > 1.5 -> R = in_time ; R = Took ),
+             ( T == Ahead -> Clock = ', its clock ten minutes ahead' ; Clock = '' ),
+             sh_join(['a note `', Kind, '\'', Clock, ': taken once it has stood for two seconds'], L), check(L, R, in_time),
+             answers_of(Base, own, Ts, _), check('     and its answers are there', Ts, ['member(1,[1,2])', 'member(2,[1,2])']),
+             drop(Base, own) )),
+    %% reap reads it twice
+    sh_join([Base, ' start own "true" >/dev/null 2>&1'], Start2), cocolog_run(Start2, _, _, 20000),
+    format(atom(Note2), "by:gone@~w inc=elsewhere:0123abcd:77:88", [T0]), note_set(Base, own, Note2),
+    sh_join([Base, ' reap 2>&1'], Reap), cocolog_run(Reap, O2, _, 20000),
+    ( sub_atom(O2, _, _, _, '1 note(s)') -> R2 = reaped ; R2 = O2 ),
+    check('reap takes the note away', R2, reaped),
+    drop(Base, own),
+    %% a worker that lives, seen from where it cannot be asked after: its turn
+    %% is its own, however long, and the other waits and takes nothing
+    sh_join([Base, ' start own "naps(16)" >/dev/null 2>&1'], Start3), cocolog_run(Start3, _, _, 20000),
+    note_set(Base, own, Note2),
+    cocolog(C),
+    sh_join([C, ' ', Base, ' --answers 0 work A > ', D, '/lives.log 2>&1'], CA), spawn(CA, PA), proc_sleep(500),
+    sh_join(['timeout 60 ', C, ' ', Base, ' --split --answers 0 work B > ', D, '/thief.log 2>&1'], CB), spawn(CB, PB),
+    ( proc_wait(PA, 60000, _) -> true ; proc_stop(PA) ), ( proc_wait(PB, 60000, _) -> true ; proc_stop(PB) ),
+    answers_of(Base, own, T3, L3),
+    check('a turn longer than that stays its worker\'s', T3-L3, ['naps(16)']-'own: 1 answer(s), finished'),
+    ( log_has(D, thief, 'took ') -> R3 = took ; R3 = nothing ), check('     and another took nothing meanwhile', R3, nothing),
+    drop(Base, own).
+
+note_set(Base, G, Note) :-
+    sh_join([Base, ' query "zigurat_call(\'cocolog::machine_note_set\', [', G, ', \'', Note, '\'], _)" >/dev/null 2>&1'], Q),
+    cocolog_run(Q, _, _, 20000).
 
 %% ---- a worker killed mid-run loses no answer and repeats none -------------
 
@@ -446,7 +608,14 @@ library_server(Host, Port) :-
     catch(( dist_findall(X6, late(X6), _, O), R6 = none ),
           error(query_error(_, M6), _), R6 = M6),
     ( atom(R6), sub_atom(R6, _, _, _, late) -> E6 = said ; E6 = R6 ),
-    check('the first error ends the query, and is raised', E6, said).
+    check('the first error ends the query, and is raised', E6, said),
+    %% of two pieces' errors the first, and a halt as what it is (4.6.0: through
+    %% 4.5.0 `second', and three answers with no word of a halt)
+    catch(( dist_findall(X7, two(X7), _, O), R7 = none ), error(query_error(_, M7), _), R7 = M7),
+    ( atom(R7), sub_atom(R7, _, _, _, first) -> E7 = first ; E7 = R7 ),
+    check('of the errors of two pieces, the first', E7, first),
+    catch(( dist_findall(X8, hlt(X8), _, O), R8 = none ), error(query_error(_, M8), _), R8 = M8),
+    check('a halt ends the query, and is said', R8, halt(3)).
 
 %% ---- the pool over an embedded store -----------------------------------------
 

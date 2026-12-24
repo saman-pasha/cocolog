@@ -580,6 +580,34 @@ BEGIN
     RETURN found;
 END
 
+-- Claims ONE NAMED machine if it is idle and in nobody's hands, and waits for
+-- nobody: '' at once where a worker's turn holds its row (4.6.0). What a worker
+-- asks that takes a machine another was thought to have left.
+PROCEDURE cocolog::machine_claim_idle(p_name AS String, p_worker AS String)
+RETURNS String
+REQUIRES cocolog::machines
+BEGIN CPP
+#include "typelong.hpp"
+#include "engine.hpp"
+static Zigurat::Long cocolog_wrote() { return Zigurat::Long((long)engine_rows_written()); }
+static Zigurat::Long cocolog_free_only(int on) { return Zigurat::Long((long)engine_skip_held(on)); }
+END
+BEGIN
+    DECLARE found  AS String = '';
+    DECLARE idle   AS String = 'suspended';
+    DECLARE before AS Long = `cocolog_wrote();
+    DECLARE was    AS Long = `cocolog_free_only(1);
+
+    UPDATE cocolog::machines
+    SET status = p_worker
+    WHERE name == p_name AND status == idle;
+
+    SET was = `cocolog_free_only(0);
+    DECLARE now AS Long = `cocolog_wrote();
+    IF now > before BEGIN SET found = p_name; END
+    RETURN found;
+END
+
 -- ---------------------------------------------------------------------------
 -- A query's answers, and the pieces a split makes of it (3.79.0)
 -- ---------------------------------------------------------------------------

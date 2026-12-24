@@ -489,7 +489,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.5.0"))
+  (func coco_version_text () (out const char *) (return "4.6.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -2037,8 +2037,8 @@
           (return 1)))
 
   ;;; An answer a turn found, held until the turn writes it: its place, its
-  ;;; number in the machine, 0 an answer or 1 the error that ended the piece,
-  ;;; and its text.
+  ;;; number in the machine, 0 an answer, 1 the error that ended the piece or 2
+  ;;; the halt that did (4.6.0), and its text.
   (struct turn_answer
     (member char * place)
     (member u64    seq)
@@ -2086,13 +2086,68 @@
         (set (-> a n) 0)
         (set (-> a cap) 0))
 
+  ;;; WHERE A QUERY ENDS IS KEPT APART (4.6.0): the place of each error and
+  ;;; halt, a row more under `GROUP#!', a name no query has. Every piece asks at
+  ;;; its turn whether it stands past the first (`group_cut'), and the query's
+  ;;; own rows are every answer there is. Of a query never split there is no
+  ;;; piece to ask, and no such row
+  (func cut_group ((const char * grp) (char * out) (size_t cap))
+        (snprintf out cap "%s#!" grp))
+
   ;;; Every answer noted, written under GROUP: 0 when a call broke.
   (func turn_answers_put ((turn_answers * a) (const char * grp)) (out int)
         (for ((size_t i . 0)) (< i (-> a n)) ((++ i))
           (let ((turn_answer * t . #'(aof (nth i (-> a v)))))
             (if (not (answer_put grp (-> t place) (-> t seq) (-> t kind) (-> t text)))
-                (return 0))))
+                (return 0))
+            (if (and (!= (-> t kind) 0) (!= 0 (strcmp (-> t place) "r")))
+                (let ((char ends [320]))
+                  (cut_group grp ends (sizeof ends))
+                  (if (not (answer_put ends (-> t place) (-> t seq) (-> t kind) "!")) (return 0))))))
         (return 1))
+
+  ;;; The first place in Prolog's order at which GROUP ended, malloc'd into CUT,
+  ;;; nil for none yet: 0 when the call broke. It only ever moves towards the
+  ;;; front, as an earlier piece may end earlier, so what is past it stays so
+  (func group_cut ((const char * grp) (char ** cut)) (out int)
+        (let ((zg_result_t r) (char cols [256]) (char ends [320]) (int ok . 1))
+          (set (cof cut) nil)
+          (cut_group grp ends (sizeof ends))
+          (if (not (and (zg_call db "cocolog::answers_of")
+                        (and (zg_write_string db ($ opts kb)) (zg_write_string db ends))))
+              (return 0))
+          (while ok
+            (if (not (zg_result db (aof r))) (block (set ok 0) break))
+            (if (== r ZG_SUCCESSFUL_DONE) break)
+            (cond
+              ((== r ZG_CURSOR_OPEN) (if (not (zg_columns db cols 256)) (set ok 0)))
+              ((== r ZG_CURSOR_FETCH)
+               (let ((char * place . nil) (char * body . nil) (i64 seq . 0) (i32 part . 0) (i32 kind . 0))
+                 (set ok (and (zg_read_text_alloc db (aof place) nil nil)
+                              (and (zg_read_long db (aof seq) nil)
+                                   (and (zg_read_int db (aof part) nil)
+                                        (and (zg_read_int db (aof kind) nil)
+                                             (zg_read_text_alloc db (aof body) nil nil))))))
+                 (free body)
+                 (if (and ok (and (!= place nil) (or (== (cof cut) nil) (< (strcmp place (cof cut)) 0))))
+                     (block (free (cof cut)) (set (cof cut) place))
+                   (free place))))
+              ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
+              (#t (block))))
+          (if (not ok) (block (free (cof cut)) (set (cof cut) nil)))
+          (return ok)))
+
+  ;;; GROUP's answers forgotten, and where it ended: how many of the first into
+  ;;; GONE; 0 when a call broke
+  (func group_forget ((const char * grp) (i64 * gone)) (out int)
+        (let ((char ends [320]) (i64 marks . 0))
+          (cut_group grp ends (sizeof ends))
+          (return (and (and (zg_call db "cocolog::answers_forget")
+                            (and (zg_write_string db ($ opts kb))
+                                 (and (zg_write_string db grp) (db_long_result gone))))
+                       (and (zg_call db "cocolog::answers_forget")
+                            (and (zg_write_string db ($ opts kb))
+                                 (and (zg_write_string db ends) (db_long_result (aof marks)))))))))
 
   ;;; A procedure of the hungry workers, PROC over KB and, where it takes
   ;;; one, WORKER: what it returned, or -1 when the call broke.
@@ -2154,12 +2209,64 @@
           (if (!= ip nil) (snprintf inc icap "%s" (+ ip 5)))
           (return kind)))
 
-  ;;; Whether an owner's note of KIND said AGE seconds ago has gone stale: a
-  ;;; live owner saves its machine every turn, so `by:' after a minute names
-  ;;; a worker that is gone; a split's `for:' after five seconds, a worker that
-  ;;; found other work first
-  (func owner_stale ((int kind) (llong age)) (out int)
-        (return (? (== kind 2) (> age 5) (> age 60))))
+  ;;; HOW LONG A NOTE IS BELIEVED (4.6.0): COCO_LEASE_MS on the READER'S OWN
+  ;;; CLOCK, from when it first read it. A live owner renews its note without
+  ;;; meaning to -- each save writes another, during a turn it holds the
+  ;;; machine's row, and between two it claims again at once -- so one that has
+  ;;; stood for so long, over a machine nobody holds, is of a worker that is gone,
+  ;;; or a split's `for' of one that found other work first. Over a second, as a
+  ;;; note's own time is in seconds. Through 4.5.0 the reader took the note's
+  ;;; time, another host's clock, from its own: a minute for `by:' and five
+  ;;; seconds for `for:', and as much more as the two clocks were apart
+  (var const i64 COCO_LEASE_MS . 2000)
+
+  (func mono_ms () (out i64)
+        (let ((timespec ts))
+          (clock_gettime CLOCK_MONOTONIC (aof ts))
+          (return (+ (* (cast i64 ($ ts tv_sec)) 1000) (/ (cast i64 ($ ts tv_nsec)) 1000000)))))
+
+  ;;; The notes a pool worker has read of machines it cannot ask the owner of,
+  ;;; and since when each says the same
+  (struct seen_note
+    (member char name [256])
+    (member char note [512])
+    (member i64  since)
+    (member int  round))
+  (struct seen_notes
+    (member seen_note * v)
+    (member size_t n)
+    (member size_t cap)
+    (member int    round))
+
+  ;;; since when NAME's note has said NOTE, now for one that says it anew; -1
+  ;;; for no memory
+  (func seen_since ((seen_notes * s) (const char * name) (const char * note)) (out i64)
+        (for ((size_t i . 0)) (< i (-> s n)) ((++ i))
+          (let ((seen_note * t . #'(aof (nth i (-> s v)))))
+            (if (== 0 (strcmp (-> t name) name))
+                (block
+                  (set (-> t round) (-> s round))
+                  (if (!= 0 (strcmp (-> t note) note))
+                      (block (snprintf (-> t note) (sizeof (-> t note)) "%s" note) (set (-> t since) (mono_ms))))
+                  (return (-> t since))))))
+        (if (== (-> s n) (-> s cap))
+            (let ((size_t cap . #'(+ 16 (* 2 (-> s cap))))
+                  (seen_note * grown . #'(cast (seen_note *) (realloc (cast (void *) (-> s v)) (* cap (sizeof seen_note))))))
+              (if (== grown nil) (return -1))
+              (set (-> s v) grown)
+              (set (-> s cap) cap)))
+        (let ((seen_note * t . #'(aof (nth (-> s n) (-> s v)))))
+          (snprintf (-> t name) (sizeof (-> t name)) "%s" name)
+          (snprintf (-> t note) (sizeof (-> t note)) "%s" note)
+          (set (-> t since) (mono_ms))
+          (set (-> t round) (-> s round))
+          (set (-> s n) (+ (-> s n) 1))
+          (return (-> t since))))
+
+  ;;; a machine found in its owner's hands: its note is believed again from now
+  (func seen_again ((seen_notes * s) (const char * name))
+        (for ((size_t i . 0)) (< i (-> s n)) ((++ i))
+          (if (== 0 (strcmp ($ (nth i (-> s v)) name) name)) (set ($ (nth i (-> s v)) since) (mono_ms)))))
 
   ;;; WHETHER THE PROCESS AN INCARNATION NAMES IS GONE (3.82.0): 1 gone, 0
   ;;; running or not to be told. An embedded store is one process's at a
@@ -2171,12 +2278,6 @@
         (if (and (!= db nil) (zg_embedded db))
             (return (!= 0 (strcmp inc (coco_incarnation)))))
         (return (== 0 (coco_inc_alive inc))))
-
-  ;;; A NOTE'S OWNER IS GONE where its note has gone stale, or where the
-  ;;; process its incarnation names is: the minute a dead worker's machine
-  ;;; waited through 3.81.0 is not waited for a worker known dead
-  (func owner_gone ((int kind) (llong age) (const char * inc)) (out int)
-        (return (or (owner_stale kind age) (inc_gone inc))))
 
   ;;; A WORKER'S HUNGRY ROW, `WORKER inc=INCARNATION' (3.82.0), into its
   ;;; name and its incarnation ("" for a row from before)
@@ -2202,10 +2303,15 @@
   ;;; default level, so waiting on nobody's turn -- the claim of a machine
   ;;; another worker holds waits for that worker's turn to commit. The first
   ;;; whose note says it is WORKER's, else the first that is nobody's, else
-  ;;; the first whose owner's note has gone stale or whose owner is gone (`owner_gone', 3.82.0), into PICK. The KB's machine count, or -1 when the call broke.
-  (func pool_pick ((const char * worker) (char * pick) (size_t cap)) (out int)
+  ;;; the first whose owner is gone (`inc_gone', 3.82.0) or whose note has stood
+  ;;; for its lease (SEEN, 4.6.0), into PICK, and that one's note into STOOD, ""
+  ;;; for the first two. The KB's machine count, or -1 when the call broke.
+  (func pool_pick ((const char * worker) (seen_notes * seen) (char * pick) (size_t cap)
+                   (char * stood) (size_t lcap)) (out int)
         (let ((zg_result_t r) (char cols [256]) (int n . 0) (int ok . 1) (int rank . 9))
           (set (nth 0 pick) (cast char 0))
+          (set (nth 0 stood) (cast char 0))
+          (set (-> seen round) (+ (-> seen round) 1))
           (if (not (zg_call db "cocolog::machine_owners")) (return -1))
           (if (not (zg_write_string db ($ opts kb))) (return -1))
           (while ok
@@ -2224,11 +2330,22 @@
                  (let ((int kind . #'(note_owner note who (sizeof who) (aof age) inc (sizeof inc))))
                    (cond ((== kind 0) (set k 1))
                          ((== 0 (strcmp who worker)) (set k 0))
-                         ((owner_gone kind age inc) (set k 2))))
+                         ((inc_gone inc) (set k 2))
+                         (#t
+                          (let ((i64 since . #'(seen_since seen nm note)))
+                            (if (and (>= since 0) (>= (- (mono_ms) since) COCO_LEASE_MS)) (set k 2))))))
                  (if (< k rank)
-                     (block (set rank k) (snprintf pick cap "%s" nm)))))
+                     (block (set rank k) (snprintf pick cap "%s" nm)
+                            (snprintf stood lcap "%s" (? (== k 2) note ""))))))
               ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
               (#t (block))))
+          ;; a machine that is gone, or whose owner could be asked, is forgotten
+          (if ok
+              (let ((size_t k . 0))
+                (for ((size_t i . 0)) (< i (-> seen n)) ((++ i))
+                  (if (== ($ (nth i (-> seen v)) round) (-> seen round))
+                      (block (if (!= k i) (set (nth k (-> seen v)) (nth i (-> seen v)))) (set k (+ k 1)))))
+                (set (-> seen n) k)))
           (return (? ok n -1))))
 
   ;;; The machines of KB, by name, into NAMES (each malloc'd, NAMES too),
@@ -2381,14 +2498,16 @@
   ;;; `coco_split_divide'): the first half to the taker, OWNER's, and the
   ;;; rest to a piece nobody's, which the next worker with nothing to do
   ;;; takes. Given away whole, a generator's alternatives made a chain of
-  ;;; pieces one alternative apart.
+  ;;; pieces one alternative apart. SO DO THE CLAUSES A CALL MAY STILL TRY
+  ;;; (4.6.0, `coco_split_mid'), counted once the taker is wound back to the
+  ;;; call: until then its arguments hold what the last answer bound.
   ;;; 1 split, what was made said in SAID; 0 nothing to split; -1 a failure,
   ;;; the turn's to roll back, said in WHY.
   (func split_machine ((coco_engine * e) (const char * name) (const char * owner)
                        (char * said) (size_t scap) (char * why) (size_t wcap)) (out int)
         (let ((coco_strbuf img) (coco_machine m2) (coco_store st2) (coco_engine e2) (coco_zg z2)
               (i64 at . -1) (char * place . nil) (char grp [256]) (int rc . -1)
-              (int made . 0) (u64 cnt . 0) (char child [300]) (char child2 [300]))
+              (int made . 0) (u64 cnt . 0) (u64 half . 0) (size_t mid . 0) (char child [300]) (char child2 [300]))
           (set (nth 0 said) (cast char 0))
           (snprintf why wcap "%s" "")
           (coco_sb_init (aof img))
@@ -2410,15 +2529,19 @@
             (coco_zg_attach (aof z2) db (aof m2) (aof st2) ($ opts kb))
             (set at (coco_split_find (aof e2)))
             (if (< at 0) (block (set rc 0) break))
-            (set cnt (coco_split_count (aof e2) (cast size_t at)))
             (group_of name grp (sizeof grp))
             (if (not (piece_name grp child (sizeof child) why wcap)) break)
-            (if (and (>= cnt 2) (not (piece_name grp child2 (sizeof child2) why wcap))) break)
             ;; the keeper first: its region cut in three, the choice point
             ;; dead under its mark; then the taker, wound back to it
             (if (not (coco_split_parent e (cast size_t at) (aof place)))
                 (block (snprintf why wcap "%s" "out of memory") break))
             (coco_split_child (aof e2) (cast size_t at))
+            (set cnt (coco_split_count (aof e2) (cast size_t at)))
+            (set half (/ cnt 2))
+            (if (< cnt 2)
+                (block (set cnt (coco_split_mid (aof e2) (cast size_t at) (aof mid) (aof half)))
+                       (if ($ m2 oom) (block (snprintf why wcap "%s" "out of memory") break))))
+            (if (and (>= cnt 2) (not (piece_name grp child2 (sizeof child2) why wcap))) break)
             (let ((char note [512]) (char rest [320]) (size_t ci . #'(cast size_t at)))
               (if (!= owner nil)
                   (let ((char oname [128]) (char oinc [192]))
@@ -2439,10 +2562,13 @@
                 ;; the first half the taker's, in the region's first half;
                 ;; the rest from the same frame, its goal and the heap put
                 ;; back first, in the second
-                (let ((u64 k . #'(/ cnt 2))
+                (let ((u64 k . half)
+                      (size_t from0 . #'($ (nth ci ($ e2 choices)) clause_ix))
+                      (u32 end0 . #'($ (nth ci ($ e2 choices)) cend))
                       (size_t call0 . #'($ (nth ci ($ e2 choices)) call))
                       (size_t mark0 . #'($ (nth ci ($ e2 choices)) heap_mark)))
-                  (if (not (and (coco_split_divide (aof e2) ci k 0)
+                  (if (!= mid 0) (set ($ (nth ci ($ e2 choices)) cend) (cast u32 mid)))
+                  (if (not (and (or (!= mid 0) (coco_split_divide (aof e2) ci k 0))
                                 (place_into (aof m2) place 48)))
                       (block (snprintf why wcap "%s" "out of memory") break))
                   (set ($ z2 mid) 0)
@@ -2451,7 +2577,9 @@
                   (set ($ (nth ci ($ e2 choices)) call) call0)
                   (set ($ (nth ci ($ e2 choices)) heap_mark) mark0)
                   (set ($ m2 heap_len) mark0)
-                  (if (not (and (coco_split_divide (aof e2) ci k 1)
+                  (set ($ (nth ci ($ e2 choices)) cend) end0)
+                  (set ($ (nth ci ($ e2 choices)) clause_ix) (? (!= mid 0) mid from0))
+                  (if (not (and (or (!= mid 0) (coco_split_divide (aof e2) ci k 1))
                                 (place_into (aof m2) place 49)))
                       (block (snprintf why wcap "%s" "out of memory") break))
                   (set ($ z2 mid) 0)
@@ -2496,9 +2624,7 @@
           ;; itself, as it always has
           (if (not (drop_pieces name))
               (block (fprintf stderr "cocolog: start: %s\n" (zg_error db)) (zg_rollback db) (return 1)))
-          (if (not (and (zg_call db "cocolog::answers_forget")
-                        (and (zg_write_string db ($ opts kb))
-                             (and (zg_write_string db name) (db_long_result (aof gone))))))
+          (if (not (group_forget name (aof gone)))
               (block (fprintf stderr "cocolog: start: %s\n" (zg_error db)) (zg_rollback db) (return 1)))
           (if (not (coco_zg_save (aof z) (aof e) name goal))
               (block (fprintf stderr "cocolog: %s\n" ($ z err)) (return 1)))
@@ -2613,6 +2739,7 @@
           (return (> rows 0))))
 
   (decl) (func claim ((const char * worker) (const char * wanted) (char * name) (size_t cap)) (out int))
+  (decl) (func claim_by ((const char * how) (const char * worker) (const char * wanted) (char * name) (size_t cap)) (out int))
 
   ;;; THE MACHINE OF THE TURN THAT RUNS, TAKEN AGAIN after its program rolled
   ;;; back for itself (4.3.0, `coco_zg' RETAKE): the claim rides the turn's one
@@ -2653,7 +2780,9 @@
               (size_t r0 . #'(coco_refusals))
               ;; the turn's answers, held for its transaction (3.79.0), the
               ;; query they belong to, and what a split made, said
-              (turn_answers ans) (int unnoted . 0) (char grp [256]) (char piece [512]))
+              (turn_answers ans) (int unnoted . 0) (char grp [256]) (char piece [512])
+              ;; where the query ended, a piece's to stay before (4.6.0)
+              (char * cut . nil) (int past . 0))
           (set turn_met 0)
           (memset (aof ans) 0 (sizeof turn_answers))
           (group_of name grp (sizeof grp))
@@ -2747,6 +2876,26 @@
                  break))
             (if (!= (nth 0 claimed_by) (cast char 0)) (set ($ z retake) step_retake))
 
+            ;; WHAT IS PAST THE QUERY'S FIRST ERROR IS NOT LOOKED FOR (4.6.0). A
+            ;; machine finds what lies at its place and after it, so one that
+            ;; stands past the first error, or halt, has nothing left that a
+            ;; sequential run would find: it is dropped without a run, as one
+            ;; that finished. One before it keeps what is before it. Through
+            ;; 4.5.0 the pieces ran on to their end, 410 turns for a query whose
+            ;; first answer had ended it. Nobody drops another's machine, so
+            ;; nobody waits for one; an unsplit query asks nothing
+            (if (!= 0 (strcmp (coco_split_place (aof m)) "r"))
+                (block
+                  (if (not (group_cut grp (aof cut)))
+                      (block (fprintf stderr "cocolog: %s: where '%s' ends: %s\n" name grp (zg_error db))
+                             (set outcome (turn-failed (zg_error db)))
+                             break))
+                  (if (!= cut nil)
+                      (block
+                        (coco_split_cross (aof e))
+                        (if (> (strcmp (coco_split_place (aof m)) cut) 0) (set past 1)
+                          (coco_split_trim (aof e) cut))))))
+
             ;; The budget is counted from where this machine already was, so a
             ;; machine resumed after a million inferences gets its own slice
             ;; and not what is left of somebody else's. In INFERENCES (1.12.2):
@@ -2757,7 +2906,7 @@
             (set ($ e max_steps) (? to_the_end 0 (+ ($ e steps) ($ opts steps))))
 
             (while 1
-              (set rc (coco_engine_next (aof e)))
+              (set rc (? past 0 (coco_engine_next (aof e))))
               (if (!= rc 1) break)
               (set n (+ n 1))
               (show_answer (aof e) n (aof out))
@@ -2849,6 +2998,13 @@
             ;; would never have done
             (if (and broke (not (turn_answer_note (aof ans) (aof e) 1 ($ e err))))
                 (set unnoted 1))
+            ;; AND SO IS A HALT (4.6.0), which ends a sequential run where it
+            ;; stands; through 4.5.0 it ended its own piece, and the others'
+            ;; answers were said as if nothing had
+            (if (and (and (== rc 0) (not past)) (== ($ e halted) 1))
+                (let ((char what [64]))
+                  (snprintf what (sizeof what) "halt(%d)" ($ e halt_code))
+                  (if (not (turn_answer_note (aof ans) (aof e) 2 what)) (set unnoted 1))))
             ;; an answer there was no memory to note is a turn to do again:
             ;; committed without it, it would be found once and kept never
             (if unnoted
@@ -2952,11 +3108,14 @@
             ;; Committed. Only now is any of it true.
             (set committed 1)
             (if (!= ($ out s) nil) (fputs ($ out s) (wout)))
-            (if done
+            (if past
+                (fprintf (wout) "%s: past where '%s' ended, dropped after %llu inference(s)\n"
+                         name grp (cast ullong (- ($ e steps) ($ e frees)))))
+            (if past (block) (if done
                 (fprintf (wout) "%s: finished after %llu inference(s), %d answer(s) this turn\n"
                         name (cast ullong (- ($ e steps) ($ e frees))) n)
               (fprintf (wout) "%s: suspended at %llu inference(s), %d answer(s) this turn\n"
-                      name (cast ullong (- ($ e steps) ($ e frees))) n))
+                      name (cast ullong (- ($ e steps) ($ e frees))) n)))
             (if (!= (nth 0 piece) (cast char 0))
                 (fprintf (wout) "%s: split; %s\n" name piece))
             ;; AND OUT AT ONCE (3.79.0): a worker's stdout into a file or a
@@ -2984,6 +3143,7 @@
                    (hand_back name claimed_by))))
           (set (nth 0 claimed_by) (cast char 0))
 
+          (free cut)
           (turn_answers_free (aof ans))
           (coco_sb_free (aof out))
           (coco_engine_free (aof e))
@@ -3094,13 +3254,27 @@
   ;;; other's.
   (func claim ((const char * worker) (const char * wanted)
                (char * name) (size_t cap)) (out int)
+        (return (claim_by "cocolog::machine_claim_named" worker wanted name cap)))
+
+  ;;; ...and WANTED only where nobody holds it, waiting for nobody (4.6.0). A
+  ;;; server of an older release has no such procedure, and ends the connection
+  ;;; that asks: from then on this process asks as 4.5.0 did
+  (static) (var int claim_waits . 0)
+  (func claim_left ((const char * worker) (const char * wanted) (char * name) (size_t cap)) (out int)
+        (if claim_waits (return (claim worker wanted name cap)))
+        (let ((int c . #'(claim_by "cocolog::machine_claim_idle" worker wanted name cap)))
+          (if (and (< c 0) (not (zg_embedded db))) (set claim_waits 1))
+          (return c)))
+
+  (func claim_by ((const char * how) (const char * worker) (const char * wanted)
+                  (char * name) (size_t cap)) (out int)
         (let ((zg_result_t r) (char cols [256]) (int got . 0))
           (set (nth 0 name) (cast char 0))
           (snprintf claimed_by (sizeof claimed_by) "%s" worker)
           (if (== wanted nil)
               (block (if (not (zg_call db "cocolog::machine_claim")) (return -1))
                      (if (not (zg_write_string db ($ opts kb))) (return -1)))
-            (block (if (not (zg_call db "cocolog::machine_claim_named")) (return -1))
+            (block (if (not (zg_call db how)) (return -1))
                    (if (not (zg_write_string db wanted)) (return -1))))
           (if (not (zg_write_string db worker)) (return -1))
           (while 1
@@ -3350,9 +3524,13 @@
   ;;; their notes at the default level, waiting on nobody (`pool_pick'),
   ;;; and claims the one it picked by name: its own (a note `by:' it, which
   ;;; its every save writes, or `for:' it, which a split for it wrote), else
-  ;;; one that is nobody's, else one whose owner's note has gone stale
-  ;;; (`owner_stale'). A claim that waited on another worker's turn finds
-  ;;; that worker's fresh note once it comes back, and lets the machine go.
+  ;;; one that is nobody's, else one whose owner is gone or has left it. A
+  ;;; claim that waited on another worker's turn finds that worker's fresh note
+  ;;; once it comes back, and lets the machine go. ONE LEFT is claimed without
+  ;;; waiting (4.6.0, `claim_left'), and kept only while its note is still the
+  ;;; one it was judged by: where a worker holds it, that worker lives, and is
+  ;;; believed again from then. Through 4.5.0 the claim waited for the owner's
+  ;;; whole turn, or till the wait's own end, 41 times over and then gave up.
   ;;;
   ;;; It stops when the knowledge base has no machine at all. A turn that
   ;;; FAILED -- the program's error, which `cocolog answers' says in its
@@ -3362,9 +3540,11 @@
               (char inc [192]) (char hrow [256])
               (int turns . 0) (int hurt . 0) (int polls . 0) (int hungry . 0)
               (int rc . 0) (int c . 0) (int n . 0) (int kind . 0) (int bad . 0)
-              (int quit . 0) (llong age . 0))
+              (int quit . 0) (llong age . 0) (char stood [512]) (seen_notes seen))
           (if ($ opts local)
               (block (fprintf stderr "cocolog: work needs a database\n") (return 1)))
+          (memset (cast (void *) (aof seen)) 0 (sizeof seen_notes))
+          (set (nth 0 stood) (cast char 0))
           (set (nth 0 cur) (cast char 0))
           (snprintf pool_worker (sizeof pool_worker) "%s" worker)
           ;; its hungry row names its incarnation too (3.82.0, `worker_row')
@@ -3373,7 +3553,7 @@
             (set bad 0)
             (if (== (nth 0 cur) (cast char 0))
                 (block
-                 (set n (pool_pick worker cur (sizeof cur)))
+                 (set n (pool_pick worker (aof seen) cur (sizeof cur) stood (sizeof stood)))
                  (if (< n 0) (set bad 1))
                  ;; nothing left in the knowledge base: the pool's work is done
                  (if (and (not bad) (== n 0))
@@ -3394,10 +3574,12 @@
                           (block (set polls (+ polls 1))
                                  (usleep COCO_POLL_US)
                                  continue))))
-                 (if (and (not bad) (not (zg_commit db))) (set bad 1))))
+                 (if (and (not bad) (not (zg_commit db))) (set bad 1)))
+              (set (nth 0 stood) (cast char 0)))
             (if (not bad)
                 (block
-                 (set c (claim worker cur got (sizeof got)))
+                 (set c (? (!= (nth 0 stood) (cast char 0)) (claim_left worker cur got (sizeof got))
+                           (claim worker cur got (sizeof got))))
                  (if (< c 0) (set bad 1))))
             (if bad
                 (block
@@ -3411,6 +3593,7 @@
             ;; gone, or not free: look again
             (if (== c 0)
                 (block (zg_commit db)
+                       (if (!= (nth 0 stood) (cast char 0)) (seen_again (aof seen) cur))
                        (set (nth 0 cur) (cast char 0))
                        continue))
             ;; claimed -- still this worker's, or nobody's? A claim that
@@ -3421,7 +3604,8 @@
                        (if (not (recover worker hurt)) (block (set quit 2) break))
                        continue))
             (set kind (note_owner note who (sizeof who) (aof age) inc (sizeof inc)))
-            (if (and (!= kind 0) (!= 0 (strcmp who worker)) (not (owner_gone kind age inc)))
+            (if (? (!= (nth 0 stood) (cast char 0)) (!= 0 (strcmp note stood))
+                   (and (!= kind 0) (!= 0 (strcmp who worker))))
                 (block (zg_rollback db)
                        (set (nth 0 cur) (cast char 0))
                        continue))
@@ -3451,6 +3635,7 @@
             (if (or (turn-is FINISHED rc) (turn-is FAILED rc))
                 (set (nth 0 cur) (cast char 0))))
           (set (nth 0 pool_worker) (cast char 0))
+          (free (cast (void *) ($ seen v)))
           (if quit
               (fprintf (wout) "%s: STOPPED after %d turn(s): the connection was lost for good\n" worker turns)
             (fprintf (wout) "%s: nothing left to do after %d turn(s)\n" worker turns))
@@ -3533,12 +3718,12 @@
   ;;; WHAT A WORKER THAT DIED LEAVES IN THE STORE is its hungry row, which a
   ;;; busy worker would split its machine for, and its notes on the machines
   ;;; it saved and on the pieces a split made for it, which the others wait
-  ;;; out -- a minute, and five seconds. Not its claim: a claim rides its
+  ;;; out, two seconds (`COCO_LEASE_MS'). Not its claim: a claim rides its
   ;;; turn's transaction and dies with it. The pool asks a note's and a row's
-  ;;; incarnation already (`owner_gone', the split's `inc_gone'); `cocolog
+  ;;; incarnation already (`inc_gone'); `cocolog
   ;;; reap' clears what dead workers left, so the store says what is so:
   ;;; each hungry row whose process is gone, and each owner's note whose
-  ;;; owner is gone or has gone stale, made `reaped from WORKER'. With `all',
+  ;;; owner is gone or has left it, made `reaped from WORKER'. With `all',
   ;;; a hungry row whose process cannot be asked after too -- another
   ;;; host's, or a row from before 3.82.0: a worker still running there
   ;;; says it is hungry again at its next poll.
@@ -3564,11 +3749,32 @@
         (if (zg_embedded db) (return (== 0 (strcmp inc (coco_incarnation)))))
         (return (== 1 (coco_inc_alive inc))))
 
+  ;;; NAME's note is WAS still, over a machine nobody holds: SAID in its place,
+  ;;; and the machine as free as it was (4.6.0). 1 done, 0 not, -1 the call broke
+  (func reap_left ((const char * name) (const char * was) (const char * said)) (out int)
+        (let ((char note [512]) (char got [256]) (i64 one . 0) (i64 back . 0) (int c . 0))
+          (if (not (machine_note name note (sizeof note))) (return -1))
+          (if (!= 0 (strcmp note was)) (return 0))
+          (set c (claim_left "reap" name got (sizeof got)))
+          (if (<= c 0) (return c))
+          (if (not (machine_note name note (sizeof note))) (return -1))
+          (if (== 0 (strcmp note was))
+              (if (not (and (zg_call db "cocolog::machine_note_set")
+                            (and (zg_write_string db name)
+                                 (and (zg_write_string db said) (db_long_result (aof one))))))
+                  (return -1)))
+          (if (not (and (zg_call db "cocolog::machine_release")
+                        (and (zg_write_string db name) (db_long_result (aof back)))))
+              (return -1))
+          (return (!= one 0))))
+
   (func cmd_reap ((int all)) (out int)
         (let ((zg_result_t r) (char cols [256]) (int ok . 1) (int oom . 0)
               (char ** rows . nil) (int nrows . 0) (int rcap . 0)
               (char ** names . nil) (char ** notes . nil) (int nnames . 0) (int ncap . 0)
-              (int ncap2 . 0) (int nnotes . 0) (i64 one . 0) (int nset . 0))
+              (int ncap2 . 0) (int nnotes . 0) (i64 one . 0) (int nset . 0)
+              ;; the notes whose owners cannot be asked after, as they were read
+              (char ** stood . nil) (int nleft . 0) (int lcap . 0) (int waits . 0))
           (if ($ opts local)
               (block (fprintf stderr "cocolog: reap needs a database\n") (return 1)))
           (if (!= ($ opts http) nil)
@@ -3607,22 +3813,34 @@
                                     (zg_read_string db note (sizeof note) nil))))
                      (block (set ok 0) break))
                  (set kind (note_owner note who (sizeof who) (aof age) inc (sizeof inc)))
-                 (if (and (!= kind 0) (owner_gone kind age inc))
+                 (if (and (!= kind 0) (not (inc_known_alive inc)))
                      (block
                        (snprintf said (sizeof said) "reaped from %s" who)
+                       (if (not (inc_gone inc)) (set waits 1))
                        (if (not (and (strs_push (aof names) (aof nnames) (aof ncap) nm)
-                                     (strs_push (aof notes) (aof nnotes) (aof ncap2) said)))
+                                     (and (strs_push (aof notes) (aof nnotes) (aof ncap2) said)
+                                          (strs_push (aof stood) (aof nleft) (aof lcap) (? (inc_gone inc) "" note)))))
                            (set oom 1))))))
               ((== r ZG_RETURN_VALUE) (if (not (zg_skip_field db)) (set ok 0)))
               (#t (block))))
           (for ((int i . 0)) (and ok (and (not oom) (< i nrows))) ((++ i))
             (if (< (hungry_call "cocolog::hungry_clear" (nth i rows)) 0) (set ok 0)))
+          ;; a note that nobody here can be asked about is read again once its
+          ;; lease is over (4.6.0), and reaped where it says the same and nobody
+          ;; holds the machine
+          (if (and waits (and ok (not oom))) (usleep (cast useconds_t (* COCO_LEASE_MS 1000))))
           (for ((int i . 0)) (and ok (and (not oom) (< i nnames))) ((++ i))
+            (if (!= (nth 0 (nth i stood)) (cast char 0))
+                (let ((int d . #'(reap_left (nth i names) (nth i stood) (nth i notes))))
+                  (if (< d 0) (set ok 0) (set nset (+ nset d)))
+                  continue))
             (set ok (and (zg_call db "cocolog::machine_note_set")
                          (and (zg_write_string db (nth i names))
                               (and (zg_write_string db (nth i notes))
                                    (db_long_result (aof one))))))
             (if (and ok (!= one 0)) (set nset (+ nset 1))))
+          (for ((int i . 0)) (< i nleft) ((++ i)) (free (nth i stood)))
+          (free (cast (void *) stood))
           (for ((int i . 0)) (< i nrows) ((++ i)) (free (nth i rows)))
           (for ((int i . 0)) (< i nnames) ((++ i)) (free (nth i names)))
           (for ((int i . 0)) (< i nnotes) ((++ i)) (free (nth i notes)))
@@ -3913,12 +4131,20 @@
   ;;; nothing, so what the pieces found there is not said. Then whether the
   ;;; query is done: none of its machines left. FORGET then forgets the
   ;;; rows. 0; 1 when the store could not be read.
+  ;;;
+  ;;; HOW MANY MACHINES ARE LEFT IS ASKED FIRST (4.6.0). None left, and every
+  ;;; answer there will be is committed and among the rows read after it. Asked
+  ;;; last, through 4.5.0, the last piece's turn could commit between the two:
+  ;;; `1499 answer(s), finished' of a query that has 3000. And an error is the
+  ;;; end once no machine is left: until then an earlier piece may still find
+  ;;; answers, or an error before it.
   (func cmd_answers ((const char * name) (int forget)) (out int)
         (let ((zg_result_t r) (char cols [256]) (ans_row * v . nil) (size_t n . 0)
               (size_t cap . 0) (int ok . 1) (int said . 0) (int erred . 0) (int left . 0)
               (i64 gone . 0) (coco_strbuf text))
           (if ($ opts local)
               (block (fprintf stderr "cocolog: answers needs a database\n") (return 1)))
+          (set left (group_left name))
           (if (not (and (zg_call db "cocolog::answers_of")
                         (and (zg_write_string db ($ opts kb)) (zg_write_string db name))))
               (block (fprintf stderr "cocolog: answers: %s\n" (zg_error db)) (return 1)))
@@ -3968,9 +4194,10 @@
                             (== ($ (nth j v) seq) ($ (nth i v) seq)))
                   (coco_sb_put (aof text) ($ (nth j v) body))
                   (set j (+ j 1)))
-                (if (== ($ (nth i v) kind) 1)
-                    (block (printf "  error: %s\n" (? (== ($ text s) nil) "" ($ text s)))
-                           (set erred 1))
+                (if (!= ($ (nth i v) kind) 0)
+                    (block (printf "  %s: %s\n" (? (== ($ (nth i v) kind) 2) "halt" "error")
+                                   (? (== ($ text s) nil) "" ($ text s)))
+                           (set erred ($ (nth i v) kind)))
                   (block (set said (+ said 1))
                          (printf "  %d. %s\n" said (? (== ($ text s) nil) "" ($ text s)))))
                 (set i j))))
@@ -3978,16 +4205,17 @@
           (for ((size_t i . 0)) (< i n) ((++ i))
             (free ($ (nth i v) place)) (free ($ (nth i v) body)))
           (free (cast (void *) v))
-          (set left (group_left name))
           (cond
-            (erred (printf "%s: %d answer(s), then an error: a sequential run ends there\n" name said))
+            ((and erred (> left 0))
+             (printf "%s: %d answer(s), then %s, so far, %d machine(s) still at work\n" name said
+                     (? (== erred 2) "a halt" "an error") left))
+            (erred (printf "%s: %d answer(s), then %s: a sequential run ends there\n" name said
+                           (? (== erred 2) "a halt" "an error")))
             ((== left 0) (printf "%s: %d answer(s), finished\n" name said))
             ((> left 0) (printf "%s: %d answer(s) so far, %d machine(s) still at work\n" name said left))
             (#t (printf "%s: %d answer(s)\n" name said)))
           (if forget
-              (if (not (and (zg_call db "cocolog::answers_forget")
-                            (and (zg_write_string db ($ opts kb))
-                                 (and (zg_write_string db name) (db_long_result (aof gone))))))
+              (if (not (group_forget name (aof gone)))
                   (block (fprintf stderr "cocolog: answers: %s\n" (zg_error db))
                          (zg_rollback db) (return 1))))
           (if (not (zg_commit db))
@@ -5183,7 +5411,7 @@
                         ((== ($ r tag) (cast char 80))
                          (block (set owner ($ r tag))
                                 (if (or (< (nth 0 ($ r v)) 0)
-                                        (and (!= (nth 1 ($ r v)) 0) (!= (nth 1 ($ r v)) 1)))
+                                        (or (< (nth 1 ($ r v)) 0) (> (nth 1 ($ r v)) 2)))
                                     (set ok 0))))
                         ;; an outbox row: delivered or not, and a key, a
                         ;; topic and a body that are something (3.82.0)

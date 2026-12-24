@@ -624,7 +624,10 @@
                   (return)))
             (while (and (!= (cof p) (cast char 0)) (!= (cof p) (cast char 32))) (set p (+ p 1))))))
 
-  ;; the boot this host runs in, eight hex digits, or "-"
+  ;; the boot this host runs in, eight hex digits, or "-"; and on Linux the PID
+  ;; NAMESPACE this process is of, after a point (4.6.0): two containers of one
+  ;; host name and one kernel count their processes each from 1, and through
+  ;; 4.5.0 each took the other's workers for dead, or for its own
   (static)
   (func coco_boot_id ((char * out) (size_t cap)) (out void)
         (let ((FILE * f . #'(fopen "/proc/sys/kernel/random/boot_id" "r")) (char buf [64]) (int k . 0))
@@ -636,13 +639,21 @@
                             (or (and (>= (nth k buf) (cast char 48)) (<= (nth k buf) (cast char 57)))
                                 (and (>= (nth k buf) (cast char 97)) (<= (nth k buf) (cast char 102)))))
                   (set k (+ k 1)))
-                (if (== k 8) (snprintf out cap "%.8s" buf))))
+                (if (== k 8)
+                    (let ((char link [64]) (i64 n . #'(cast i64 (readlink "/proc/self/ns/pid" link 63))) (const char * p . nil))
+                      (snprintf out cap "%.8s" buf)
+                      (if (> n 0)
+                          (block
+                            (set (nth (cast size_t n) link) (cast char 0))
+                            (set p (strchr link 91))
+                            (if (!= p nil)
+                                (snprintf (+ out 8) (- cap 8) ".%llu" (cast ullong (strtoull (+ p 1) nil 10))))))))))
           (fclose f)))
 
   (func coco_incarnation () (out const char *)
         (pthread_mutex_lock (aof coco_inc_mx))
         (if (== (nth 0 coco_inc_self) (cast char 0))
-            (let ((char host [128]) (char boot [16]) (char start [32]) (long pid . #'(cast long (getpid))))
+            (let ((char host [128]) (char boot [40]) (char start [32]) (long pid . #'(cast long (getpid))))
               (if (!= 0 (gethostname host 128)) (snprintf host 128 "%s" "-"))
               (set (nth 127 host) (cast char 0))
               (if (== (nth 0 host) (cast char 0)) (snprintf host 128 "%s" "-"))
@@ -652,7 +663,7 @@
                 (if (or (== (nth i host) (cast char 58))
                         (or (== (nth i host) (cast char 32)) (== (nth i host) (cast char 64))))
                     (set (nth i host) (cast char 45))))
-              (coco_boot_id boot 16)
+              (coco_boot_id boot 40)
               (coco_proc_start pid start 32)
               (snprintf coco_inc_self 192 "%s:%s:%ld:%s" host boot pid start)))
         (pthread_mutex_unlock (aof coco_inc_mx))
@@ -670,22 +681,26 @@
             (set i (- i 1)))
           (if (< found 3) (return 0))
           (snprintf host 128 "%.*s" (cast int (nth 2 cut)) inc)
-          (snprintf boot 16 "%.*s" (cast int (- (- (nth 1 cut) (nth 2 cut)) 1)) (+ inc (+ (nth 2 cut) 1)))
+          (snprintf boot 40 "%.*s" (cast int (- (- (nth 1 cut) (nth 2 cut)) 1)) (+ inc (+ (nth 2 cut) 1)))
           (set (cof pid) (strtol (+ inc (+ (nth 1 cut) 1)) nil 10))
           (snprintf start 32 "%s" (+ inc (+ (nth 0 cut) 1)))
           (return 1)))
 
   (func coco_inc_alive ((const char * inc)) (out int)
-        (let ((char host [128]) (char boot [16]) (char start [32]) (long pid . 0)
-              (char mhost [128]) (char mboot [16]) (char mstart [32]) (long mpid . 0)
+        (let ((char host [128]) (char boot [40]) (char start [32]) (long pid . 0)
+              (char mhost [128]) (char mboot [40]) (char mstart [32]) (long mpid . 0)
               (const char * me . #'(coco_incarnation)))
           (if (== 0 (strcmp inc me)) (return 1))
           (if (not (coco_inc_parse inc host boot (aof pid) start)) (return -1))
           (if (not (coco_inc_parse me mhost mboot (aof mpid) mstart)) (return -1))
           (if (!= 0 (strcmp host mhost)) (return -1))
           ;; another boot of this host: everything that ran before it is gone
-          (if (and (!= 0 (strcmp boot "-")) (and (!= 0 (strcmp mboot "-")) (!= 0 (strcmp boot mboot))))
+          (if (and (!= 0 (strcmp boot "-")) (and (!= 0 (strcmp mboot "-")) (!= 0 (strncmp boot mboot 8))))
               (return 0))
+          ;; another container's: its processes cannot be asked after from here
+          ;; (4.6.0). One that says no namespace is of a release before
+          (if (and (!= (strchr boot 46) nil) (and (!= (strchr mboot 46) nil) (!= 0 (strcmp boot mboot))))
+              (return -1))
           (if (<= pid 0) (return -1))
           (if (and (!= 0 (kill (cast pid_t pid) 0)) (== errno ESRCH)) (return 0))
           ;; the id given to another process since

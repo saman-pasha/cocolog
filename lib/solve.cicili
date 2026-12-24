@@ -1983,6 +1983,9 @@
   ;;; the only thing to say.
   (decl) (func coco_engine_error_text ((coco_engine * e) (char * out) (size_t len))
                (out int))
+  ;;; the marks of a split machine that backtracking has passed are taken off,
+  ;;; and its region is the one below the last (3.79.0, lib/state.cicili)
+  (decl) (func coco_split_cross ((coco_engine * e)))
   ;;; and whether that ball is error(resource_error(memory), _) (3.64.6)
   (decl) (func coco_engine_ball_memory ((coco_engine * e)) (out int))
 

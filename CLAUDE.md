@@ -748,9 +748,24 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
   alternatives in halves (`coco_split_divide`). What bites:
   - **A new construct that cuts goes into `coco_split_goal_floor`**, or a
     split gives away a choice point the construct's cut would take, and the
-    taker finds answers a sequential run never reaches; **a new kind of
-    choice frame goes into `coco_split_below_ok`** (a catch, a cleanup and a
-    `$/0` guard may stand below no choice point given away).
+    taker finds answers a sequential run never reaches (`$/0`, `M:G` and `G@M`
+    since 4.6.0); **a new kind of choice frame goes into
+    `coco_split_below_ok`** (a catch, a cleanup and a `$/0` guard may stand
+    below no choice point given away).
+  - **Where a query ends is a row, and what is past it is dropped** (4.6.0,
+    test/distribute.pl's `other_ends`). An error or a halt (kind 2) is filed at
+    the place its ball is thrown FROM: `coco_throw` asks `coco_split_cross`
+    before it unwinds, and an error nothing caught leaves the place there
+    (`coco_split_stand`). `turn_answers_put` writes its place under the group
+    `NAME#!` too, and each piece asks for the first such place as its turn
+    begins (`group_cut`). So **whatever forgets a query's answers goes through
+    `group_forget`**, or the next query of the name ends at the last one's
+    error; and `cmd_answers` counts the machines left BEFORE it reads the rows.
+  - **A clause frame is divided by its places** (4.6.0, `coco_split_mid` in
+    lib/state.cicili): the keeper's `cend` is the taker's `clause_ix`, the
+    middle candidate as the frame's own index walks them, asked once the taker
+    is wound back to the call. A clause before the middle that may cut
+    (`coco_split_cuts`) moves it, as its cut would take the taker's.
   - **A turn's machine is collected before it is saved** (`coco_heap_collect`
     in `cmd_step`): the loop collects only past four million cells, and
     through 3.78.22 a turn froze every cell its run had made.
@@ -892,12 +907,16 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     `'$zigurat_call'/3`**, as outbox_put/2,3 does; a host that serves another
     program next on its connection clears it (`cmd_step`, httpd_settle/1).
   - **A worker's note and hungry row name its INCARNATION** (3.82.0,
-    `HOST:BOOT:PID:START`, `coco_incarnation`, `coco_inc_alive`):
-    `owner_gone` takes a note whose process is gone at once, where through
-    3.81.0 a `by:` note was waited out for a minute; on an embedded store
-    every incarnation but this process's is gone. `cocolog reap [all]`
-    clears what dead workers left; a note or a row from before 3.82.0
-    names none and is waited out (or reaped by `all`).
+    `HOST:BOOT.NS:PID:START`, NS the PID namespace since 4.6.0,
+    `coco_incarnation`, `coco_inc_alive`): a note whose process is gone is
+    taken at once (`inc_gone`); on an embedded store every incarnation but
+    this process's is gone. **One that cannot be asked after is believed for
+    `COCO_LEASE_MS` of the READER'S clock** from when it first read it
+    (`seen_since`), never by the time the note says, another host's clock; and
+    its machine is claimed by `claim_left` (`cocolog::machine_claim_idle`),
+    which waits for no turn, and kept only while the note is the one it was
+    judged by. `cocolog reap [all]` clears what dead workers left. A test's
+    live worker is a `work`: `step` claims nothing.
 * **Raise the server detached**, with its libraries on the path:
 
   ```sh
