@@ -84,6 +84,11 @@ an existence error, an instantiation error, a refusal by name.
 | what | SWI-Prolog | cocolog | what to do |
 |---|---|---|---|
 | read_term/2's `comments(L)` of an L that does not unify with the comments read (`comments([])` of a text that has one) | fails at the comment, the term after it still to be read (the C fills L as it reads) | fails with the term read (4.10.0) | give it a variable |
+| a dict's inside (5.0.0): `D =.. L`, `functor/3`, `arg/3`, `get_dict/3`'s answers for a key not given | the keys as swipl's atoms' handles order them; the name `C'dict'`, which is no atom | the keys in the standard order, the same in every process and every knowledge base; the name an atom, `'C\'dict\''`, so `'A'(x,1,a)` sorts before a dict of one key, where swipl's puts the dict first | `dict_pairs/3` |
+| a dot read and not called (`term_to_atom(T, 'a.b')`, `read/1`) | a compound named by a symbol that is no atom, written canonically `'.'(a,b)` | `'$dot'(a,b)`; `writeq/1` writes `a.b` in both | — |
+| a function on a dict whose tag is unbound, `_{a:1}.f(x)` | `Unknown procedure: '$dicts':(:)/4` | `instantiation_error` | give the dict a tag |
+| `Self.f(X) := V :- ...` in two files | a predicate of each file's module, called by the dict's tag | one namespace: the clauses of both are one predicate, whatever the tag | name the function for its tag |
+| `M:p(D.a)` with M unbound | an instantiation error of the load | the clause is read, and M asked as it runs | — |
 | `assertion/1` of a goal that fails (library(debug), 4.10.0) | prints the goal and a backtrace, and under the toplevel starts the tracer | prints the goal and raises `error(assertion_error(Why, G), _)`, as swipl does outside its toplevel; the backtrace is the uncaught error's own | — |
 | a debug topic (`debug/1`) in a thread | one table for the process | the store's: a library(thread) thread has topics of its own, a green task its host's | `debug(T)` in the thread |
 | library(strings)'s quasi quotation, `{\|string(X)\|\|...\|}` | reads | a syntax error: the reader has no quasi quotations | `interpolate_string/4` |
@@ -165,12 +170,7 @@ since 3.67.0, `nb_delete/1`, `term_variables/3`, `term_singletons/2`,
 since 3.74.0.)
 `freeze/2` and coroutining, `table/1` and tabling (since 3.2.0
 `:- table p/2.` reads, `table` being swipl's 1150 fx operator, and the load
-reports `table/1` as an unknown procedure and goes on), swipl's dicts and the
-`.` at 100 yfx that names them (the one row of swipl's operator table cocolog
-has not got, so cocolog's writer leaves the atom `'.'` bare where swipl's
-brackets it as an operator's operand: `-'.'`, `'.'=a`, swipl's `- ('.')`,
-`('.')=a` -- since 3.64.2 the one way the two writers' spaces and brackets
-differ, over random terms in eight writers),
+reports `table/1` as an unknown procedure and goes on),
 `recorda/2` and the recorded database.
 (`print_message/2` is there since 2.16.0, and `expand_term/2`, `expand_goal/2`,
 `prolog_load_context/2` and `non_terminal/1` since 3.14.0; `setup_call_cleanup/3` and its
@@ -277,7 +277,7 @@ swipl programs asks, since 4.5.0.
    `shift/1`); and engines (`engine_create/3`, `engine_next/2`,
    `engine_yield/1`, `engine_destroy/1`).
 
-Left out unless a program someone cares about needs them: dicts, the
+Left out unless a program someone cares about needs them: the
 profiler, locales, zip resources, packs and `qcompile/1`, `license/1`, the
 terminal and protocol predicates, the debugger's frame internals
 (`prolog_current_frame/1` and its kin), and the Edinburgh I/O (`see/1`,

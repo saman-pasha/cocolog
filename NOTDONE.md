@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 4.10.0, 2026-12-24.
+As of cocolog 5.0.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -10,8 +10,9 @@ that entry has the detail.
 
 ## Gaps against swipl
 
-- **Dicts** (3.2.0). `_{a:1}` is a syntax error (`operator_expected`).
-  swipl reads it as a dict, and has the `.` operator that dicts use.
+- **What swipl's other libraries do with dicts** (5.0.0): `json_read_dict/2,3` and `atom_json_dict/3` (cocolog's
+  library(json) answers its own terms), `dict_options/2`, `print_message/2` with a dict, and the dict a stack limit's
+  error carries as its context.
 - **The suggestions after an unknown procedure** (3.3.0): a library predicate whose FIRST call was a library's own is not
   imported by the program's later call (3.91.0), so it is not suggested
   and current_predicate/1 does not name it: the step asks once a functor,
@@ -54,10 +55,6 @@ that entry has the detail.
   recorded database (`recorda/2,3`, `recorded/2,3`, `erase/1`).
 - **Options of read_term/2 that are taken and have no effect**: `back_quotes(B)`,
   `cycles(B)`, `dotlists(B)`.
-- **The standard order of strings and atoms.** swipl 9.0.4 sorts a string before
-  every atom, `[]` among them; cocolog sorts it after. sort/2 of a list that
-  mixes the two, and an assoc whose keys do, would change with it, one that a
-  knowledge base holds too.
 - **What libcocolog does not do** (4.9.0; libswipl does).
   - A C function that is a predicate answers once: it cannot leave a choice point, and
     it may not call the engine back.

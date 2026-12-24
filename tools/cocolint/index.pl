@@ -642,6 +642,10 @@ ix_capability('a window or a game', [draw, game, window, sprite, raylib, graphic
 ix_capability('a user interface', [ui, 'user interface', layout, button, panel, widget,
                                    'flex box', clay, hover, scroll, gui],
               [clay, clay_ray], ['self-checking program'], local).
+ix_capability('a record with named fields, and rows of them',
+              [record, dict, 'key and value', 'named fields', 'named arguments', row, rows, join,
+               'options with defaults', 'a field of', slice],
+              [dicts], ['tier-2 library'], local).
 ix_capability('a file as a stream', [stream, 'read a file', 'write a file', bytes, binary,
                                      'line by line', stdin, stdout, 'read term', 'write term', seek],
               [stream], ['self-checking program'], local).

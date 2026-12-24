@@ -406,8 +406,13 @@
         (let ((coco_machine * m . #'(-> e m)) (int rc . 0)
               (size_t a . #'(coco_setarg_cell e g (aof rc))))
           (if (== a 0) (return rc))
+          (return (coco_setarg_at e a (coco_a e g 2)))))
+
+  ;;; ... and the write, into the argument cell A: b_set_dict/3's too (5.0.0)
+  (func coco_setarg_at ((coco_engine * e) (size_t a) (size_t v)) (out int)
+        (let ((coco_machine * m . #'(-> e m)))
           (let ((u64 old . #'(nth a (-> m heap)))
-                (u64 nw . #'(coco_setarg_word m (coco_a e g 2)))
+                (u64 nw . #'(coco_setarg_word m (coco_deref m v)))
                 (size_t s . #'(-> m heap_len)))
             (if (-> m oom) (return 0))
             (if (or (!= (coco_push m old) s) (not (coco_trail_pair m s a)))
@@ -496,10 +501,17 @@
         (let ((coco_machine * m . #'(-> e m)) (int rc . 0)
               (size_t a . #'(coco_setarg_cell e g (aof rc))))
           (if (== a 0) (return rc))
-          (let ((size_t v . #'(coco_a e g 2)))
+          (return (coco_nb_setarg_at e a (coco_a e g 2) 0))))
+
+  ;;; ... and the write, into the argument cell A, V linked and not copied
+  ;;; where LINK says: nb_set_dict/3's and nb_link_dict/3's too (5.0.0)
+  (func coco_nb_setarg_at ((coco_engine * e) (size_t a) (size_t v) (int link)) (out int)
+        (let ((coco_machine * m . #'(-> e m)))
+          (let ((int linked . link))
+            (set v (coco_deref m v))
             ;; a copy refused its memory writes nothing into T: the run ends
             ;; `out of memory', as every growth refused outright ends it
-            (if (coco-tag-is FUN (nth v (-> m heap)))
+            (if (and (not linked) (coco-tag-is FUN (nth v (-> m heap))))
                 (block (set v (coco_copy m v))
                        (if (-> m oom) (return 0))))
             (let ((u64 nw . #'(coco_setarg_word m v)))

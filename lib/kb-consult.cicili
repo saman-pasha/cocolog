@@ -4148,6 +4148,13 @@
               (int a1 . 0) (int a2 . 0)
               (const char * id . #'(coco_reader_load_error r (aof eline) (aof ecol) (aof a1) (aof a2))))
           (coco_syntax_sentence id a1 a2 (-> m double_quotes) why (sizeof why))
+          ;; a dict's key given twice is said with the key, as swipl's (5.0.0)
+          (if (== 0 (strcmp id "duplicate_key"))
+              (let ((coco_strbuf b))
+                (coco_sb_init (aof b))
+                (coco_write_term m (aof b) (coco_syntax_id_term m id a1 a2) 0 0)
+                (snprintf why (sizeof why) "%s" (? (== ($ b s) nil) id ($ b s)))
+                (coco_sb_free (aof b))))
           (if (!= origin nil)
               (snprintf what (sizeof what) "%s:%d:%d: Syntax error: %s" origin eline ecol why)
             (snprintf what (sizeof what) "line %d, column %d: Syntax error: %s" eline ecol why))
@@ -4484,7 +4491,7 @@
                         (if (or (< i 0) (bitand (nth i (-> fv flag)) 2))
                             (set r 1)
                           (set (nth i (-> fv flag)) (bitor (nth i (-> fv flag)) 1)))))
-                     ((or (not (coco_is_callable m g)) (coco_is_nil m g)) (set r 1))
+                     ((or (not (coco_is_callable m g)) (or (coco_is_nil m g) (coco_is_dict m g))) (set r 1))
                      (#t
                       (let ((u64 nid . #'(coco_name_of m g)) (u32 n . #'(coco_arity m g)))
                         (cond
@@ -4591,7 +4598,7 @@
         (while 1
           (set b (coco_deref m b))
           (if (coco-tag-is REF (nth b (-> m heap))) (block (set (cof fv) 1) (return 1)))
-          (if (or (not (coco_is_callable m b)) (coco_is_nil m b)) (return 0))
+          (if (or (not (coco_is_callable m b)) (or (coco_is_nil m b) (coco_is_dict m b))) (return 0))
           (let ((u64 nid . #'(coco_name_of m b)) (u32 n . #'(coco_arity m b)))
             (if (and (== n 1) (or (== nid (nth 4 ids)) (== nid (nth 11 ids))))
                 (block (set b (coco_arg m b 0)) continue))
@@ -4701,7 +4708,8 @@
           (if (!= r 0) (return r))
           (if (!= t h) (set qual 1))
           (if (coco-tag-is REF (nth t (-> m heap))) (return 2))
-          (if (not (coco_is_callable m t)) (block (set (cof out) t) (return 1)))
+          ;; a dict is no clause and no goal (5.0.0), as swipl's callable/1 says
+          (if (or (not (coco_is_callable m t)) (coco_is_dict m t)) (block (set (cof out) t) (return 1)))
           (if (and (== (coco_arity m t) 2)
                    (or (== (coco_name_of m t) (nth 5 ids)) (== (coco_name_of m t) (nth 8 ids))))
               (block
@@ -4720,7 +4728,7 @@
           (set r (coco_consult_unqualify m (aof h) ids out))
           (if (!= r 0) (return r))
           (if (coco-tag-is REF (nth h (-> m heap))) (return 2))
-          (if (not (coco_is_callable m h)) (block (set (cof out) h) (return 1)))
+          (if (or (not (coco_is_callable m h)) (coco_is_dict m h)) (block (set (cof out) h) (return 1)))
           (if hasb (return (coco_consult_body_refused m h b ids out)))
           (return 0)))
 
@@ -4735,6 +4743,7 @@
           (set w (nth c (-> m heap)))
           (cond
             ((coco_is_nil m c) (set kind "an empty_list"))
+            ((coco_is_dict m c) (set kind "a dict"))
             ((coco-tag-is ATOM w) (set kind "an atom"))
             ((coco-is-int w) (set kind "an integer"))
             ((coco-tag-is STR w) (set kind "a string"))
@@ -5092,6 +5101,8 @@
                    (coco_load_message "ERROR" file line err)
                    (set (nth 0 err) (cast char 0))
                    (return 0)))))
+          ;; its dots of functional notation (5.0.0)
+          (if (and (!= rr nil) (-> rr dots)) (coco_fx_goal (cast (void *) st) m g (aof g)))
           (let ((size_t ml . 1) (int pushed . 0) (int vheld . 0)
                 (const char * sfile . #'(-> m sloc_file)) (int sline . #'(-> m sloc_line))
                 (const char * ssrc . #'(-> m sloc_src)) (const char * stext . #'(-> m sloc_text))
@@ -6338,6 +6349,12 @@
                                 (coco_load_message "ERROR" origin at err)
                                 (set (nth 0 err) (cast char 0))
                                 (set handled 1)))))
+                       ;; and its dots of functional notation are calls of
+                       ;; '.'/3 (5.0.0), `:- initialization((X = D.a, ...))'
+                       ;; inside the goal that is put off
+                       (if (and (== handled 0) (and active (or ($ r dots) (== xr 1))))
+                           (let ((size_t bad . 0))
+                             (coco_fx_clause (cast (void *) st) m t (aof t) (aof bad))))
                        (if (and (== handled 0) active)
                            (let ((size_t * mp . nil) (size_t ml . 1) (int pushed . 0) (int dr . 0)
                                  (size_t * tp . nil) (size_t tl . 1) (int theld . 0)
@@ -6439,7 +6456,10 @@
                          ;; naming it, its head or its body), which through
                          ;; 3.0.4 ended the consult or, a body with a number
                          ;; for a goal, went in.
-                         (let ((size_t culprit . 0) (int dk . 0) (int refused . 0) (int gerr . 0) (int isdcg . 0))
+                         (let ((size_t culprit . 0) (int dk . 0) (int refused . 0) (int gerr . 0) (int isdcg . 0)
+                               ;; the clause may hold a dot (5.0.0): the read
+                               ;; says so, and an expansion's terms are asked
+                               (int fxd . #'(or ($ r dots) (== xr 1))))
                            ;; A GRAMMAR RULE IS TRANSLATED HERE AND NOWHERE
                            ;; ELSE (3.13.0, swipl's): a file's rules -- a
                            ;; program's, a library's, a module's own -- come
@@ -6452,7 +6472,9 @@
                                (let ((coco_dcg_err derr) (size_t tr . 0))
                                  (set ($ derr kind) COCO_DCG_OK)
                                  (set ($ derr culprit) 0)
-                                 (set tr (coco_dcg_rule m t 1 (aof derr)))
+                                 ;; no terminal lifted over a dot (5.0.0):
+                                 ;; `g(D) --> [D.a].' asks D before the list
+                                 (set tr (coco_dcg_rule m t (? fxd 0 1) (aof derr)))
                                  (if (== tr 0)
                                      (block (set dk (? (== ($ derr kind) COCO_DCG_OK)
                                                        COCO_DCG_OOM ($ derr kind)))
@@ -6479,7 +6501,15 @@
                                     (coco_reader_free (aof r))
                                     (return -1))
                                    ((== gr -1) (set gerr 1)))))
-                           (if (and (== dk 0) (not gerr))
+                           ;; FUNCTIONAL NOTATION ON DICTS (5.0.0, `coco_fx_clause'
+                           ;; in lib/dcg.cicili), last, as swipl's expansion
+                           ;; has it: each dot a call of '.'/3 before its goal,
+                           ;; `Self.name(A) := V' a clause of name/3
+                           (if (and fxd (and (== dk 0) (not gerr)))
+                               (let ((int fr . #'(coco_fx_clause (cast (void *) st) m t (aof t) (aof culprit))))
+                                 (if (== fr 0) (set refused 6))
+                                 (if (< fr 0) (set refused 7))))
+                           (if (and (== refused 0) (and (== dk 0) (not gerr)))
                                (set refused (coco_consult_refused m t cids (aof culprit))))
                            (cond
                              (gerr
@@ -6504,6 +6534,16 @@
                              ((== refused 5)
                               (coco_load_message "ERROR" origin at
                                                  "No permission to modify static procedure `(',')/2'"))
+                             ;; `X.f := V', a function with no argument list
+                             ((== refused 6)
+                              (coco_consult_type_text m "compound" culprit err errlen)
+                              (let ((char named [640]))
+                                (snprintf named (sizeof named) "compound_name_arguments/3: %s" err)
+                                (coco_load_message "ERROR" origin at named))
+                              (set (nth 0 err) (cast char 0)))
+                             ((== refused 7)
+                              (if (coco_consult_short st m lsoom) (coco-consult-short-end))
+                              (coco_load_message "ERROR" origin at "Not enough resources: c_stack"))
                              ((not (coco_consult_store st m t oid origin at seen))
                               ;; the store's reason, or the knowledge base's
                               ;; (3.62.6: a write it refused), or none -- or

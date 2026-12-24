@@ -1375,7 +1375,7 @@ index into a per-machine table of (pointer, length) pairs. An atom is a
 NUL-terminated name in a table, so `atom_codes(A, [0'a, 0, 0'b])` gives a
 ONE-character atom; a string of the same three bytes is three characters and
 comes back whole. Everything else about the type follows from that one
-difference, and the standard order puts it between atom and compound, which
+difference, and the standard order puts it before every atom (5.0.0), which
 is SWI's.
 
 The thirteen in the engine's table: `string/1`, `string_length/2`,

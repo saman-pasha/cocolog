@@ -140,7 +140,7 @@
             (if (coco-tag-is REF (nth b (-> m heap))) (set (cof fv) 1))
             (if (not (coco-tag-is REF (nth b (-> m heap))))
                 (let ((u64 nid . 0) (u32 n . 0))
-                  (if (or (not (coco_is_callable m b)) (coco_is_nil m b)) (block (set r 0) break))
+                  (if (or (not (coco_is_callable m b)) (or (coco_is_nil m b) (coco_is_dict m b))) (block (set r 0) break))
                   (set nid (coco_name_of m b))
                   (set n (coco_arity m b))
                   (if (== (cof budget) 0) (block (set r -1) break))
@@ -303,7 +303,7 @@
           (set bad (coco_clause_unqualify e (aof head) lax))
           (if (!= bad 0) (return bad))
           (if (coco-tag-is REF (nth head (-> m heap))) (return (coco_instantiation_error e)))
-          (if (not (coco_is_callable m head)) (return (coco_type_error e "callable" head)))
+          (if (or (not (coco_is_callable m head)) (coco_is_dict m head)) (return (coco_type_error e "callable" head)))
           (if (coco_static_pred m (coco_name_of m head) (coco_arity m head))
               (return (coco_permission_error e "modify" "static_procedure"
                                              (coco_indicator m (coco_name_of m head)
@@ -1500,7 +1500,7 @@
   (static)
   (func lay_needs_braces ((coco_machine * m) (size_t t) (int pri)) (out int)
         (set t (coco_deref m t))
-        (if (not (coco_is_callable m t)) (return 0))
+        (if (or (coco_is_cons m t) (not (coco_is_callable m t))) (return 0))
         (let ((const char * name . #'(coco_atom_name m (coco_name_of m t)))
               (int p . 0) (int type . 0))
           (if (coco_op_infix name (aof p) (aof type)) (return (? (> p pri) 1 0)))
@@ -1513,7 +1513,8 @@
   (func lay_nowrap ((coco_machine * m) (size_t t)) (out int)
         (set t (coco_deref m t))
         (if (lay_is m t "$VAR" 1) (return 1))
-        (if (not (coco_is_callable m t)) (return 0))
+        ;; a list's cell is named `.', an operator since 5.0.0, and is a list
+        (if (or (coco_is_cons m t) (not (coco_is_callable m t))) (return 0))
         (let ((const char * name . #'(coco_atom_name m (coco_name_of m t)))
               (u32 n . #'(coco_arity m t))
               (int p . 0) (int type . 0))
@@ -1582,6 +1583,24 @@
             (lay_pprint m b (coco_arg m t i) 999))
           (coco_sb_put b ")")))
 
+  ;;; A dict too long for its line, a key a line (5.0.0): `tag{ k:v,' and the
+  ;;; keys under the first, the brace two before them, swipl's pprint_nv/4
+  (static)
+  (func lay_dict ((coco_machine * m) (coco_strbuf * b) (size_t t))
+        (let ((size_t n . #'(coco_dict_size m t)) (int indent . 0) (size_t mark . 0))
+          (lay_pprint m b (coco_arg m t 0) 1200)
+          (coco_sb_put b "{ ")
+          (set indent (lay_col b))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (if (> i 0) (block (coco_sb_put b ",") (lay_nlindent b indent)))
+            (set mark (-> m heap_len))
+            (coco_write_pri m b (coco_push m (coco_dict_key_at m t i)) 601 999)
+            (set (-> m heap_len) mark)
+            (coco_sb_put b ":")
+            (lay_pprint m b (coco_dict_val_at m t i) 999))
+          (lay_nlindent b (- indent 2))
+          (coco_sb_put b "}")))
+
   ;;; A term at a priority, wrapped at its arguments when swipl would wrap
   ;;; it: a compound or a list, not one of `lay_nowrap''s, longer than the
   ;;; line allows and longer than a quarter of it (`pprint/4').
@@ -1598,15 +1617,16 @@
                 (coco_sb_put b "}"))
               (return)))
         (if (and (or (coco_is_cons m t)
-                     (and (coco_is_callable m t) (> (coco_arity m t) 0)))
+                     (or (and (coco_is_callable m t) (> (coco_arity m t) 0))
+                         (and (coco_is_dict m t) (> (coco_dict_size m t) 0))))
                  (not (lay_nowrap m t)))
             (let ((int col . #'(lay_col b))
                   (int len . #'(lay_term_len m t pri)))
               (if (and (> (+ col len) 78) (> len 19))
                   (block
-                    (if (coco_is_cons m t)
-                        (lay_list m b t col)
-                      (lay_wrapped m b t col))
+                    (cond ((coco_is_cons m t) (lay_list m b t col))
+                          ((coco_is_dict m t) (lay_dict m b t))
+                          (#t (lay_wrapped m b t col)))
                     (return)))))
         (coco_write_pri m b t 601 pri))
 

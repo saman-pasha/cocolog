@@ -22,14 +22,15 @@
 %% loaded by a use_module/1 of it or by a first call of an export, as
 %% swipl's autoloader loads it. Its EXPORTS alone, read from the file's
 %% module/2 (the autoloader brings no helper): a helper's call is the
-%% library's own, made once it is loaded. Since 4.10.0 swipl's option as it is, and
-%% its gensym, debug and strings, which are cocolog's files in library/.
+%% library's own, made once it is loaded. Since 4.10.0 swipl's option as it is (since
+%% 5.0.0 dicts), and its gensym, debug and strings, which are cocolog's files in
+%% library/.
 %%
 %% RUN IT AGAIN, NEVER EDIT THE TABLE: test/library.pl holds the committed
 %% table to what this writes.
 
 at_modules([signal, stream, thread]).
-at_libraries([sort, random, option, gensym, debug, strings]).
+at_libraries([sort, random, option, dicts, gensym, debug, strings]).
 
 at_main :-
     at_modules(Mods),

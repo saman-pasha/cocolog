@@ -606,6 +606,7 @@ a tool rather than a library.
 | [61-random](tutorials/library/61-random.pl) | swipl's | `random`: swipl's own file, its 16 exports each held to swipl's answers |
 | [62-andpar](tutorials/library/62-andpar.pl) | tier 2 | `andpar`: Ciao's `A & B`, the two sides at once where they share no unbound variable, the answers `(A, B)`'s |
 | [63-small-libraries](tutorials/library/63-small-libraries.pl) | swipl's | `option`, `gensym`, `debug` and `strings`, each read at its first call; a text as a stream (`open_string/2`, `read_string/3,5`); a flag of the program's own (`create_prolog_flag/3`) |
+| [64-dicts](tutorials/library/64-dicts.pl) | tier 1 | dicts: a record with names for its fields, `P.name`, `.get/2`, `.put/2`, the predicates that do the same, rows as facts and joined by `library(dicts)`, a function of the program's own on a dict (`M.scaled(F) := ...`) |
 | [52-template](tutorials/library/52-template.pl) | tier 2 | `template`: text with holes — `{{ expression }}` for a value, `if`/`else`, `for` with a `loop` object and `range`, functions (`upper`, `join`, `default`, …), and a `query` that runs the program's own predicates once per solution; escaped for text, HTML, XML or JSON; a compiled template parsed once, and `template_file/3,4`; a missing name is false in a condition and an error in an output, and every syntax error names what it was reading |
 
 **The numbering is one per library, so a gap is visible** — a library

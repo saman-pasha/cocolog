@@ -743,6 +743,7 @@ checkout(Root) :-
 case_env(clock, 'TZ=CET-1CEST,M3.5.0,M10.5.0/3 LC_ALL=C.UTF-8 ') :- !.
 %% ... and characters past ASCII written as they are
 case_env(text_streams, 'LC_ALL=C.UTF-8 ') :- !.
+case_env(dict_write, 'LC_ALL=C.UTF-8 ') :- !.
 case_env(_, '').
 
 %% One run of one system in a clean sandbox.

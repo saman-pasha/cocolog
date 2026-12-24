@@ -54,8 +54,12 @@ nul :-
 
 %% ---- the standard order is SWI's ------------------------------------------
 order :-
-    yes_no((atom_string(a, S1), compare(<, a, S1)), A1),
-    check('atom < string', A1, yes),
+    %% every string before every atom, `[]' among them, as swipl 9.0.4's is
+    %% (5.0.0; through 4.10.0 an atom came first)
+    yes_no((atom_string(z, S1), compare(<, S1, a), compare(<, S1, [])), A1),
+    check('string < atom', A1, yes),
+    answer((atom_string(z, S5), msort([a, S5, 1, f(x), [], S5], L5), L5 = [_, S6, S7|T5], S6 == S5, S7 == S5), T5, G5),
+    check('  in a sort', G5, [[], a, f(x)]),
     yes_no((atom_string(a, S2), compare(<, S2, f(1))), A2),
     check('string < compound', A2, yes),
     yes_no((atom_string(a, S3), compare(<, 1, S3)), A3),

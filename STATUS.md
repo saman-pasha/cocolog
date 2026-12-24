@@ -5,8 +5,8 @@ again rather than to look finished.
 
 ## Done and tested
 
-`make test` ends `red: 0` over **82 case lines** — seven `.cicili` binaries
-and seventy-five Prolog scripts, each line with its seconds. The database
+`make test` ends `red: 0` over **83 case lines** — seven `.cicili` binaries
+and seventy-six Prolog scripts, each line with its seconds. The database
 suites **skip** rather than fail when there is no server, because "no server
 here" and "the backend is wrong" are different findings, so **count the
 SKIPs**: `red: 0` is printed over a run where nothing happened just as
@@ -85,6 +85,7 @@ happily as over a real one.
 | `test/rollback.pl` | what a rollback takes from the store it takes from the PROGRAM, and leaves its text as it was (4.2.1), 450 random changes at a time held to a model; a `run_isolated/2` has a transaction of its own; and over a disk that refuses a commit (test/cut.c), the dispatcher's next round, the visitor's 503 and the next one's 200 (4.2.0), a HEAD's with no body |
 | `test/turns.pl` | a suspended machine's turns answer what `run` answers, whatever `--steps` is, with a `findall/3`, a `forall/2`, an `aggregate_all/3`, a `with_output_to/2` or a fenced goal in them, and write once (4.2.1) |
 | `test/writers.pl` | several sessions that write one predicate at the same moment, over an embedded store and a server (4.3.0): a hundred facts are a hundred, forty jobs are done once each, a counter counts every one, forty visitors' orders are there; a commit that another session was before is refused by name and held until the rollback, and its turn is made again; the clauses' order is a model's; a file consulted again writes the clauses that changed |
+| `test/dicts.pl` | dicts where swipl has nothing to compare with (5.0.0): a dict through a channel, a thread, a task, an isolated run and a global; a goal typed at `query` and the toplevel expanded; a load's reports; the four files held to swipl run again under a collection every 2000 cells, a freeze at each and with no environments, to the same text; one dict written by two processes that met its keys in opposite orders, in the same bytes; machines stopped at every 1, 3 and 40 inferences |
 | `test/standby.pl` | an embedded store and its standby in step at every commit (3.82.0), the takeover, the refusals; two threads that write at once (4.2.1) |
 
 ### The suite is Prolog files now, one process a case, and no shell at all
@@ -28630,6 +28631,40 @@ promoted, and that stops the old primary. One that does not answer stops the com
 
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
+
+## Dicts, and a string before an atom (5.0.0)
+
+**DICTS ARE THERE**, swipl 7's. `person{name: ann, age: 41}` is read, written, unified, sorted, stored, sent and
+frozen as one term. `Dict.key`, `Dict.get(K, Default)`, `Dict.put(K, V)` and a function of the program's own
+(`M.scaled(F) := point{...} :- ...`) are calls the load puts before the goal they are written in, as swipl's does, in a
+clause's head and inside a meta-argument too. `dict_pairs/3`, `dict_create/3`, `get_dict/3,5`, `put_dict/3,4`,
+`del_dict/4`, `select_dict/3`, `:<`, `>:<`, `b_set_dict/3`, `nb_set_dict/3`, `nb_link_dict/3`, sort/4 by a key, and
+library(dicts), swipl's own file, read at the first call of one of its names. A goal typed at `query`, `start`, the
+toplevel or through libcocolog is expanded as a clause's body; `run FILE GOAL`'s is not, as swipl's `-g GOAL` is not.
+
+**THE KEYS ARE KEPT IN THE STANDARD ORDER**, where swipl keeps them by its atoms' handles. A handle is one process's: two
+processes over one knowledge base would write one dict two ways. Here they write the same bytes, a dump of one is a dump
+of the other, and a dict taken back with retract/1 is found however its keys were written.
+
+**WHY 5: A STRING SORTS BEFORE EVERY ATOM**, `[]` among them, as swipl 9.0.4 sorts it. Through 4.10.0 it came after. sort/2,
+compare/3 and an assoc's order change for a program that mixes the two, and an assoc with both kinds of key that a
+knowledge base holds is to be built again (`assoc_to_list/2` in the old release, `list_to_assoc/2` in this one). And
+`.` is an operator, 100 yfx: a writer brackets the atom, `- ('.')`, and `X = a.b` was a syntax error and is a call.
+
+**bagof/3 AND setof/3 ANSWER ONCE FOR WITNESSES THAT ARE VARIANTS**, as swipl's do. Found by a dict's unbound tag:
+`bagof(X, (member(X, [2,1,2]), p(_Y)), L)` answered three times, a list of one each, where nothing bound `_Y`. In every
+release until this one.
+
+An uncaught existence_error of three arguments, and duplicate_key(K), have swipl's sentences now.
+
+What is not swipl's is in COMPAT.md.
+
+CHECKED. test/files/dict_syntax.pl, dict_write.pl, dict_preds.pl and dict_dot.pl, 1 463 lines by both systems, byte for
+byte, and bagof_keys.pl; test/files/op_table.pl holds swipl's whole operator table. test/dicts.pl (new), 51 checks. Lesson
+64 runs in swipl too. Every case
+that loads, prints, stores or runs tasks was run alone, and the seven Cicili binaries. The untraced engine runs
+4.10.0's instructions (`tools/flow/zero.sh`); a start runs 0.9 % more, 39.7 million, for the reader's one operator more
+and three clauses.
 
 ## swipl's small libraries, a text as a stream, and flags of your own (4.10.0)
 

@@ -39,12 +39,13 @@
 :- use_module(library(error)).
 :- use_module(library(random)).
 :- use_module(library(option)).
+:- use_module(library(dicts)).
 :- use_module(library(gensym)).
 :- use_module(library(debug)).
 :- use_module(library(strings)).
 
 modules([system, lists, apply, assoc, pairs, ordsets, yall, aggregate, ugraphs,
-         dcg_basics, dcg_high_order, error, sort, random, swi_option, gensym,
+         dcg_basics, dcg_high_order, error, sort, random, swi_option, dicts, gensym,
          prolog_debug, strings]).
 
 main :-

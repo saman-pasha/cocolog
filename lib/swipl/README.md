@@ -18,6 +18,7 @@ the notice, the conditions and the disclaimer travel with it.
 | `sort.pl` | `library/sort.pl` | BSD-2-Clause |
 | `random.pl` | `library/random.pl` | BSD-2-Clause |
 | `option.pl` | `library/option.pl` | BSD-2-Clause |
+| `dicts.pl` | `library/dicts.pl` | BSD-2-Clause |
 
 Copyright (c) Jan Wielemaker, University of Amsterdam, VU University Amsterdam,
 SWI-Prolog Solutions b.v. All rights reserved. cocolog is BSD-2-Clause too, so
@@ -41,6 +42,7 @@ there are no two licences to reconcile — see `../../LICENSE`.
 | `sort.pl` | md5 `2ee15f29b98c719ec841506d5dfb4fee`, 116 lines (taken on 2026-11-22, for 3.76.0) |
 | `random.pl` | md5 `b5d175acd70051d72a140d5d9fffaa66`, 452 lines (for 3.84.0) |
 | `option.pl` | md5 `94113c19950230061343da9fdbf9af31`, 380 lines (taken on 2026-12-24, for 4.10.0) |
+| `dicts.pl` | md5 `3976e1b5efd8e2695447b806d4586c24`, 319 lines (taken on 2026-12-24, for 5.0.0) |
 
 The checksums are here so a later reader can tell a clean copy from an edited
 one, and diff either against a newer upstream without first having to work out

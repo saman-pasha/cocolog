@@ -3253,6 +3253,8 @@
                             (let ((const char * an . #'(coco_atom_name m (coco_name_of m x))))
                               (set (nth i a) (cast int (coco_utf8_get an (strlen an) (aof j))))
                               (if (!= j (strlen an)) (set ok 0))))))
+                      ;; a key is said as it is, one character or many (5.0.0)
+                      (if (== 0 (strcmp (coco_atom_name m (coco_name_of m d)) "duplicate_key")) (set ok 0))
                       (if ok
                           (block
                             (coco_syntax_sentence (coco_atom_name m (coco_name_of m d))
@@ -3283,6 +3285,7 @@
                   (set budget (- budget 1))
                   (set l (coco_deref m (coco_arg m l 1))))
                 (if (coco_is_nil m l) (return "a list"))))
+          (if (coco_is_dict m d) (return "a dict"))
           (if (not (coco_acyclic m d)) (return "a cyclic"))
           (return "a compound")))
 
@@ -3429,6 +3432,19 @@
                       (block (snprintf out len "No rule matches %s" a2) (return)))
                   (snprintf out len "%s `%s' does not exist" a1 a2)
                   (return)))
+
+            ;; a dict's key, a compound's argument (5.0.0)
+            (if (and (== fa 3) (== 0 (strcmp fn "existence_error")))
+                (block
+                  (coco_err_say_w m (coco_arg m f 0) a1 (sizeof a1))
+                  (coco_err_say m (coco_arg m f 1) a2 (sizeof a2))
+                  (coco_err_say m (coco_arg m f 2) a3 (sizeof a3))
+                  (snprintf out len "%s `%s' does not exist in %s" a1 a2 a3)
+                  (return)))
+            (if (and (== fa 1) (== 0 (strcmp fn "duplicate_key")))
+                (block (coco_err_say m (coco_arg m f 0) a1 (sizeof a1))
+                       (snprintf out len "Duplicate key: %s" a1)
+                       (return)))
 
             (if (and (== fa 2) (== 0 (strcmp fn "type_error")))
                 (block
@@ -4305,6 +4321,8 @@
             (if (not (coco-tag-is FUN c)) (return (? (and inner (coco_is_nil m g)) 0 1)))
             (set nm (coco_name_of m g))
             (set n (coco_arity m g))
+            ;; a dict is no goal (5.0.0)
+            (if (== (+ nm 1) (-> m dict1)) (return 0))
             (cond
               ((and (== n 2) (or (== nm (coco-id m ",")) (== nm (coco-id m ";"))
                                  (== nm (coco-id m "->")) (== nm (coco-id m "*->"))
@@ -4360,7 +4378,7 @@
                   (block (set (cof mc) mo) (return 4)))
               (set g (coco_deref m (coco_arg m g 1)))
               (if (coco-tag-is REF (nth g (-> m heap))) (return 2))))
-          (if (not (coco_is_callable m g)) (return 0))
+          (if (or (not (coco_is_callable m g)) (coco_is_dict m g)) (return 0))
           (if (and (coco-tag-is FUN (nth g (-> m heap))) (== (coco_arity m g) 2)
                    (== (coco_name_of m g) (coco-id m "@")))
               (let ((size_t mo . #'(coco_deref m (coco_arg m g 1)))

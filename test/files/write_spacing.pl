@@ -21,11 +21,10 @@
 %
 %  The file is ASCII, every name past it made of its codes, and so is every
 %  line printed: a write is shown as the codes it wrote, each past ASCII or
-%  below the space as `<hex>'. NOT HELD HERE: the atom '.', an operator of
-%  swipl's (100 yfx, its dicts' functional notation) that cocolog has not
-%  got, which swipl's writer brackets as an operand, `- ('.')', and
-%  cocolog's leaves bare (COMPAT.md); and a variable's name, `_123' in
-%  swipl and `_G123' in cocolog.
+%  below the space as `<hex>'. The atom '.' is an operator (100 yfx, the
+%  dicts' functional notation) since 5.0.0, which a writer brackets as an
+%  operand, `- ('.')' (test/files/dict_write.pl). NOT HELD HERE: a
+%  variable's name, `_123' in swipl and `_G123' in cocolog.
 
 :- set_prolog_flag(double_quotes, codes).
 

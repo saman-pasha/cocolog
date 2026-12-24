@@ -996,8 +996,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 75 `.pl` cases in `pl_names/1`
--- **82 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 76 `.pl` cases in `pl_names/1`
+-- **83 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -3392,6 +3392,18 @@ a session must keep:
   (`coco_say_lines`, `coco_load_message`) **and gives it a buffer fifty
   names fit** -- 4096 where every report's went through 512 until 3.3.0
   cut them (test/errors.pl's fifty-name checks, one a path).
+* **A dict is a compound named by the atom `C'dict'`** (5.0.0; the core at the end of
+  lib/term-walk.cicili, the predicates lib/builtins-dict.cicili; test/dicts.pl, test/files/dict_*.pl):
+  Tag, V1, K1, V2, K2, ..., the keys in the STANDARD ORDER, so that two processes write one dict in the same
+  bytes (swipl's order is its atoms' handles). **Make one with `coco_dict_make` over pairs `coco_dict_sort` has
+  sorted, never with `coco_make`**, and ask `coco_is_dict`: it is callable by its shape and is no goal, so what
+  takes a goal or a clause asks that first (`coco_goal_leaves`, `coco_consult_refused`, callable/1). `Left.Right`
+  read is `'$dot'(Left, Right)` and sets the reader's `dots`; a load rewrites it into calls of '.'/3 before the
+  goal (`coco_fx_clause`, `coco_fx_goal` in lib/dcg.cicili), inside the arguments a meta_predicate spec marks 0
+  or ^ (`coco_b_fx_spec`: the program's own, the system's, an imported library's). **A new host that reads a goal
+  somebody typed calls `coco_fx_goal` where `dots` is set**; `run FILE GOAL` does not, as swipl's -g. A `.` right
+  after a term and before a token is the operator, 100 yfx: a writer brackets the atom `'.'`. **A string sorts
+  before every atom** (`coco_order_class`), swipl's order since 5.0.0.
 * **There is a string type** (cell tag `STR`); `double_quotes` takes `codes`
   (default), `chars`, `atom`, `string`, for the REST of the file, per
   machine, forced back to `codes` across a module load. **A string is a
@@ -6486,7 +6498,7 @@ SPKI's contents; `der_wrap(48, K, S)` puts the header back.
 
 ## Tutorials are documentation that runs
 
-`tutorials/` holds 138 files -- `basics/` 13, `library/` 60, `opencv/` 23,
+`tutorials/` holds 139 files -- `basics/` 13, `library/` 61, `opencv/` 23,
 `tensor/` 42 -- and `test/tutorials.pl` runs them all (300 s a lesson, 600 s
 for opencv). **Every claim is a `must/3`**,
 repeated at the bottom of each file so a lesson can be copied anywhere; a

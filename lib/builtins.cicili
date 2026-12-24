@@ -69,9 +69,25 @@
     ("$between"                4 coco_b_between)
 
     ("ground"                  1 coco_b_ground)
-    ;; no term is a dict here, and swipl's libraries ask (4.10.0)
+    ;; dicts (5.0.0, lib/builtins-dict.cicili)
     ("is_dict"                 1 coco_b_is_dict)
-    ("is_dict"                 2 coco_b_is_dict)
+    ("is_dict"                 2 coco_b_is_dict2)
+    ("dict_pairs"              3 coco_b_dict_pairs)
+    ("dict_create"             3 coco_b_dict_create)
+    ("get_dict"                3 coco_b_get_dict :declines)
+    ("get_dict"                5 coco_b_get_dict5)
+    ("put_dict"                3 coco_b_put_dict)
+    ("put_dict"                4 coco_b_put_dict4)
+    ("del_dict"                4 coco_b_del_dict)
+    ("select_dict"             3 coco_b_select_dict)
+    (":<"                      2 coco_b_dict_sub)
+    (">:<"                     2 coco_b_dict_punify)
+    ("b_set_dict"              3 coco_b_b_set_dict)
+    ("nb_set_dict"             3 coco_b_nb_set_dict)
+    ("nb_link_dict"            3 coco_b_nb_link_dict)
+    ("."                       3 coco_b_dot :declines)
+    ("$dot"                    4 coco_b_dot4)
+    ("$dict_list"              2 coco_b_dict_list)
     ("acyclic_term"            1 coco_b_acyclic_term)
     ("cyclic_term"             1 coco_b_cyclic_term)
     ("term_variables"          2 coco_b_term_variables)
@@ -178,6 +194,7 @@
     ("$thread_init"            2 coco_b_thread_init)
     ;; findnsols/4,5's bags (3.72.0); findnsols/4,5 are clauses over them
     ;; (the Prolog half)
+    ("$bag_bind"               1 coco_b_bag_bind)
     ("$bag_new"                1 coco_b_bag_new)
     ("$bag_add"                3 coco_b_bag_add)
     ("$bag_collect"            3 coco_b_bag_collect)
@@ -677,7 +694,7 @@
            "has_type(string, X) :- string(X)."
            "has_type(stream, X) :- '$is_stream'(X)."
            "has_type(encoding, X) :- '$encoding'(X)."
-           "has_type(dict, _) :- fail."
+           "has_type(dict, X) :- is_dict(X)."
            "has_type(list(Type), X) :- is_list(X), '$element_types'(X, Type)."
            "has_type(type, Type) :- ground(Type), '$current_type'(Type)."
            ;; a char is a ONE-character atom and a code a code point --
@@ -775,6 +792,11 @@
            ;; The C half answers a bound key in one step and declines an
            ;; unbound one, which enumerates, to this clause
            "nb_current(K, V) :- '$nb_keys'(Ks), '$cp_member'(K, Ks), nb_getval(K, V)."
+
+           ;; ---- dicts (5.0.0), what the C rows decline: a key unbound,
+           ;; and a dot that is no key's lookup (lib/builtins-dict.cicili)
+           "get_dict(K, D, V) :- '$dict_list'(D, Ps), '$cp_in'(K-V, Ps)."
+           "'.'(D, F, V) :- '$dot'(D, F, V, G), call(G)."
 
            ;; ---- predicate_property/2 (1.10.28) -----------------------------
            ;; A head names one predicate, whose properties the C half lists;
@@ -961,12 +983,18 @@
            ;; depth limit counts their frames as swipl's, where '$bagof'/4
            ;; and setof/3's call of bagof/3 put the search one and two
            ;; levels deeper
-           "bagof(T, G0, B) :- '$witness'(T, G0, G, W), ( W == [] -> findall(T, G, B), B \\== [] ; Wt =.. ['$w'|W], findall(Wt-T, G, Pairs), Pairs \\== [], keysort(Pairs, Sorted), '$group'(Sorted, Groups), member(Wt-B, Groups) )."
+           "bagof(T, G0, B) :- '$witness'(T, G0, G, W), ( W == [] -> findall(T, G, B), B \\== [] ; Wt =.. ['$w'|W], findall(Wt-T, G, Pairs), Pairs \\== [], '$bag_bind'(Pairs), keysort(Pairs, Sorted), '$group'(Sorted, Groups), member(Wt-B, Groups) )."
+
+           ;; WITNESSES THAT ARE VARIANTS ARE ONE GROUP (5.0.0, swipl's
+           ;; bind_bagof_keys/2, '$bag_bind'/1): through 4.10.0 a free
+           ;; variable the goal left unbound was another in each answer, and
+           ;; `bagof(X, (member(X, [2,1,2]), p(_Y)), L)' answered three
+           ;; times where swipl's answers once.
 
            ;; setof is bagof with the group sorted, which also removes its
            ;; duplicates -- and the groups themselves already arrive in witness
            ;; order because keysort put them there.
-           "setof(T, G0, S) :- '$witness'(T, G0, G, W), ( W == [] -> findall(T, G, A), A \\== [], sort(A, S) ; Wt =.. ['$w'|W], findall(Wt-T, G, Pairs), Pairs \\== [], keysort(Pairs, Sorted), '$group'(Sorted, Groups), member(Wt-B, Groups), sort(B, S) )."
+           "setof(T, G0, S) :- '$witness'(T, G0, G, W), ( W == [] -> findall(T, G, A), A \\== [], sort(A, S) ; Wt =.. ['$w'|W], findall(Wt-T, G, Pairs), Pairs \\== [], '$bag_bind'(Pairs), keysort(Pairs, Sorted), '$group'(Sorted, Groups), member(Wt-B, Groups), sort(B, S) )."
 
            ;; ---- atom_concat/3 and string_concat/3 -------------------------
            ;; Four modes, all of them now (2.5.0): the deterministic three
@@ -1236,6 +1264,8 @@
   (decl) (func coco_b_lib_home ((const char * name) (u32 arity) (const char * into) (int * imported))
                (out const char *))
   (decl) (func coco_b_lib_spec ((const char * name) (u32 arity)) (out const char *))
+  ;; ... as functional notation asks it (5.0.0, `coco_fxspec_install')
+  (decl) (func coco_b_fx_spec ((void * vst) (coco_machine * m) (u64 nid) (u32 n)) (out const char *))
 
   ;; and current_predicate/1's answer of NAME/ARITY the system or a library
   ;; defines, CROW what a construct or a C row of it says (`coco_cp_hook')
@@ -2601,8 +2631,6 @@
             (set t (nth wlen wl)))
           (return 1)))
 
-  (func coco_b_is_dict ((coco_engine * e) (size_t g)) (out int) (return 0))
-
   (func coco_b_ground ((coco_engine * e) (size_t g)) (out int)
         (return (coco_b_is_ground (coco_m_machine e) (coco_m_arg e g 0))))
 
@@ -2714,6 +2742,32 @@
             (set out (coco_cons m (nth (- i 1) v) out)))
           (free v)
           (return (coco_m_unify e (coco_m_arg e g 1) out))))
+
+  ;;; '$bag_bind'(+Pairs): the variables of every pair's key made one row of
+  ;;; fresh ones, the first that stands in a key the first of the row (5.0.0,
+  ;;; swipl's bind_bagof_keys/2), so that two keys which are variants are one
+  ;;; -- and sort as swipl's, whose row is made before the search. The pairs are
+  ;;; findall/3's own list, and nobody else's: its variables are bound to the
+  ;;; row's, which are younger, and trailed as any
+  (func coco_b_bag_bind ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t l . #'(coco_deref m (coco_m_arg e g 0)))
+              (size_t * d . nil) (size_t dn . 0) (size_t dcap . 0)
+              (size_t * v . nil) (size_t n . 0) (size_t cap . 0) (int r . 1))
+          (while (and (== r 1) (coco_is_cons m l))
+            (let ((size_t k . #'(coco_arg m (coco_deref m (coco_arg m l 0)) 0)))
+              (set n 0)
+              (set r (coco_b_collect_vars m k 0 (aof v) (aof n) (aof cap)))
+              (if (== r 0)
+                  (block (set n 0) (set r (coco_b_collect_vars m k 1 (aof v) (aof n) (aof cap)))))
+              (for ((size_t i . 0)) (and (== r 1) (< i n)) ((++ i))
+                (if (>= i dn)
+                    (if (not (coco_cells_push (aof d) (aof dn) (aof dcap) (coco_new_var m))) (set r -1)))
+                (if (== r 1) (coco_bind m (nth i v) (nth i d)))))
+            (set l (coco_deref m (coco_arg m l 1))))
+          (free d)
+          (free v)
+          (if (or (< r 0) (-> m oom)) (return (coco_mem_error e)))
+          (return 1)))
 
   (func coco_b_term_variables ((coco_engine * e) (size_t g)) (out int)
         (return (coco_b_term_vars e g (coco_m_nil e))))

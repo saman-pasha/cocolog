@@ -164,6 +164,10 @@
     (400  yfx "*" "/" "//" "div" "mod" "rem" "<<" ">>" "rdiv" "xor")
     (200  xfx "**")
     (200  xfy "^")
+    ;; THE DOT OF FUNCTIONAL NOTATION (5.0.0, swipl's): `D.key' is an infix
+    ;; dot where no layout, `%' or end stands after it, and reads as
+    ;; '$dot'(D, key), which a load makes a call of '.'/3 of (lib/dict.cicili)
+    (100  yfx ".")
     ;; `\' is the bitwise complement, prefix, sharing 200 fy with unary
     ;; minus. It is not `\+', which is 900 fy and a different token.
     (200  fy  "-" "+" ,*op-not*)
@@ -432,6 +436,9 @@
        ((== (-> r tok) COCO_TK_VAR)
         (set (cof out) (coco_var_for r ($ (-> r text) s) ($ (-> r text) len)))
         (if ,P (coco_pos_leaf r (-> r tstart) (-> r pos)))
+        ;; a dict's tag, the brace against it (5.0.0)
+        (if (== (coco_peek r) (coco-ch "{"))
+            (return (coco_parse_dict r (cof out) (-> r tstart) (-> r pos) out ,P)))
         (return (coco_next_token r)))
 
        ((== (-> r tok) COCO_TK_STRING)
@@ -514,10 +521,17 @@
   `(block
      (if (not (coco_next_token r)) (return 0))
 
-     ;; f( with no space between is an application; `f (' is not
-     (if (and (coco_is_punct r (coco-ch "(")) (== (-> r layout_before) 0))
-         (block (if (not (coco_next_token r)) (return 0))
-                (return (,ARGS r name nf nt out))))
+     ;; f( with no space between is an application; `f (' is not -- and
+     ;; tag{, the same, a dict (5.0.0), whatever the name, an operator's
+     ;; too: `-{a:1}'. The unquoted `!' and `;' are no tags, as swipl's
+     (if (and (== (-> r tok) COCO_TK_PUNCT) (== (-> r layout_before) 0))
+         (block
+           (if (== (cast int (nth 0 ($ (-> r text) s))) (coco-ch "("))
+               (block (if (not (coco_next_token r)) (return 0))
+                      (return (,ARGS r name nf nt out))))
+           (if (and (== (cast int (nth 0 ($ (-> r text) s))) (coco-ch "{"))
+                    (or was_quoted (not (or (== 0 (strcmp name "!")) (== 0 (strcmp name ";"))))))
+               (return (coco_parse_dict r (coco_new_atom (-> r m) name) nf nt out ,P)))))
 
      ;; `-1' is the integer; `- 1' is -(1). Only the absence of layout
      ;; tells them apart -- and the digit's script: `-١' is -(1), as
@@ -626,7 +640,7 @@
       (if (!= ($ (-> r text) s) nil) (set ,NAME ($ (-> r text) s)))
       (if (or (not (-> r quoted)) (coco_quoted_op ,NAME)) (set ,HAVE 1)))
      ((coco_is_punct r (coco-ch ","))
-      (if (== 0 (bitand (-> r stop) 3)) (block (set ,NAME ",") (set ,HAVE 1))))
+      (if (== 0 (bitand (-> r stop) 19)) (block (set ,NAME ",") (set ,HAVE 1))))
      ((coco_is_punct r (coco-ch "|"))
       (if (!= (-> r stop) 2) (block (set ,NAME "|") (set ,HAVE 1))))))
 
@@ -836,7 +850,7 @@
                ;; functor, from the token's text before the next token takes
                ;; it
                (let ((size_t lp . #'(-> r lpos)) (size_t lf . #'(-> r lfrom))
-                     (u64 nfid . #'(coco_parse_fid r name 0 2))
+                     (u64 nfid . #'(coco_parse_infix_fid r name))
                      (int pprec . 0) (int ptype . 0)
                      (int ispost . #'(coco_op_postfix name (aof pprec) (aof ptype)))
                      (u64 pfid . #'(? ispost (coco_parse_fid r name 0 1) 0))
@@ -1077,8 +1091,9 @@
     ;; clause's full stop, 1 a comma or `)' (an argument), 2 a comma, a bar
     ;; or `]' (a list element or tail), 4 `)' and 8 `}' (a bracket's term:
     ;; 0 through 3.61.0, 4 and 8 since a clash asks whether the token in
-    ;; hand ends the term, `coco_term_ends'); each bracket sets its own and
-    ;; puts the one around it back. A comma is an operator where bits 1 and
+    ;; hand ends the term, `coco_term_ends'), 16 a comma or `}' (a dict's
+    ;; value, 5.0.0); each bracket sets its own and puts the one around it
+    ;; back. A comma is an operator where bits 1 and
     ;; 2 are clear, a bar where it is not 2
     (member int          stop)
     ;; WHAT SWIPL WOULD CALL THE FAILURE (3.10.0), decided where the reader
@@ -1129,6 +1144,10 @@
     ;; `coco_parse_term' on the C stack
     (member coco_rframe * rf)
     (member size_t       rfn)
+    ;; THE CLAUSE READ LAST HOLDS A DOT (5.0.0, `coco_parse_infix_fid'), so a
+    ;; load looks for the calls it stands for (`coco_fx_clause'); every other
+    ;; clause is asked this one word
+    (member int          dots)
     (member size_t       rfcap)
     ;; a prefix operator the named term found, for the term being read to
     ;; apply: its functor, its priority, its operand's, and where it stands
@@ -1940,7 +1959,10 @@
           ((== 0 (strcmp id "punct"))
            (return (coco_make2 m "punct" (coco_syntax_char_atom m a1) (coco_syntax_char_atom m a2))))
           ((or (== 0 (strcmp id "undefined_char_escape")) (== 0 (strcmp id "end_of_file_in_quoted")))
-           (return (coco_make1 m id (coco_syntax_char_atom m a1)))))
+           (return (coco_make1 m id (coco_syntax_char_atom m a1))))
+          ;; a dict's key given twice (5.0.0), the reader's to name
+          ((== 0 (strcmp id "duplicate_key"))
+           (return (coco_make1 m id (coco_push m (-> m dupkey))))))
         (return (coco_new_atom m id)))
 
   (func coco_reader_errat ((coco_reader * r)) (out size_t)
@@ -2782,6 +2804,9 @@
                                         (size_t nf) (size_t nt)
                                         (size_t * out)) (out int))
 
+  (cold) (decl) (func coco_parse_dict ((coco_reader * r) (size_t tag) (size_t nf) (size_t nt)
+                                       (size_t * out) (int p)) (out int))
+
   ;;; THE TOKEN IN HAND, COPIED, AT WHATEVER LENGTH IT IS.
   ;;;
   ;;; The parser cannot read a name straight out of `r->text': that buffer is
@@ -2911,11 +2936,11 @@
         (let ((int p . #'(coco_tok_punct r)) (int s . #'(-> r stop)))
           (if (or (== (-> r tok) COCO_TK_END) (== (-> r tok) COCO_TK_EOF))
               (return (? (== s 0) 1 0)))
-          (cond ((== p 44)  (return (? (!= 0 (bitand s 3)) 1 0)))
+          (cond ((== p 44)  (return (? (!= 0 (bitand s 19)) 1 0)))
                 ((== p 124) (return (? (== s 2) 1 0)))
                 ((== p 41)  (return (? (or (== s 4) (== s 1)) 1 0)))
                 ((== p 93)  (return (? (== s 2) 1 0)))
-                ((== p 125) (return (? (== s 8) 1 0))))
+                ((== p 125) (return (? (!= 0 (bitand s 24)) 1 0))))
           (return 0)))
 
   ;;; A COMMA WHERE A PREFIX OPERATOR'S OPERAND STANDS (3.62.0,
@@ -3166,6 +3191,9 @@
   ;;; and `'@@@'' are atoms whatever the table says.
   (static) (inline)
   (func coco_quoted_op ((const char * name)) (out int)
+        ;; the dot is infix unquoted alone (5.0.0): a clause ends at one, so it
+        ;; is written in quotes, and `a '.' b' is no term in swipl either
+        (if (== 0 (strcmp name ".")) (return 0))
         (return (? (or (coco_atom_needs_quotes name) (== 0 (strcmp name "[]"))) 1 0)))
 
   ;;; Whether the token in hand could begin a term. A prefix operator only
@@ -3293,6 +3321,15 @@
             (return (coco_functor_id (-> r m) (coco_intern_tnil (-> r m)) n)))
         (return (coco_functor_id (-> r m) (coco_intern (-> r m) name) n)))
 
+  ;;; An infix operator's functor. A dot's is '$dot'/2 (5.0.0): '.'/2 is the
+  ;;; list cell's, so `a.b' and `'.'(a, b)' are two terms here, as they are
+  ;;; under swipl --traditional
+  (static) (inline)
+  (func coco_parse_infix_fid ((coco_reader * r) (const char * name)) (out u64)
+        (if (and (== (nth 0 name) (cast char 46)) (== (nth 1 name) (cast char 0)))
+            (block (set (-> r dots) 1) (return (coco_dot_fid (-> r m)))))
+        (return (coco_parse_fid r name 0 2)))
+
   ;;; THE TWO FAMILIES (the macros at the top of this file say why): the
   ;;; first is every consult's, the second, `_p', builds positions too.
   (static)
@@ -3332,6 +3369,141 @@
   (static)
   (func coco_parse_term_p ((coco_reader * r) (int maxprec) (size_t * out)) (out int)
         (coco-parse-term-body 1 coco_parse_primary_p))
+
+  ;;; ---- a dict (5.0.0) ----------------------------------------------------
+  ;;;
+  ;;; A failure of a dict's own: ID is swipl's name for it, placed at the
+  ;;; token in hand, or at AT where it is not (size_t)-1.
+  (static)
+  (func coco_dict_fail ((coco_reader * r) (const char * id) (size_t at)) (out int)
+        (coco_fail r id)
+        (set (-> r esyn) id)
+        (set (-> r eopen) 0)
+        (if (!= at (cast size_t -1)) (set (-> r epos) at))
+        (return 0))
+
+  ;;; A DICT'S KEY, the token in hand its first: an atom, any name token,
+  ;;; `[]' and `{}' among them, or an integer of 57 bits, a minus against its
+  ;;; digits. The key's cell at *KEY and where it ends at *KT; the token after
+  ;;; it, which has to be a colon, in hand. swipl's errors: key_expected,
+  ;;; key_domain for a number no key can be, placed at the number,
+  ;;; colon_expected
+  (static) (cold)
+  (func coco_dict_key_read ((coco_reader * r) (u64 * key) (size_t * kt)) (out int)
+        (let ((size_t kf . #'(-> r tstart)) (coco_machine * m . #'(-> r m)) (int p . 0))
+          (set (cof kt) (-> r pos))
+          (cond
+            ((== (-> r tok) COCO_TK_NAME)
+             (let ((int minus . #'(and (not (-> r quoted)) (== 0 (strcmp ($ (-> r text) s) "-"))))
+                   (size_t a . #'(coco_new_atom m (? (== ($ (-> r text) s) nil) "" ($ (-> r text) s)))))
+               (set (cof key) (nth a (-> m heap)))
+               (if (not (coco_next_token r)) (return 0))
+               (if (and minus (and (== (-> r layout_before) 0) (== (-> r wnum) 0)))
+                   (block
+                     (if (or (== (-> r tok) COCO_TK_FLOAT) (== (-> r tok) COCO_TK_RAT))
+                         (return (coco_dict_fail r "key_domain" kf)))
+                     (if (== (-> r tok) COCO_TK_INT)
+                         (block
+                           (if (or (!= (-> r iwide) 0) (> (-> r ival) 72057594037927936))
+                               (return (coco_dict_fail r "key_domain" kf)))
+                           (set (cof kt) (-> r pos))
+                           (set (cof key) (nth (coco_new_int m (- 0 (-> r ival))) (-> m heap)))
+                           (if (not (coco_next_token r)) (return 0))))))))
+            ((== (-> r tok) COCO_TK_INT)
+             (if (or (!= (-> r iwide) 0) (> (-> r ival) 72057594037927935))
+                 (return (coco_dict_fail r "key_domain" kf)))
+             (set (cof key) (nth (coco_new_int m (-> r ival)) (-> m heap)))
+             (if (not (coco_next_token r)) (return 0)))
+            ((or (== (-> r tok) COCO_TK_FLOAT) (== (-> r tok) COCO_TK_RAT))
+             (return (coco_dict_fail r "key_domain" kf)))
+            ((or (coco_is_punct r (coco-ch "[")) (coco_is_punct r (coco-ch "{")))
+             (set p (coco_tok_punct r))
+             (if (not (coco_next_token r)) (return 0))
+             (if (not (coco_is_punct r (? (== p (coco-ch "[")) (coco-ch "]") (coco-ch "}"))))
+                 (return (coco_dict_fail r "key_expected" kf)))
+             (set (cof key) (nth (? (== p (coco-ch "[")) (coco_new_nil m) (coco_new_atom m "{}")) (-> m heap)))
+             (set (cof kt) (-> r pos))
+             (if (not (coco_next_token r)) (return 0)))
+            (#t (return (coco_dict_fail r "key_expected" (cast size_t -1)))))
+          (if (or (!= (-> r tok) COCO_TK_NAME)
+                  (or (-> r quoted) (!= 0 (strcmp ($ (-> r text) s) ":"))))
+              (return (coco_dict_fail r "colon_expected" (cast size_t -1))))
+          (return 1)))
+
+  ;;; `Tag{Key:Value, ...}', TAG read, from NF to NT, and the brace the token
+  ;;; in hand or the next (after a variable, whose token it still is). A value
+  ;;; is read to 1200 and ends at its comma, as an argument is (`stop' 16);
+  ;;; the pairs are put in order while the closing brace is still in hand,
+  ;;; where swipl places a key given twice. P builds the positions of
+  ;;; read_term/3, dict_position(From, To, TagFrom, TagTo, KeyValues), the
+  ;;; pairs as they were written.
+  (cold)
+  (func coco_parse_dict ((coco_reader * r) (size_t tag) (size_t nf) (size_t nt)
+                         (size_t * out) (int p)) (out int)
+        (let ((coco_dpair * kv . nil) (size_t n . 0) (size_t cap . 0)
+              (coco_dpair * ps . nil) (size_t pn . 0) (size_t pcap . 0)
+              (int ok . 1) (int oom . 0) (int ostop . #'(-> r stop)) (u64 dup . 0) (int srt . 0))
+          (if (and (not (coco_is_punct r (coco-ch "{"))) (not (coco_next_token r))) (return 0))
+          (if (not (coco_next_token r)) (return 0))
+          (if (not (coco_is_punct r (coco-ch "}")))
+              (while 1
+                (let ((u64 key . 0) (size_t val . 0) (size_t kf . #'(-> r tstart)) (size_t kt . 0)
+                      (size_t sf . 0) (size_t st . 0))
+                  (if (not (coco_dict_key_read r (aof key) (aof kt))) (block (set ok 0) break))
+                  (set sf (-> r tstart))
+                  (set st (-> r pos))
+                  (if (not (coco_next_token r)) (block (set ok 0) break))
+                  (set (-> r stop) 16)
+                  (if (not (? p (coco_parse_term_p r 1200 (aof val)) (coco_parse_term r 1200 (aof val))))
+                      (block (coco_term_close r 125 ",}") (set ok 0) break))
+                  (set (-> r stop) ostop)
+                  (if (not (coco_dpairs_push (aof kv) (aof n) (aof cap) key val))
+                      (block (set ok 0) (set oom 1) break))
+                  (if p
+                      (let ((size_t xs [7]) (coco_machine * m . #'(-> r m)))
+                        (set (nth 6 xs) (-> r lpos))
+                        (set (nth 0 xs) (coco_rint r kf))
+                        (set (nth 1 xs) (coco_rint r (-> r lto)))
+                        (set (nth 2 xs) (coco_rint r sf))
+                        (set (nth 3 xs) (coco_rint r st))
+                        (set (nth 4 xs) (coco_push m key))
+                        (set (nth 5 xs) (coco_make2 m "-" (coco_rint r kf) (coco_rint r kt)))
+                        (if (not (coco_dpairs_push (aof ps) (aof pn) (aof pcap) key
+                                                   (coco_make m "key_value_position" 7 xs)))
+                            (block (set ok 0) (set oom 1) break)))))
+                (if (not (coco_is_punct r (coco-ch ","))) break)
+                (if (not (coco_next_token r)) (block (set ok 0) break))))
+          (if (and ok (not (coco_is_punct r (coco-ch "}"))))
+              (block (coco_close_fail r "expected } closing a dict" 0) (set ok 0)))
+          (if ok
+              (block
+                (set srt (coco_dict_sort (-> r m) kv n (aof dup)))
+                (if (< srt 0) (block (set ok 0) (set oom 1)))
+                (if (== srt 0)
+                    (block (set (-> (-> r m) dupkey) dup)
+                           (coco_dict_fail r "duplicate_key" (cast size_t -1))
+                           (set ok 0)))))
+          (if ok
+              (block
+                (set (cof out) (coco_dict_make (-> r m) tag kv n))
+                (if p
+                    (let ((size_t xs [5]) (size_t acc . #'(coco_new_nil (-> r m))) (size_t to . #'(-> r pos)))
+                      (while (> pn 0)
+                        (set pn (- pn 1))
+                        (set acc (coco_cons (-> r m) ($ (nth pn ps) val) acc)))
+                      (set (nth 4 xs) acc)
+                      (set (nth 0 xs) (coco_rint r nf))
+                      (set (nth 1 xs) (coco_rint r to))
+                      (set (nth 2 xs) (coco_rint r nf))
+                      (set (nth 3 xs) (coco_rint r nt))
+                      (set (-> r lpos) (coco_make (-> r m) "dict_position" 5 xs))
+                      (set (-> r lfrom) nf)
+                      (set (-> r lto) to)))))
+          (free kv)
+          (free ps)
+          (if oom (return (coco_fail r "out of memory reading a dict")))
+          (if (not ok) (return 0))
+          (return (coco_next_token r))))
 
   ;;; ---- the reader's own surface -----------------------------------------
 
@@ -3500,6 +3672,7 @@
         (set (-> r cstart) (-> r tstart))
         ;; a clause read after one that failed part way starts with none
         (set (-> r stop) 0)
+        (set (-> r dots) 0)
         (if (-> r failed) (return -1))
         (if (== (-> r tok) COCO_TK_EOF) (return 0))
         (let ((size_t t) (int ok . 0) (size_t r0 . coco_refused))
@@ -3781,6 +3954,7 @@
   (func coco_read_goal ((coco_reader * r) (size_t * out)) (out int)
         (coco_reader_clear_vars r)
         (set (-> r stop) 0)
+        (set (-> r dots) 0)
         (if (-> r failed) (return 0))
         (if (== (-> r tok) COCO_TK_EOF) (return 0))
         (let ((size_t t) (int ok . 0) (size_t r0 . coco_refused))
@@ -4610,6 +4784,21 @@
           (if (and (== (nth 0 name) (cast char 91)) (coco_atom_is_tnil m (coco_name_of m t)))
               (set quoted (bitor quoted 32)))
 
+          ;; A DICT IN ITS BRACES (5.0.0, `coco_write_dict'), and a dot
+          ;; between its sides, but in the text a row, a channel and a
+          ;; thread carry (quoted and ignore_ops with no escapes, 3 of 19),
+          ;; where each is the compound it is: `a. -1' ends a clause, and an
+          ;; older cocolog on the same store reads a compound. A dot is
+          ;; functional in the engine's own quoted text too (1 of 273),
+          ;; which a reader of a message may paste. The two names begin
+          ;; with letters few names begin with, `C' and `$'
+          (if (== (nth 0 name) (cast char 67))
+              (if (and (!= (bitand mode 19) 3) (coco_is_dict m t))
+                  (return (coco_write_dict m b t mode depth ,P))))
+          (if (== (nth 0 name) (cast char 36))
+              (if (and (== 0 (bitand mode 2)) (and (!= (bitand mode 273) 1) (coco_is_dot m t)))
+                  (set name ".")))
+
           ;; numbervars (2.2.4): `'$VAR'(N)' as the variable it names
           (if (and (!= 0 (bitand mode 8)) (== n 1) (== 0 (strcmp name "$VAR"))
                    (coco_write_numbervar m b (coco_arg m t 0)))
@@ -4663,11 +4852,12 @@
                          ;; (3.2.0), `a|b' as swipl writes '|'(a,b): they
                          ;; are the two operators in the table that
                          ;; `coco_write_atom' quotes.
-                         (if (== 0 (strcmp name ","))
-                             (coco_sb_putc (aof ob) (cast char (coco-ch ",")))
-                           (if (== 0 (strcmp name "|"))
-                               (coco_sb_putc (aof ob) (cast char (coco-ch "|")))
-                             (coco_write_atom (aof ob) name quoted)))
+                         ;; And the dot of functional notation (5.0.0)
+                         (if (and (== (nth 1 name) (cast char 0))
+                                  (or (== (nth 0 name) (cast char 44))
+                                      (or (== (nth 0 name) (cast char 124)) (== (nth 0 name) (cast char 46)))))
+                             (coco_sb_putc (aof ob) (nth 0 name))
+                           (coco_write_atom (aof ob) name quoted))
                          ;; A SPACE BEFORE THE OPERATOR IS ONE AFTER IT TOO
                          ;; (3.0.0, swipl's TRUE_WITH_SPACE): `+- = b', `+-
                          ;; - 1', where the right side's own gap stands
@@ -4861,6 +5051,45 @@
                        (if (!= 0 (bitand mode 512)) (coco_sb_putc b (cast char 32)))))
             (coco_write_rec m b (coco_arg m t i) kids 999 (+ depth 1)))
           (return (coco_sb_putc b (cast char (coco-ch ")"))))))
+
+  ;;; A DICT, AS swipl WRITES ONE (5.0.0): its tag, whatever it is, at 1200;
+  ;;; each key and value with a colon between, the value at 999 after a space
+  ;;; where it begins with a symbol character or an opening parenthesis --
+  ;;; `x{a: -1,b: (c,d)}' -- and a key that ends in one taking a space before
+  ;;; the colon, `+ :1'; next_argument's space after a comma, a depth limit's
+  ;;; `...' for a part too deep. P where the write asks portray.
+  (weak) (cold)
+  (func coco_write_dict ((coco_machine * m) (coco_strbuf * b) (size_t t)
+                         (int mode) (u32 depth) (int p)) (out int)
+        (let ((int kids . #'(bitand mode 49115)) (size_t n . #'(coco_dict_size m t)))
+          (coco_write_rec m b (coco_arg m t 0) kids 1200 (+ depth 1))
+          (coco_sb_putc b (cast char (coco-ch "{")))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (if (> i 0)
+                (block (coco_sb_putc b (cast char (coco-ch ",")))
+                       (if (!= 0 (bitand mode 512)) (coco_sb_putc b (cast char 32)))))
+            (coco_write_rec m b (+ t (+ (* i 2) 3)) kids 1200 (+ depth 1))
+            (if (coco_needs_gap (coco_sb_last b) 58) (coco_sb_putc b (cast char 32)))
+            (coco_sb_putc b (cast char 58))
+            (let ((coco_strbuf vb) (void * pold . #'(-> m wpfirst)) (int pf . 0) (int raw . 0)
+                  (void * wr0 . nil) (int first . 0))
+              (coco_sb_init (aof vb))
+              (set (-> m wpreb) (cast (void *) b))
+              (set (-> m wbase) 0)
+              (if (== 0 (bitand mode 1)) (block (set wr0 (-> m wraw)) (set (-> m wraw) nil)))
+              (if p (set (-> m wpfirst) nil))
+              (coco_write_rec m (aof vb) (coco_dict_val_at m t i) kids 999 (+ depth 1))
+              (if (== 0 (bitand mode 1))
+                  (block (set raw (== (-> m wraw) (cast (void *) (aof vb)))) (set (-> m wraw) wr0)))
+              (if p (block (set pf (== (-> m wpfirst) (cast (void *) (aof vb)))) (set (-> m wpfirst) pold)))
+              (set first (coco_sb_first (aof vb)))
+              (if (and (and (not pf) (not raw)) (or (coco_needs_gap 58 first) (== first (coco-ch "("))))
+                  (coco_sb_putc b (cast char 32)))
+              (let ((size_t off . #'(-> b len)))
+                (if (!= ($ vb s) nil) (coco_sb_put b ($ vb s)))
+                (if p (coco_write_cut_up m b (aof vb) off)))
+              (coco_sb_free (aof vb))))
+          (return (coco_sb_putc b (cast char (coco-ch "}"))))))
 
   (static) (inline)
   (func coco_write_fun ((coco_machine * m) (coco_strbuf * b) (size_t t)

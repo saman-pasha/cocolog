@@ -618,6 +618,7 @@ message_to_string(Term, Str) :-
     ;   string(Term)      -> Type = string
     ;   rational(Term)    -> Type = rational
     ;   float(Term)       -> Type = float
+    ;   is_dict(Term)     -> Type = dict
     ;   is_list(Term)     -> Type = list
     ;   cyclic_term(Term) -> Type = cyclic
     ;   compound(Term)    -> Type = compound

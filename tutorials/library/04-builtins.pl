@@ -116,9 +116,12 @@ main :-
     msort([foo, 2, "s", f(x), _Var, 1.0], Sorted),
     length(Sorted, SLen),
     must('six terms sort without complaint', SLen, 6),
+    %% a string and an atom are two kinds, and every string comes before every atom
+    set_prolog_flag(double_quotes, string), term_to_atom(Str, '"zebra"'),
+    msort([ape, Str, 7], Mixed), must('a string before an atom', Mixed, [7, Str, ape]),
     compare(Order, 1, 2),
     must('compare/3', Order, <),
-    format("   The order is Var < Number < Atom < String < Compound.~n"),
+    format("   The order is Var < Number < String < Atom < Compound.~n"),
 
     format("~n-- clause/2 and current_predicate/1: a program reading itself~n"),
     assertz(sample(1)), assertz(sample(2)),

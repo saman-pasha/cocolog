@@ -65,6 +65,23 @@ flow_mode(arg, 3, ['+', '+', '?'], semidet).
 flow_mode(arg, 3, ['-', '+', '?'], nondet).
 flow_mode(setarg, 3, ['+', '+', '?'], semidet).
 flow_mode(nb_setarg, 3, ['+', '+', '?'], semidet).
+%% dicts (5.0.0); '.'/3 is what `Dict.Function' calls
+flow_mode(dict_pairs, 3, ['+', '-', '-'], det).
+flow_mode(dict_pairs, 3, ['-', '?', '+'], det).
+flow_mode(dict_create, 3, ['-', '?', '+'], det).
+flow_mode(get_dict, 3, ['+', '+', '-'], semidet).
+flow_mode(get_dict, 3, ['-', '+', '-'], nondet).
+flow_mode(get_dict, 5, ['+', '+', '-', '-', '+'], semidet).
+flow_mode(put_dict, 3, ['+', '+', '-'], det).
+flow_mode(put_dict, 4, ['+', '+', '?', '-'], det).
+flow_mode(del_dict, 4, ['+', '+', '?', '-'], semidet).
+flow_mode(select_dict, 3, ['+', '+', '-'], semidet).
+flow_mode(':<', 2, ['+', '+'], semidet).
+flow_mode('>:<', 2, ['+', '+'], semidet).
+flow_mode(b_set_dict, 3, ['+', '+', '?'], det).
+flow_mode(nb_set_dict, 3, ['+', '+', '?'], det).
+flow_mode(nb_link_dict, 3, ['+', '+', '?'], det).
+flow_mode('.', 3, ['+', '+', '-'], nondet).
 flow_mode('=..', 2, ['+', '-'], det).
 flow_mode('=..', 2, ['-', '+'], det).
 flow_mode(copy_term, 2, ['+', '-'], det).

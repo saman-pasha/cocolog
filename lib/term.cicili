@@ -1383,7 +1383,15 @@
     ;; WHAT A WRITE WITH A BUDGET MAY STILL WRITE (4.9.0, in terms, 0 none):
     ;; counted down where a depth limit is asked, WMAX 0 once it is out
     ;; (`coco_write_some'). Appended.
-    (member size_t     wleft))
+    (member size_t     wleft)
+    ;; DICTS (5.0.0): the id of a dict's name, C'dict', plus one, and the
+    ;; functor of a dot, `$dot'/2, plus one, each learnt where it is first
+    ;; asked (`coco_dict_nid', `coco_dot_fid'); and the key a reader found
+    ;; twice in a dict, a key's cell, for the text of its syntax error
+    ;; (`coco_syntax_id_term'). Appended.
+    (member u64        dict1)
+    (member u64        dot1)
+    (member u64        dupkey))
 
   ;;; A growable character buffer. The writer builds text in one, the state
   ;;; serialiser builds an encoded machine in one, and the Zigurat backends
@@ -1635,6 +1643,26 @@
   (decl) (func coco_name_of ((coco_machine * m) (size_t t)) (out u64))
   (decl) (func coco_arg ((coco_machine * m) (size_t t) (u32 i)) (out size_t))
   (decl) (func coco_is_callable ((coco_machine * m) (size_t t)) (out int))
+
+  ;; ---- dicts (5.0.0; lib/term-walk.cicili) ----
+  ;; a key and its value on the way into a dict: KEY the cell of an atom or of
+  ;; an integer of -2^56 to 2^56 - 1, so that one word is one key
+  (struct coco_dpair
+    (member u64    key)
+    (member size_t val))
+  (decl) (func coco_dict_nid ((coco_machine * m)) (out u64))
+  (decl) (func coco_dot_fid ((coco_machine * m)) (out u64))
+  (decl) (func coco_is_dict ((coco_machine * m) (size_t t)) (out int))
+  (decl) (func coco_is_dot ((coco_machine * m) (size_t t)) (out int))
+  (decl) (func coco_dict_key ((coco_machine * m) (size_t t) (u64 * key)) (out int))
+  (decl) (func coco_dict_key_cmp ((coco_machine * m) (u64 a) (u64 b)) (out int))
+  (decl) (func coco_dict_sort ((coco_machine * m) (coco_dpair * kv) (size_t n) (u64 * dup)) (out int))
+  (decl) (func coco_dict_make ((coco_machine * m) (size_t tag) (const coco_dpair * kv) (size_t n)) (out size_t))
+  (decl) (func coco_dict_size ((coco_machine * m) (size_t t)) (out size_t))
+  (decl) (func coco_dict_key_at ((coco_machine * m) (size_t t) (size_t i)) (out u64))
+  (decl) (func coco_dict_val_at ((coco_machine * m) (size_t t) (size_t i)) (out size_t))
+  (decl) (func coco_dict_find ((coco_machine * m) (size_t t) (u64 key)) (out size_t))
+  (decl) (func coco_dpairs_push ((coco_dpair ** kv) (size_t * n) (size_t * cap) (u64 key) (size_t val)) (out int))
 
   ;; ---- binding and backtracking ----
   (decl) (func coco_bind ((coco_machine * m) (size_t var) (size_t val)))

@@ -630,7 +630,7 @@
   ;;; []/0, as swipl's call([]) does.
   (func coco_bi_callable ((coco_engine * e) (size_t g)) (out int)
         (let ((size_t a . #'(coco_a e g 0)))
-          (if (coco_is_nil (-> e m) a) (return 0))
+          (if (or (coco_is_nil (-> e m) a) (coco_is_dict (-> e m) a)) (return 0))
           (return (coco_is_callable (-> e m) a))))
 
   ;;; A proper list and nothing else: a partial list `[a|X]' is not one, and

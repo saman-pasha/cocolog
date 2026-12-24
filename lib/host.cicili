@@ -451,6 +451,8 @@
                               (block (set (nth (-> q n) (-> q names)) nm)
                                      (set (nth (-> q n) (-> q cells)) (nth i ($ r var_cells)))
                                      (set (-> q n) (+ (-> q n) 1)))))))
+                    ;; functional notation on dicts, as the toplevel's (5.0.0)
+                    (if ($ r dots) (coco_fx_goal (cast (void *) (aof (-> c st))) m g (aof g)))
                     (coco_engine_ask (aof (-> q e)) g)
                     (if (not (host_query_hold q)) (coco_oom m)))
                 (coco_oom m))))

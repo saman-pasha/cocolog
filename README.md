@@ -104,7 +104,7 @@ states in the code why it does not.
   losses in: syntax errors, tabling, strings, ecosystem. See
   [bench/README.md](bench/README.md).
 * **Documentation that runs.** Every tutorial is a program whose claims are
-  `must/3` checks; the suite runs all 138 lessons. A lesson that stops being
+  `must/3` checks; the suite runs all 139 lessons. A lesson that stops being
   true fails and names both answers. The whole tree lints clean, held there by
   `cocolint` and `test/lint.pl`.
 * **One mechanism, not two.** Errors are catchable and carry the raised ball; a
@@ -154,7 +154,7 @@ BSD-2 headers into `lib/swipl/` and read at start-up**, so they need no import:
 `print_message/2` with `message_to_string/2`, `print_message_lines/3`,
 `message_hook/3` and `prolog:message//1`, the kinds, prefixes and error text
 held to swipl 9.0.4. Three more of SWI's, `sort` (`predsort/3`, `locale_sort/2`,
-since 3.76.0), `random` (3.84.0) and `option` (4.10.0), are read at the first call
+since 3.76.0), `random` (3.84.0), `option` (4.10.0) and `dicts` (5.0.0), are read at the first call
 of one of their names, and so are `gensym`, `strings` and `debug` (4.10.0),
 cocolog's files of swipl's clauses. So, since 3.66.0, is a module of cocolog's own that holds a name swipl has built in: a first
 `open/3` loads `library(stream)`, a first `thread_create/2` `library(thread)`.
@@ -177,7 +177,7 @@ wrappers every build uses); `bench/langs.sh` and `bench/concurrency.sh` (the
 benchmarks against CPython, Go, Rust, asyncio and the reference Prolog),
 and `bench/tokens.pl` (what a model spends writing the same programs in
 cocolog and in Python);
-`tutorials/` (138 lessons that run); `test/` (the suite).
+`tutorials/` (139 lessons that run); `test/` (the suite).
 
 ## Solutions to real problems
 
@@ -339,8 +339,8 @@ image and a macOS section are in the long tour. `make EMBED=0` builds the same
 binary without ZiguratIP.
 
 The suite is one cocolog script -- `make test` -- and it ends `red: 0` over
-**82 lines: seven Cicili test binaries (term, syntax, solve, module, state,
-zigurat, shared) and seventy-five Prolog cases**. Cases that need a server,
+**83 lines: seven Cicili test binaries (term, syntax, solve, module, state,
+zigurat, shared) and seventy-six Prolog cases**. Cases that need a server,
 a reference Prolog 9.0.4, raylib, libtensorflow or a CUDA toolkit say `SKIP`
 by name rather than failing, so read the lines and count the SKIPs, not only
 the verdict.

@@ -1,0 +1,471 @@
+;;;; cocolog -- the predicates on dicts
+;;;
+;;; A PIECE OF THE BUILTINS MODULE (5.0.0), emitted by cocolog.cicili after
+;;; builtins-time and before builtins-db; the rows are lib/builtins.cicili's,
+;;; and the term a dict is, lib/term-walk.cicili's (`coco_dict_make').
+;;;
+;;; swipl 9.0.4's pl-dict.c and boot/dicts.pl, held to it by
+;;; test/files/dict_preds.pl and dict_dot.pl:
+;;;
+;;;     is_dict(@T), is_dict(@T, -Tag)
+;;;     dict_pairs(?Dict, ?Tag, ?Pairs), dict_create(-Dict, +Tag, +Data)
+;;;     get_dict(?Key, +Dict, -V), get_dict(+Key, +Dict, -V, -New, +NewV)
+;;;     put_dict(+New, +Dict, -D2), put_dict(+Key, +Dict, +V, -D2)
+;;;     del_dict(+Key, +Dict, ?V, -D2)
+;;;     select_dict(+Select, +From, -Rest), +Select :< +From, ?D1 >:< ?D2
+;;;     b_set_dict(+Key, !Dict, +V), nb_set_dict(+Key, !Dict, +V),
+;;;     nb_link_dict(+Key, !Dict, +V)
+;;;     '.'(+Dict, +Function, -V)        what `Dict.Function' is a call of
+;;;
+;;; WHAT IS NOT SWIPL'S (COMPAT.md): get_dict/3 gives an unbound key's
+;;; answers in the standard order of the keys, where swipl's follow its
+;;; atoms' handles.
+
+(generic impl-builtins-dict
+  ()
+
+  ;;; WHERE AN ERROR IS NAMED: by the goal in flight and its row, NM null, or
+  ;;; as swipl's predicate NM/AR of the system does for one that runs inside
+  ;;; another -- '.'/3's lookup, a list taken for a dict
+  (static)
+  (func coco_d_raise ((coco_engine * e) (size_t formal) (const char * nm) (u32 ar)) (out int)
+        (if (== nm nil) (return (coco_m_raise e formal)))
+        (return (coco_m_raise_pi e formal "system" nm ar)))
+
+  (static)
+  (func coco_d_type ((coco_engine * e) (const char * type) (size_t t) (const char * nm) (u32 ar)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)))
+          (if (coco_m_is_var e t)
+              (return (coco_d_raise e (coco_new_atom m "instantiation_error") nm ar)))
+          (return (coco_d_raise e (coco_make2 m "type_error" (coco_new_atom m type) (coco_deref m t)) nm ar))))
+
+  ;;; T a dict, dereferenced at *D: 1, or 0 and *RC the raise's answer,
+  ;;; type_error(TYPE, T)
+  (static)
+  (func coco_d_is ((coco_engine * e) (size_t t) (const char * type) (size_t * d) (int * rc)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)))
+          (set (cof d) (coco_deref m t))
+          (if (coco_is_dict m (cof d)) (return 1))
+          (set (cof rc) (coco_d_type e type t nil 0))
+          (return 0)))
+
+  ;;; T a key at *KEY: 1, or 0 and *RC type_error('dict-key', T)'s
+  (static)
+  (func coco_d_key ((coco_engine * e) (size_t t) (u64 * key) (int * rc) (const char * nm) (u32 ar)) (out int)
+        (if (coco_dict_key (coco_m_machine e) t key) (return 1))
+        (set (cof rc) (coco_d_type e "dict-key" t nm ar))
+        (return 0))
+
+  ;;; one element of a dict's data: Key-Value, and where HOW is 1 Key=Value,
+  ;;; Key:Value and Key(Value) as well
+  (static)
+  (func coco_d_pair ((coco_engine * e) (size_t x) (int how) (u64 * key) (size_t * val) (int * rc)
+                     (const char * nm) (u32 ar)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (u32 n . 0) (const char * f . nil))
+          (set x (coco_deref m x))
+          (if (coco-tag-is FUN (nth x (-> m heap)))
+              (block (set n (coco_arity m x)) (set f (coco_atom_name m (coco_name_of m x)))))
+          (if (and (== n 2) (or (== 0 (strcmp f "-"))
+                                (and how (or (== 0 (strcmp f "=")) (== 0 (strcmp f ":"))))))
+              (block (set (cof val) (coco_arg m x 1))
+                     (return (coco_d_key e (coco_arg m x 0) key rc nm ar))))
+          (if (and how (== n 1))
+              (block (set (cof key) (coco-cell ATOM (coco_name_of m x)))
+                     (set (cof val) (coco_arg m x 0))
+                     (return 1)))
+          (set (cof rc) (coco_d_type e (? how "key-value" "pair") x nm ar))
+          (return 0)))
+
+  ;;; T, a dict or a list of pairs (`coco_d_pair''s HOW), AS A DICT at *D, a
+  ;;; list's under TAG: 1, or 0 with the raise's answer at *RC --
+  ;;; type_error('dict-data', T) where it is neither, type_error(list, T) of a
+  ;;; partial or an improper one, duplicate_key(K)
+  (static)
+  (func coco_d_data ((coco_engine * e) (size_t t) (size_t tag) (int how) (size_t * d) (int * rc)
+                     (const char * nm) (u32 ar)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t l . 0) (coco_dpair * kv . nil)
+              (size_t n . 0) (size_t cap . 0) (u64 dup . 0) (size_t budget . #'(-> m heap_len)) (int s . 0))
+          (set t (coco_deref m t))
+          (if (coco_is_dict m t) (block (set (cof d) t) (return 1)))
+          (if (not (or (coco_is_nil m t) (coco_is_cons m t)))
+              (block (set (cof rc) (coco_d_type e "dict-data" t nm ar)) (return 0)))
+          (set l t)
+          (while (and (coco_is_cons m l) (> budget 0))
+            (let ((u64 key . 0) (size_t val . 0))
+              (if (not (coco_d_pair e (coco_arg m l 0) how (aof key) (aof val) rc nm ar))
+                  (block (free kv) (return 0)))
+              (if (not (coco_dpairs_push (aof kv) (aof n) (aof cap) key val))
+                  (block (free kv) (set (cof rc) (coco_mem_error e)) (return 0))))
+            (set budget (- budget 1))
+            (set l (coco_deref m (coco_arg m l 1))))
+          (if (not (coco_is_nil m l))
+              (block (free kv)
+                     (set (cof rc) (coco_d_raise e (coco_make2 m "type_error" (coco_new_atom m "list") t) nm ar))
+                     (return 0)))
+          (set s (coco_dict_sort m kv n (aof dup)))
+          (if (== s 1) (set (cof d) (coco_dict_make m tag kv n)))
+          (free kv)
+          (if (or (< s 0) (-> m oom)) (block (set (cof rc) (coco_mem_error e)) (return 0)))
+          (if (== s 0)
+              (block (set (cof rc) (coco_d_raise e (coco_make1 m "duplicate_key" (coco_push m dup)) nm ar))
+                     (return 0)))
+          (return 1)))
+
+  ;;; existence_error(key, KEY, D)
+  (static)
+  (func coco_d_no_key ((coco_engine * e) (u64 key) (size_t d) (const char * nm) (u32 ar)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t xs [3]))
+          (set (nth 0 xs) (coco_new_atom m "key"))
+          (set (nth 1 xs) (coco_push m key))
+          (set (nth 2 xs) d)
+          (return (coco_d_raise e (coco_make m "existence_error" 3 xs) nm ar))))
+
+  ;;; D with KEY's value VAL, put in its place or in place of the one there
+  (static)
+  (func coco_d_with ((coco_machine * m) (size_t d) (u64 key) (size_t val)) (out size_t)
+        (let ((size_t n . #'(coco_dict_size m d)) (size_t at . #'(coco_dict_find m d key)) (size_t w . 0)
+              (coco_dpair * kv . #'(cast (coco_dpair *) (malloc (* (+ n 1) (sizeof coco_dpair)))))
+              (int in . #'(? (!= at 0) 1 0)) (size_t r . 0))
+          (if (== kv nil) (block (coco_oom m) (return d)))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (let ((u64 k . #'(coco_dict_key_at m d i)))
+              (if (and (not in) (< (coco_dict_key_cmp m key k) 0))
+                  (block (set ($ (nth w kv) key) key) (set ($ (nth w kv) val) val) (++ w) (set in 1)))
+              (set ($ (nth w kv) key) k)
+              (set ($ (nth w kv) val) (? (== (+ i 1) at) val (coco_dict_val_at m d i)))
+              (++ w)))
+          (if (not in) (block (set ($ (nth w kv) key) key) (set ($ (nth w kv) val) val) (++ w)))
+          (set r (coco_dict_make m (coco_arg m d 0) kv w))
+          (free kv)
+          (return r)))
+
+  (func coco_b_is_dict ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)))
+          (return (coco_is_dict m (coco_deref m (coco_m_arg e g 0))))))
+  (func coco_b_is_dict2 ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . #'(coco_deref m (coco_m_arg e g 0))))
+          (if (not (coco_is_dict m d)) (return 0))
+          (return (coco_m_unify e (coco_m_arg e g 1) (coco_arg m d 0)))))
+
+  ;;; '$dict_list'(+Dict, -Pairs): Key-Value of each, in the keys' order
+  (static)
+  (func coco_d_pairs ((coco_machine * m) (size_t d)) (out size_t)
+        (let ((size_t l . #'(coco_new_nil m)))
+          (for ((size_t i . #'(coco_dict_size m d))) (> i 0) ((-- i))
+            (set l (coco_cons m (coco_make2 m "-" (coco_push m (coco_dict_key_at m d (- i 1)))
+                                            (coco_dict_val_at m d (- i 1))) l)))
+          (return l)))
+  (func coco_b_dict_list ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . 0) (int rc . 0))
+          (if (not (coco_d_is e (coco_m_arg e g 0) "dict" (aof d) (aof rc))) (return rc))
+          (return (coco_m_unify e (coco_m_arg e g 1) (coco_d_pairs m d)))))
+
+  (func coco_b_dict_pairs ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . 0) (int rc . 0))
+          (if (not (coco_m_is_var e (coco_m_arg e g 0)))
+              (block
+                (if (not (coco_d_is e (coco_m_arg e g 0) "dict-data" (aof d) (aof rc))) (return rc))
+                (if (not (coco_m_unify e (coco_m_arg e g 1) (coco_arg m d 0))) (return 0))
+                (return (coco_m_unify e (coco_m_arg e g 2) (coco_d_pairs m d)))))
+          (if (not (coco_d_data e (coco_m_arg e g 2) (coco_m_arg e g 1) 0 (aof d) (aof rc) nil 0)) (return rc))
+          (return (coco_m_unify e (coco_m_arg e g 0) d))))
+
+  (func coco_b_dict_create ((coco_engine * e) (size_t g)) (out int)
+        (let ((size_t d . 0) (int rc . 0))
+          (if (not (coco_d_data e (coco_m_arg e g 2) (coco_m_arg e g 1) 1 (aof d) (aof rc) nil 0)) (return rc))
+          (return (coco_m_unify e (coco_m_arg e g 0) d))))
+
+  ;;; get_dict/3 of a key given; one unbound is declined to the clause of the
+  ;;; Prolog half, which walks '$dict_list'/2's pairs
+  (func coco_b_get_dict ((coco_engine * e) (size_t g) (int * found)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . 0) (int rc . 0) (u64 key . 0) (size_t at . 0))
+          (if (not (coco_d_is e (coco_m_arg e g 1) "dict" (aof d) (aof rc))) (return rc))
+          (if (coco_m_is_var e (coco_m_arg e g 0))
+              (block (coco_m_decline e) (set (cof found) 0) (return 0)))
+          (if (not (coco_d_key e (coco_m_arg e g 0) (aof key) (aof rc) nil 0)) (return rc))
+          (set at (coco_dict_find m d key))
+          (if (== at 0) (return 0))
+          (return (coco_m_unify e (coco_m_arg e g 2) (coco_dict_val_at m d (- at 1))))))
+
+  ;;; get_dict(+Key, +Dict, -V, -NewDict, +NewV)
+  (func coco_b_get_dict5 ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . 0) (int rc . 0) (u64 key . 0) (size_t at . 0)
+              (size_t r . 0))
+          (if (not (coco_d_is e (coco_m_arg e g 1) "dict-data" (aof d) (aof rc))) (return rc))
+          (if (not (coco_d_key e (coco_m_arg e g 0) (aof key) (aof rc) nil 0)) (return rc))
+          (set at (coco_dict_find m d key))
+          (if (== at 0) (return 0))
+          (if (not (coco_m_unify e (coco_m_arg e g 2) (coco_dict_val_at m d (- at 1)))) (return 0))
+          (set r (coco_d_with m d key (coco_m_arg e g 4)))
+          (if (-> m oom) (return (coco_mem_error e)))
+          (return (coco_m_unify e (coco_m_arg e g 3) r))))
+
+  (func coco_b_put_dict4 ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . 0) (int rc . 0) (u64 key . 0) (size_t r . 0))
+          (if (not (coco_d_is e (coco_m_arg e g 1) "dict-data" (aof d) (aof rc))) (return rc))
+          (if (not (coco_d_key e (coco_m_arg e g 0) (aof key) (aof rc) nil 0)) (return rc))
+          (set r (coco_d_with m d key (coco_m_arg e g 2)))
+          (if (-> m oom) (return (coco_mem_error e)))
+          (return (coco_m_unify e (coco_m_arg e g 3) r))))
+
+  ;;; put_dict(+New, +Dict, -D2): the two walked at once, New's value where
+  ;;; both have a key
+  (func coco_b_put_dict ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t a . 0) (size_t d . 0) (int rc . 0)
+              (size_t na . 0) (size_t nd . 0) (size_t i . 0) (size_t j . 0) (size_t w . 0) (size_t r . 0)
+              (coco_dpair * kv . nil))
+          (if (not (coco_d_is e (coco_m_arg e g 1) "dict-data" (aof d) (aof rc))) (return rc))
+          (if (not (coco_d_data e (coco_m_arg e g 0) (coco_arg m d 0) 1 (aof a) (aof rc) nil 0)) (return rc))
+          (set na (coco_dict_size m a))
+          (set nd (coco_dict_size m d))
+          (set kv (cast (coco_dpair *) (malloc (* (+ (+ na nd) 1) (sizeof coco_dpair)))))
+          (if (== kv nil) (return (coco_mem_error e)))
+          (while (or (< i na) (< j nd))
+            (let ((int c . #'(? (>= i na) 1 (? (>= j nd) -1
+                                              (coco_dict_key_cmp m (coco_dict_key_at m a i) (coco_dict_key_at m d j))))))
+              (if (<= c 0)
+                  (block (set ($ (nth w kv) key) (coco_dict_key_at m a i))
+                         (set ($ (nth w kv) val) (coco_dict_val_at m a i)) (++ i))
+                (block (set ($ (nth w kv) key) (coco_dict_key_at m d j))
+                       (set ($ (nth w kv) val) (coco_dict_val_at m d j))))
+              (if (>= c 0) (++ j))
+              (++ w)))
+          (set r (coco_dict_make m (coco_arg m d 0) kv w))
+          (free kv)
+          (if (-> m oom) (return (coco_mem_error e)))
+          (return (coco_m_unify e (coco_m_arg e g 2) r))))
+
+  ;;; D's pairs but the ones whose place FL marks, under TAG
+  (static)
+  (func coco_d_rest ((coco_machine * m) (size_t d) (size_t tag) (const char * fl) (size_t * out)) (out int)
+        (let ((size_t n . #'(coco_dict_size m d)) (size_t w . 0)
+              (coco_dpair * kv . #'(cast (coco_dpair *) (malloc (* (+ n 1) (sizeof coco_dpair))))))
+          (if (== kv nil) (return 0))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (if (== (nth i fl) (cast char 0))
+                (block (set ($ (nth w kv) key) (coco_dict_key_at m d i))
+                       (set ($ (nth w kv) val) (coco_dict_val_at m d i))
+                       (++ w))))
+          (set (cof out) (coco_dict_make m tag kv w))
+          (free kv)
+          (return (not (-> m oom)))))
+
+  (func coco_b_del_dict ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . 0) (int rc . 0) (u64 key . 0) (size_t at . 0)
+              (size_t r . 0) (char * fl . nil) (int ok . 0))
+          (if (not (coco_d_is e (coco_m_arg e g 1) "dict-data" (aof d) (aof rc))) (return rc))
+          (if (not (coco_d_key e (coco_m_arg e g 0) (aof key) (aof rc) nil 0)) (return rc))
+          (set at (coco_dict_find m d key))
+          (if (== at 0) (return 0))
+          (if (not (coco_m_unify e (coco_m_arg e g 2) (coco_dict_val_at m d (- at 1)))) (return 0))
+          (set fl (cast (char *) (calloc (+ (coco_dict_size m d) 1) 1)))
+          (if (== fl nil) (return (coco_mem_error e)))
+          (set (nth (- at 1) fl) (cast char 1))
+          (set ok (coco_d_rest m d (coco_arg m d 0) fl (aof r)))
+          (free fl)
+          (if (not ok) (return (coco_mem_error e)))
+          (return (coco_m_unify e (coco_m_arg e g 3) r))))
+
+  ;;; S's keys all in F and their values unified, the tags too; F's places
+  ;;; taken marked in FL where it is not null
+  (static)
+  (func coco_d_select ((coco_engine * e) (size_t s) (size_t f) (char * fl)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t n . #'(coco_dict_size m s)))
+          (if (not (coco_m_unify e (coco_arg m s 0) (coco_arg m f 0))) (return 0))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (let ((size_t at . #'(coco_dict_find m f (coco_dict_key_at m s i))))
+              (if (== at 0) (return 0))
+              (if (not (coco_m_unify e (coco_dict_val_at m s i) (coco_dict_val_at m f (- at 1)))) (return 0))
+              (if (!= fl nil) (set (nth (- at 1) fl) (cast char 1)))))
+          (return 1)))
+
+  (func coco_b_select_dict ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t s . 0) (size_t f . 0) (int rc . 0)
+              (size_t r . 0) (char * fl . nil) (int ok . 0))
+          (if (not (coco_d_is e (coco_m_arg e g 0) "dict-data" (aof s) (aof rc))) (return rc))
+          (if (not (coco_d_is e (coco_m_arg e g 1) "dict-data" (aof f) (aof rc))) (return rc))
+          (set fl (cast (char *) (calloc (+ (coco_dict_size m f) 1) 1)))
+          (if (== fl nil) (return (coco_mem_error e)))
+          (set ok (coco_d_select e s f fl))
+          (if (== ok 1) (set ok (? (coco_d_rest m f (coco_new_var m) fl (aof r)) 1 -1)))
+          (free fl)
+          (if (< ok 0) (return (coco_mem_error e)))
+          (if (== ok 0) (return 0))
+          (return (coco_m_unify e (coco_m_arg e g 2) r))))
+
+  (func coco_b_dict_sub ((coco_engine * e) (size_t g)) (out int)
+        (let ((size_t s . 0) (size_t f . 0) (int rc . 0))
+          (if (not (coco_d_is e (coco_m_arg e g 0) "dict-data" (aof s) (aof rc))) (return rc))
+          (if (not (coco_d_is e (coco_m_arg e g 1) "dict-data" (aof f) (aof rc))) (return rc))
+          (return (coco_d_select e s f nil))))
+
+  ;;; `D1 >:< D2': the tags, and the values of the keys both have
+  (func coco_b_dict_punify ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t a . 0) (size_t b . 0) (int rc . 0)
+              (size_t na . 0) (size_t nb . 0) (size_t i . 0) (size_t j . 0))
+          (if (not (coco_d_is e (coco_m_arg e g 0) "dict-data" (aof a) (aof rc))) (return rc))
+          (if (not (coco_d_is e (coco_m_arg e g 1) "dict-data" (aof b) (aof rc))) (return rc))
+          (if (not (coco_m_unify e (coco_arg m a 0) (coco_arg m b 0))) (return 0))
+          (set na (coco_dict_size m a))
+          (set nb (coco_dict_size m b))
+          (while (and (< i na) (< j nb))
+            (let ((int c . #'(coco_dict_key_cmp m (coco_dict_key_at m a i) (coco_dict_key_at m b j))))
+              (if (== c 0)
+                  (block (if (not (coco_m_unify e (coco_dict_val_at m a i) (coco_dict_val_at m b j))) (return 0))
+                         (++ i) (++ j))
+                (if (< c 0) (++ i) (++ j)))))
+          (return 1)))
+
+  ;;; the value's own cell written: b_set_dict/3 as setarg/3 writes an
+  ;;; argument, undone on backtracking, nb_set_dict/3 and nb_link_dict/3 as
+  ;;; nb_setarg/3 and nb_linkarg/3 do
+  (static)
+  (func coco_d_set ((coco_engine * e) (size_t g) (int how)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . 0) (int rc . 0) (u64 key . 0) (size_t at . 0))
+          (if (not (coco_d_is e (coco_m_arg e g 1) "dict" (aof d) (aof rc))) (return rc))
+          (if (not (coco_d_key e (coco_m_arg e g 0) (aof key) (aof rc) nil 0)) (return rc))
+          (set at (coco_dict_find m d key))
+          (if (== at 0) (return (coco_d_no_key e key d nil 0)))
+          (if (== how 0) (return (coco_setarg_at e (coco_dict_val_at m d (- at 1)) (coco_m_arg e g 2))))
+          (return (coco_nb_setarg_at e (coco_dict_val_at m d (- at 1)) (coco_m_arg e g 2) (== how 2)))))
+  (func coco_b_b_set_dict ((coco_engine * e) (size_t g)) (out int) (return (coco_d_set e g 0)))
+  (func coco_b_nb_set_dict ((coco_engine * e) (size_t g)) (out int) (return (coco_d_set e g 1)))
+  (func coco_b_nb_link_dict ((coco_engine * e) (size_t g)) (out int) (return (coco_d_set e g 2)))
+
+  ;;; ---- '.'/3 ---------------------------------------------------------------
+  ;;;
+  ;;; `X = D.key', the common call: a dict and a key given are answered here,
+  ;;; a key it has not got existence_error(key, K, D) as swipl's
+  ;;; '$get_dict_ex'/3 names it. Anything else is declined to the clause,
+  ;;;
+  ;;;     '.'(D, F, V) :- '$dot'(D, F, V, G), call(G).
+  (func coco_b_dot ((coco_engine * e) (size_t g) (int * found)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . #'(coco_deref m (coco_m_arg e g 0)))
+              (u64 key . 0) (size_t at . 0))
+          (if (not (and (coco_is_dict m d) (coco_dict_key m (coco_m_arg e g 1) (aof key))))
+              (block (coco_m_decline e) (set (cof found) 0) (return 0)))
+          (set at (coco_dict_find m d key))
+          (if (== at 0) (return (coco_d_no_key e key d "$get_dict_ex" 3)))
+          (return (coco_m_unify e (coco_m_arg e g 2) (coco_dict_val_at m d (- at 1))))))
+
+  ;;; the goal that takes PATH, `a/b/c' or one key, out of D into V:
+  ;;; get_dict/3's, one a step, which say what is wrong with a step
+  (static)
+  (func coco_d_get_path ((coco_machine * m) (size_t path) (size_t d) (size_t v)) (out size_t)
+        (let ((size_t g . 0) (size_t xs [3]))
+          (set path (coco_deref m path))
+          (while (coco_is_compound2 m path "/")
+            (let ((size_t mid . #'(coco_new_var m)) (size_t last . 0))
+              (set (nth 0 xs) (coco_arg m path 1))
+              (set (nth 1 xs) mid)
+              (set (nth 2 xs) v)
+              (set last (coco_make m "get_dict" 3 xs))
+              (set g (? (== g 0) last (coco_make2 m "," last g)))
+              (set v mid)
+              (set path (coco_deref m (coco_arg m path 0)))))
+          (set (nth 0 xs) path)
+          (set (nth 1 xs) d)
+          (set (nth 2 xs) v)
+          (let ((size_t first . #'(coco_make m "get_dict" 3 xs)))
+            (return (? (== g 0) first (coco_make2 m "," first g))))))
+
+  ;;; D with VAL at PATH, each step on the way the dict that is there, or a new
+  ;;; one, `_{}', where there is none or it is no dict; 0 with a raise's answer
+  ;;; at *RC
+  (static)
+  (func coco_d_put_path ((coco_engine * e) (size_t d) (size_t path) (size_t val) (int * rc)) (out size_t)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (u64 key . 0) (size_t at . 0) (size_t sub . 0))
+          (set path (coco_deref m path))
+          (if (coco_is_compound2 m path "/")
+              ;; a/b/c is (a/b)/c: c into what a/b holds, that back at a/b
+              (let ((size_t up . #'(coco_deref m (coco_arg m path 0))) (size_t x . up) (size_t in . d) (int here . 1))
+                (if (not (coco_d_key e (coco_arg m path 1) (aof key) rc nil 0)) (return 0))
+                ;; the dict a/b names, where there is one
+                (let ((size_t * ks . nil) (size_t n . 0) (size_t cap . 0) (int ok . 1))
+                  (while (coco_is_compound2 m x "/")
+                    (if (not (coco_cells_push (aof ks) (aof n) (aof cap) (coco_arg m x 1))) (set ok 0))
+                    (set x (coco_deref m (coco_arg m x 0))))
+                  (if (not (coco_cells_push (aof ks) (aof n) (aof cap) x)) (set ok 0))
+                  (while (and ok (and here (> n 0)))
+                    (let ((u64 k . 0))
+                      (set n (- n 1))
+                      (if (not (coco_d_key e (nth n ks) (aof k) rc nil 0)) (block (free ks) (return 0)))
+                      (set at (coco_dict_find m in k))
+                      (if (== at 0) (set here 0)
+                        (block (set in (coco_deref m (coco_dict_val_at m in (- at 1))))
+                               (if (not (coco_is_dict m in)) (set here 0))))))
+                  (free ks)
+                  (if (not ok) (block (set (cof rc) (coco_mem_error e)) (return 0))))
+                (set sub (? here in (coco_dict_make m (coco_new_var m) nil 0)))
+                (return (coco_d_put_path e d up (coco_d_with m sub key val) rc))))
+          (if (not (coco_d_key e path (aof key) rc nil 0)) (return 0))
+          (return (coco_d_with m d key val))))
+
+  ;;; '$dot'(+D, +F, -V, -Goal): what is left to call for `V = D.F', where
+  ;;; coco_b_dot has not answered. D a dict: get(K) and get(K, Default), K a
+  ;;; key or a path a/b; put(New) and put(K, Val); a key unbound; any other
+  ;;; function the program's, Tag:F with D and V after its arguments. A list
+  ;;; of pairs is taken for a dict where F is a key. Anything else is
+  ;;; type_error(dict, D), its context unbound, as swipl's is
+  (func coco_b_dot4 ((coco_engine * e) (size_t g)) (out int)
+        (let ((coco_machine * m . #'(coco_m_machine e)) (size_t d . #'(coco_deref m (coco_m_arg e g 0)))
+              (size_t f . #'(coco_deref m (coco_m_arg e g 1))) (size_t v . #'(coco_m_arg e g 2)) (size_t goal . 0)
+              (int rc . 0) (u32 n . 0) (const char * nm . "") (int own . #'(coco_is_dict m d)) (u64 key . 0) (size_t at . 0)
+              (size_t len . 0))
+          (if (coco-tag-is FUN (nth f (-> m heap)))
+              (block (set n (coco_arity m f)) (set nm (coco_atom_name m (coco_name_of m f)))))
+          (if (not own)
+              (block
+                (if (not (coco_m_list_length e d (aof len)))
+                    (return (coco_d_type e "dict" d nil 0)))
+                (if (not (or (not (coco-tag-is FUN (nth f (-> m heap))))
+                             (or (and (== 0 (strcmp nm "get")) (or (== n 1) (== n 2)))
+                                 (and (== 0 (strcmp nm "put")) (or (== n 1) (== n 2))))))
+                    (return (coco_d_type e "atom" f nil 0)))
+                (if (not (coco_d_data e d (coco_new_var m) 1 (aof d) (aof rc) "dict_create" 3)) (return rc))
+                ;; swipl looks a function up in it as a key, and finds none
+                (if (coco-tag-is FUN (nth f (-> m heap))) (return 0))
+                (if (coco_dict_key m f (aof key))
+                    (block (set at (coco_dict_find m d key))
+                           (if (== at 0) (return (coco_d_no_key e key d "$get_dict_ex" 3)))
+                           (if (not (coco_m_unify e v (coco_dict_val_at m d (- at 1)))) (return 0))
+                           (return (coco_m_unify e (coco_m_arg e g 3) (coco_new_atom m "true")))))))
+          (cond
+            ((not (coco-tag-is FUN (nth f (-> m heap))))
+             ;; a key unbound walks them; a string or a float is no key
+             (if (not (coco_m_is_var e f)) (return (coco_d_type e "dict-key" f "$get_dict_ex" 3)))
+             (set goal (coco_d_get_path m f d v)))
+            ((and (== n 1) (== 0 (strcmp nm "get")))
+             (set goal (coco_d_get_path m (coco_arg m f 0) d v)))
+            ((and (== n 2) (== 0 (strcmp nm "get")))
+             (let ((size_t v0 . #'(coco_new_var m)))
+               (set goal (coco_make2 m ";"
+                                     (coco_make2 m "*->" (coco_d_get_path m (coco_arg m f 0) d v0) (coco_make2 m "=" v v0))
+                                     (coco_make2 m "=" v (coco_arg m f 1))))))
+            ((and (== n 1) (== 0 (strcmp nm "put")))
+             (let ((size_t xs [3]))
+               (set (nth 0 xs) (coco_arg m f 0)) (set (nth 1 xs) d) (set (nth 2 xs) v)
+               (set goal (coco_make m "put_dict" 3 xs))))
+            ((and (== n 2) (== 0 (strcmp nm "put")))
+             (if (coco_is_compound2 m (coco_deref m (coco_arg m f 0)) "/")
+                 (let ((size_t r . #'(coco_d_put_path e d (coco_arg m f 0) (coco_arg m f 1) (aof rc))))
+                   (if (== r 0) (return rc))
+                   (if (-> m oom) (return (coco_mem_error e)))
+                   (if (not (coco_m_unify e v r)) (return 0))
+                   (set goal (coco_new_atom m "true")))
+               (let ((size_t xs [4]))
+                 (if (coco_m_is_var e (coco_arg m f 0)) (return (coco_m_instantiation_error e)))
+                 (set (nth 0 xs) (coco_arg m f 0)) (set (nth 1 xs) d) (set (nth 2 xs) (coco_arg m f 1)) (set (nth 3 xs) v)
+                 (set goal (coco_make m "put_dict" 4 xs)))))
+            (#t
+             (let ((size_t * xs . #'(cast (size_t *) (malloc (* (+ (cast size_t n) 2) (sizeof size_t))))))
+               (if (== xs nil) (return (coco_mem_error e)))
+               (for ((u32 i . 0)) (< i n) ((++ i)) (set (nth (cast size_t i) xs) (coco_arg m f i)))
+               (set (nth (cast size_t n) xs) d)
+               (set (nth (+ (cast size_t n) 1) xs) v)
+               (set goal (coco_make2 m ":" (coco_arg m d 0)
+                                     (coco_make_f m (coco_functor_id m (coco_name_of m f) (+ n 2)) (+ n 2) xs)))
+               (free xs))))
+          (return (coco_m_unify e (coco_m_arg e g 3) goal))))
+
+  ) ; impl-builtins-dict

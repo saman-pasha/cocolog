@@ -3664,6 +3664,25 @@
               (int sw . #'(coco_swipl_props name arity (aof imp) (aof impl) (aof spec))))
           (return (? sw spec nil))))
 
+  ;;; THE GOAL ARGUMENTS OF NID/N AS A CLAUSE'S DOTS SEE THEM (5.0.0,
+  ;;; `coco_fxspec_install'): the program's own declaration, or the table's
+  ;;; where user sees the predicate -- a system one, or a library's the
+  ;;; program imported, as swipl's expansion loads no library to ask; null
+  ;;; for none
+  (func coco_b_fx_spec ((void * vst) (coco_machine * m) (u64 nid) (u32 n)) (out const char *)
+        (let ((coco_store * st . #'(cast (coco_store *) vst)) (size_t pi . 0) (int imp . 0)
+              (const char * nm . #'(coco_atom_name m nid)) (const char * home . nil))
+          (if (!= st nil)
+              (block
+                (set pi (coco_pred_find st nid n))
+                (if (and (< pi (-> st npreds)) (!= ($ (coco-pred-at (-> st predp) pi) pmeta) nil))
+                    (return ($ (coco-pred-at (-> st predp) pi) pmeta)))))
+          (set home (coco_b_lib_home nm n nil (aof imp)))
+          (if (== home nil) (return nil))
+          (if (or imp (== 0 (strcmp home "system")) (== (nth 0 home) (cast char 36)))
+              (return (coco_b_lib_spec nm n)))
+          (return nil)))
+
   ;; the same, the table's lock held around it: predicate_property/2's
   (static)
   (func coco_imp_has_locked ((const char * mod) (const char * name) (u32 arity)) (out int)

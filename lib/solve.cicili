@@ -643,6 +643,8 @@
     ("current_prolog_flag" 2) ("set_prolog_flag" 2) ("create_prolog_flag" 3) ("op" 3)
     ("msort" 2) ("sort" 2) ("sort" 4)
     ("plus" 3) ("succ" 2) ("tab" 1) ("halt" 1) ("statistics" 2)
+    ("dict_pairs" 3) ("dict_create" 3) ("get_dict" 3) ("get_dict" 5) ("put_dict" 3) ("put_dict" 4)
+    ("del_dict" 4) ("select_dict" 3) (":<" 2) (">:<" 2) ("b_set_dict" 3) ("nb_set_dict" 3) ("nb_link_dict" 3)
     ("divmod" 4) ("nth_integer_root_and_remainder" 4) ("float_class" 2) ("float_parts" 4)
     ("bounded_number" 3)
     ("set_random" 1) ("random_property" 1) ("rational" 3)
@@ -852,6 +854,8 @@
     ("domain_error" 2 "error") ("instantiation_error" 1 "error")
     ;; must_be/2's table and its helpers (3.29.0), by swipl's names
     ("has_type" 2 "error") ("$is_not" 2 "error" "is_not")
+    ;; a function of a dict's that nothing defines (5.0.0)
+    ("." 3 "$dicts" "eval_dict_function" 4)
     ("existence_error" 2 "error") ("uninstantiation_error" 1 "error")
     ("$not_a_list" 2 "error" "not_a_list") ("$element_is_not" 2 "error" "element_is_not")
     ("$element_types" 2 "error" "element_types") ("$element_types_" 2 "error" "element_types_")
@@ -1842,6 +1846,12 @@
   ;;; nb_setarg/3 wrote into, which `coco_gcache_pin' asks after: cell A)
   (decl) (func coco_heap_freeze ((coco_engine * e) (size_t from)))
   (decl) (func coco_gcache_pin ((coco_engine * e) (size_t a)))
+  ;;; the argument cell A of a compound written, V's: setarg/3's way, undone on
+  ;;; backtracking, and nb_setarg/3's, V linked and not copied where LINK says
+  ;;; (5.0.0: a dict's value cell as well, lib/builtins-dict.cicili). The
+  ;;; builtin's answer
+  (decl) (func coco_setarg_at ((coco_engine * e) (size_t a) (size_t v)) (out int))
+  (decl) (func coco_nb_setarg_at ((coco_engine * e) (size_t a) (size_t v) (int link)) (out int))
 
   ;;; A NESTED ENGINE COLLECTS A REGION WORTH IT (1.9.4). A builtin about to
   ;;; run a nested engine raises the machine's threshold to its heap mark

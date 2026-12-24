@@ -263,6 +263,7 @@
   (import "./lib/builtins-format.cicili")
   ;; stamp_date_time/3, date_time_stamp/2 and format_time/3,4 (3.77.0)
   (import "./lib/builtins-time.cicili")
+  (import "./lib/builtins-dict.cicili")
   (import "./lib/builtins-db.cicili")
   ;; the names cocolog's own modules are loaded for on a first call, a
   ;; table library.cicili's autoload reads (3.66.0)
@@ -289,7 +290,8 @@
   (decl-files)  (impl-files)
   (decl-lists)  (impl-lists)
   (decl-apply)  (impl-apply)
-  (decl-builtins) (impl-builtins) (impl-builtins-format) (impl-builtins-time) (impl-builtins-db)
+  (decl-builtins) (impl-builtins) (impl-builtins-format) (impl-builtins-time)
+                  (impl-builtins-dict) (impl-builtins-db)
   ;; the library loader sits above the module layer it registers into
   (decl-library) (impl-library)
   ;; ...and the half that needs an engine comes after there is one
@@ -502,7 +504,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.10.0"))
+  (func coco_version_text () (out const char *) (return "5.0.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -1048,13 +1050,23 @@
   ;;; THE COMMAND LINE'S GOAL ASKED OF E (4.0.0): read under double_quotes,
   ;;; as a text somebody typed -- or, under `--canonical', as one a program
   ;;; wrote, a "..." in it a string (`coco_read_canonical'), as
-  ;;; library(distribute)'s and library(kbs)' goals come
-  (func host_ask ((coco_engine * e) (const char * goal)) (out int)
-        (let ((coco_machine * m . #'(-> e m)) (int dq . #'($ (cof (-> e m)) double_quotes)) (int ok . 0))
+  ;;; library(distribute)'s and library(kbs)' goals come. A dot of functional
+  ;;; notation in a goal somebody typed is a call of '.'/3 before the goal it
+  ;;; stands in (5.0.0), where FX says so: `run FILE GOAL''s is asked as it is,
+  ;;; as swipl's -g GOAL is
+  (func host_ask ((coco_engine * e) (const char * goal) (int fx)) (out int)
+        (let ((coco_machine * m . #'(-> e m)) (int dq . #'($ (cof (-> e m)) double_quotes)) (int ok . 0)
+              (size_t g . 0))
           (if ($ opts canonical) (set (-> m double_quotes) 3))
-          (set ok (coco_engine_ask_text e goal))
+          (set ok (coco_read_term_from m goal (aof g)))
           (set (-> m double_quotes) dq)
-          (return ok)))
+          (if (not ok)
+              (block (snprintf (-> e err) 512 "could not read the goal") (return 0)))
+          (if (and fx (not ($ opts canonical)))
+              (if (< (coco_fx_goal (cast (void *) (-> e st)) m g (aof g)) 1)
+                  (block (snprintf (-> e err) 512 "out of memory") (return 0))))
+          (coco_engine_ask e g)
+          (return 1)))
 
   ;;; A GOAL THAT FAILED, as swipl's '$run_init_goal'/2 says it: an error's
   ;;; line, WHERE as `say_goal_error' names it, unless `verbose' is silent
@@ -1160,7 +1172,7 @@
           (attach (aof z) (aof zt) (aof m) (aof st))
           (gate_halt (aof st))
           (set batched (batch_open (aof z)))
-          (if (not (host_ask (aof e) goal))
+          (if (not (host_ask (aof e) goal 1))
               (block (fprintf stderr "cocolog: %s\n" ($ e err)) (return 1)))
           (set rc (coco_engine_next (aof e)))
           (if (== rc 1) (coco_engine_cut (aof e)))
@@ -1221,7 +1233,7 @@
           (gate_halt (aof st))
           (set batched (batch_open (aof z)))
 
-          (if (not (host_ask (aof e) goal))
+          (if (not (host_ask (aof e) goal 1))
               (block (fprintf stderr "cocolog: %s\n" ($ e err)) (return 1)))
           (while 1
             (set rc (coco_engine_next (aof e)))
@@ -1893,6 +1905,9 @@
                      (block
                           (let ((int cg . 0))
                             (set g (repl_correct_term (aof e) (aof r) g (aof cg))))
+                          ;; functional notation on dicts (5.0.0): swipl's
+                          ;; toplevel expands a query as a clause's body
+                          (if ($ r dots) (coco_fx_goal (cast (void *) (aof st)) (aof m) g (aof g)))
                           (coco_engine_ask (aof e) g)
                           ;; THE VARIABLES ARE CELL INDICES the reader holds,
                           ;; read back after every answer to print the
@@ -2632,7 +2647,7 @@
           (set ($ e max_steps) 0)
           (coco_zg_attach (aof z) db (aof m) (aof st) ($ opts kb))
           (gate_vacuum (aof st))
-          (if (not (host_ask (aof e) goal))
+          (if (not (host_ask (aof e) goal 1))
               (block (fprintf stderr "cocolog: %s\n" ($ e err)) (return 1)))
           ;; A QUERY STARTED AGAIN UNDER A NAME STARTS CLEAN (3.79.0): the
           ;; pieces a last run left and the answers it wrote go, in the same
@@ -6224,6 +6239,9 @@
         ;; the program's of its own (4.0.0)
         (coco_libhome_install coco_b_lib_home)
         (coco_libspec_install coco_b_lib_spec)
+        ;; and the goal arguments of a predicate as a clause's dots of
+        ;; functional notation see them (5.0.0)
+        (coco_fxspec_install coco_b_fx_spec)
         ;; and current_predicate/1 of the system's and a library's (3.42.0)
         (coco_cp_install coco_b_cp_current)
         ;; and the portray goal print/1, `~p' and write_term/2's portray(true)
@@ -6336,7 +6354,7 @@
           ;; the commit -- so a program that consults a file and then asserts
           ;; into the same predicate syncs it once rather than twice.
 
-          (if (not (host_ask (aof e) goal))
+          (if (not (host_ask (aof e) goal 0))
               (block (fprintf stderr "cocolog: %s\n" ($ e err))
                      (coco_engine_free (aof e)) (coco_store_free (aof st))
                      (coco_machine_free (aof m)) (return 1)))
