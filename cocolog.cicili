@@ -492,7 +492,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.8.0"))
+  (func coco_version_text () (out const char *) (return "4.8.1"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -2532,7 +2532,7 @@
                 (block (snprintf why wcap "%s" ($ e2 err)) break))
             ;; the thaw emptied the store and kept its backend; the
             ;; attachment is made again over what it rebuilt, as a load does
-            (coco_zg_attach (aof z2) db (aof m2) (aof st2) ($ opts kb))
+            (coco_zg_attach_again (aof z2) (aof m2) (aof st2))
             (set at (coco_split_find (aof e2)))
             (if (< at 0) (block (set rc 0) break))
             (group_of name grp (sizeof grp))
@@ -4727,6 +4727,17 @@
           (if (!= (-> a seq) (-> b seq)) (return (? (< (-> a seq) (-> b seq)) -1 1)))
           (return 0)))
 
+  ;;; HOW MANY OF A MACHINE'S CHUNKS A DUMP CARRIES (4.8.1): the N of V, less those
+  ;;; that say the rows its open calls stand at (`coco_freeze_places'), which begin
+  ;;; a chunk of their own and are all digits to the end
+  (func dump_places ((dump_chunk * v) (size_t n)) (out size_t)
+        (let ((size_t q . n))
+          (while (> q 1)
+            (let ((const char * t . #'($ (nth (- q 1) v) text)))
+              (if (== (nth (strspn t "0123456789 \n") t) (cast char 0)) (set q (- q 1))
+                (return (? (== (coco_freeze_places_at t (strlen t)) 0) (- q 1) n)))))
+          (return n)))
+
   ;;; machine MID's chunks, (seq, text), into *V; 0 when the call broke, a
   ;;; growth refused reading the rest past and setting *OOM
   (func dump_chunks ((i64 mid) (dump_chunk ** v) (size_t * n) (size_t * cap) (int * oom)) (out int)
@@ -5024,7 +5035,14 @@
                       (if (!= (cast size_t ($ (nth q cs) seq)) q)
                           (block (set ok 0)
                                  (snprintf why wcap "machine %s has no chunk %llu"
-                                           (-> p name) (cast ullong q)))))))
+                                           (-> p name) (cast ullong q)))))
+                    ;; THE ROWS ITS OPEN CALLS STAND AT ARE THIS STORE'S (4.8.1), and
+                    ;; another's have other numbers: they stay behind, and a machine
+                    ;; restored goes by its counts
+                    (let ((size_t keep . #'(dump_places cs nc)))
+                      (for ((size_t q . keep)) (< q nc) ((++ q)) (free ($ (nth q cs) text)))
+                      (set nc keep)
+                      (set (-> p chunks) (cast i32 nc)))))
               (if (and ok (not oom))
                   (block
                     (snprintf head (sizeof head) "M %d %llu %llu" (-> p chunks)

@@ -764,6 +764,15 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     begins (`group_cut`). So **whatever forgets a query's answers goes through
     `group_forget`**, or the next query of the name ends at the last one's
     error; and `cmd_answers` counts the machines left BEFORE it reads the rows.
+  - **A frozen call's place is two rows of the knowledge base's** (4.8.1, section
+    `K`, `coco_freeze_places`): the next clause's and the last one's it may try, by
+    ordinal and id, beside the counts `C` and `L`, which are right only while nobody
+    else writes the predicate. They are one store's numbers, so they begin a chunk
+    of their own, all digits to the end, and `cmd_dump` leaves it out
+    (`dump_places`): **a new section goes before `K`**, and a new way to carry a
+    machine to another store leaves it behind. **A thaw's attachment is
+    `coco_zg_attach_again`**, or the rows it has just read are forgotten and the next
+    save goes by counts.
   - **A clause frame is divided by its places** (4.6.0, `coco_split_mid` in
     lib/state.cicili): the keeper's `cend` is the taker's `clause_ix`, the
     middle candidate as the frame's own index walks them, asked once the taker

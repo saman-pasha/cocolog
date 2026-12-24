@@ -247,6 +247,7 @@
   ;;; Brings one back. M, ST and E are reset and re-attached to Z; the
   ;;; knowledge base is NOT loaded eagerly -- the fetch hook pulls each
   ;;; predicate the resumed machine actually reaches.
+  (decl) (func coco_zg_attach_again ((coco_zg * z) (coco_machine * m) (coco_store * st)))
   (decl) (func coco_zg_load ((coco_zg * z) (coco_engine * e) (coco_machine * m)
                            (coco_store * st) (const char * name)) (out int))
 
@@ -3715,7 +3716,7 @@
 
   (func coco_zg_save ((coco_zg * z) (coco_engine * e) (const char * name) (const char * note))
         (out int)
-        (let ((coco_strbuf b) (i64 mid . 0) (size_t chunks . 0) (int ok . 1))
+        (let ((coco_strbuf b) (i64 mid . 0) (size_t chunks . 0) (int ok . 1) (size_t cut . 0) (size_t from . 0))
           (coco_sb_init (aof b))
           ;; every way a freeze fails is memory's (3.64.6: through 3.64.5
           ;; `freezing: ' and the database's error, which there was none of)
@@ -3724,8 +3725,12 @@
                      (snprintf (-> z err) 256 "%s" "freezing: out of memory")
                      (return 0)))
 
-          (set chunks (/ (+ ($ b len) (- (coco-chunk-bytes) 1)) (coco-chunk-bytes)))
+          ;; THE ROWS ITS OPEN CALLS STAND AT BEGIN A CHUNK (4.8.1): a dump, which is
+          ;; to be read into another store, leaves out the chunks from there on
+          (set cut (coco_freeze_places_at ($ b s) ($ b len)))
+          (set chunks (/ (+ cut (- (coco-chunk-bytes) 1)) (coco-chunk-bytes)))
           (if (== chunks 0) (set chunks 1))
+          (set chunks (+ chunks (/ (+ (- ($ b len) cut) (- (coco-chunk-bytes) 1)) (coco-chunk-bytes))))
 
           ;; SAVING OVER A MACHINE WE ALREADY HOLD IS AN UPDATE, not a delete
           ;; and an insert. `machine_save' answers the id back when it found
@@ -3781,9 +3786,9 @@
           ;; put back -- so a machine of any size costs one extra byte of copy
           ;; and not a second copy of itself.
           (for ((size_t i . 0)) (< i chunks) ((++ i))
-            (let ((size_t from . #'(* i (coco-chunk-bytes)))
-                  (size_t upto) (char saved) (i64 rid . 0))
+            (let ((size_t upto) (char saved) (i64 rid . 0))
               (set upto (+ from (coco-chunk-bytes)))
+              (if (and (< from cut) (> upto cut)) (set upto cut))
               (if (> upto ($ b len)) (set upto ($ b len)))
               (set saved (nth upto ($ b s)))
               (set (nth upto ($ b s)) (cast char 0))
@@ -3797,7 +3802,8 @@
               (if (not ok) (block (coco_sb_free (aof b))
                                   (return (coco_zg_fail z "machine_chunk"))))
               (if (not (coco_zg_finish z (aof rid)))
-                  (block (coco_sb_free (aof b)) (return (coco_zg_fail z "machine_chunk"))))))
+                  (block (coco_sb_free (aof b)) (return (coco_zg_fail z "machine_chunk"))))
+              (set from upto)))
 
           (coco_sb_free (aof b))
           (return 1)))
@@ -3918,6 +3924,21 @@
           (coco_sb_free (aof b))
           (return same)))
 
+  ;;; Z ATTACHED ONCE MORE, after a thaw, WITH WHAT THE THAW LEARNED OF THE ROWS
+  ;;; (4.3.0): it reads the predicate of each call that is open, and an attachment
+  ;;; knows nothing. In that release's first cut the turn's next write of one put
+  ;;; every clause in again beside the rows; and through 4.8.0 the pieces of a
+  ;;; split query did not know theirs
+  (func coco_zg_attach_again ((coco_zg * z) (coco_machine * m) (coco_store * st))
+        (let ((char kb_name [64]) (coco_wrows * wr . nil) (size_t wrcap . 0))
+          (snprintf kb_name (sizeof kb_name) "%s" (-> z kb))
+          (if (and (== (-> st ctx) (cast (void *) z)) (== (-> z st) st))
+              (block (set wr (-> st wr)) (set wrcap (-> st wrcap))
+                     (set (-> st wr) nil) (set (-> st wrcap) 0)))
+          (coco_zg_theirs_end z)
+          (coco_zg_attach z (-> z db) m st kb_name)
+          (if (!= wr nil) (block (set (-> st wr) wr) (set (-> st wrcap) wrcap)))))
+
   (func coco_zg_load ((coco_zg * z) (coco_engine * e) (coco_machine * m)
                     (coco_store * st) (const char * name)) (out int)
         (let ((i64 mid . -1) (coco_strbuf blob) (size_t r0 . #'(coco_refusals)) (u64 hash . 0) (size_t len . 0))
@@ -3961,18 +3982,8 @@
             ;; SO IS THE TURN'S BATCH (4.3.0): through 4.2.1 it went with the
             ;; id, and each clause a turn asserted was written where it was
             ;; asserted, its predicate whole
-            ;; AND WHAT THE THAW LEARNED OF THE ROWS (4.3.0): it reads the
-            ;; predicate of each call that is open, and an attachment knows
-            ;; nothing. In this release's first cut the turn's next write of
-            ;; one put every clause in again beside the rows
-            (let ((char kb_name [64]) (int batch . #'(-> z batch)) (coco_wrows * wr . nil) (size_t wrcap . 0))
-              (snprintf kb_name (sizeof kb_name) "%s" (-> z kb))
-              (if (and (== (-> st ctx) (cast (void *) z)) (== (-> z st) st))
-                  (block (set wr (-> st wr)) (set wrcap (-> st wrcap))
-                         (set (-> st wr) nil) (set (-> st wrcap) 0)))
-              (coco_zg_theirs_end z)
-              (coco_zg_attach z (-> z db) m st kb_name)
-              (if (!= wr nil) (block (set (-> st wr) wr) (set (-> st wrcap) wrcap)))
+            (let ((int batch . #'(-> z batch)))
+              (coco_zg_attach_again z m st)
               (set (-> z batch) batch))
             ;; AND THE ID IS PUT BACK. coco_zg_attach memsets Z, and it runs
             ;; AFTER the header was read -- which is how `mid' was 0 at every

@@ -28631,6 +28631,27 @@ promoted, and that stops the old primary. One that does not answer stops the com
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
 
+## A suspended call goes on where it stood, whoever has written since (4.8.1)
+
+**A SUSPENDED QUERY GAVE AN ANSWER TWICE, OR PASSED ONE BY, where another session had written the predicate it was
+open on.** A frozen machine kept its place in `p/1` as a number of clauses. Over `p(1)` to `p(6)`, two answers on,
+another process ran `asserta(p(0)), retract(p(5))`, and the machine went on `3, 3, 4, 6`; after
+`retract(p(1)), retract(p(2))` it gave `1, 2, 3, 6`. A walk of retract/1 did the same and TOOK what it met: the
+`p(0)` that the other process had just put there. So in every release since a machine could be suspended,
+for `cocolog step`, `work`, `swarm` and a query's pieces.
+
+The place is kept by the clauses' rows now, the next one's and the last one's it may try. What others put
+before the first or after the last is not met, what they took is passed by, and the call answers over what
+stood when it began, less what is gone. A clause that a file consulted again puts BETWEEN the two is met.
+
+A machine frozen by an older release goes by its counts, as one does that is restored from a dump: rows have
+other numbers in another store, so a dump leaves them out, and two stores in one state dump the same bytes.
+
+Found while a query's snapshot without a copy was studied (NOTDONE.md), which is not built.
+
+CHECKED. test/turns.pl's section `another session writes what a suspended call is open on', six of its checks red on
+4.8.0.
+
 ## What two sessions both add is there once, where it is asked (4.8.0)
 
 **A FILE THAT TWO SESSIONS CONSULT AT THE SAME MOMENT IS THERE ONCE.** A commit is refused over a clause that

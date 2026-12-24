@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 4.8.0, 2026-12-24.
+As of cocolog 4.8.1, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -189,12 +189,20 @@ that entry has the detail.
     begins, and the pieces of a query take their turns at different times. So
     library(distribute) gives a query a knowledge base of its own, a copy taken
     in one SNAPSHOT transaction (`cocolog copy`), at the copy's cost: 0.5 to
-    0.9 s for 20 000 clauses over the server. Pinning a query to the moment it
-    started at needs ZiguratIP: a transaction draws the moment it reads at when
-    it opens (`init_time`), and no call names an earlier one. Nor would the rows
-    be there: a transaction that rewrites a row may take its old version's room
-    before any vacuum, so the change would have to keep every version a pinned
-    query may still read.
+    0.9 s for 20 000 clauses over the server. Both ways to spare it were built to
+    try, and neither is taken:
+    - *A query pinned to the moment it started at.* The engine can be made to read
+      as of an earlier moment; the versions are there until a vacuum or a change of
+      an index's kind, after which the answers are silently of no moment at all. It
+      takes a record in the store of every pin, a vacuum that respects them,
+      procedures that take the moment, and a refusal of the query's own writes, and
+      it ends at a restore and at a promotion. It pays past a million clauses.
+    - *A copy written in packs*, many clauses a row: 3 to 6 times cheaper to make
+      (200 000 clauses in 0.8 s for 4), and every reader and writer of a clause's
+      row would have a second kind of row to know, a green task's write and a dump
+      among them.
+    Several queries that only read can share one copy: `dist_copy/2`, then
+    `kb(To)` with `snapshot(false)`.
   - **A query's own writes, seen by its other pieces in commit order.** In
     its snapshot a query's asserts and retracts land in the copy, and a
     piece sees another's once that piece's turn commits: commit order, not
@@ -322,6 +330,9 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- A suspended call goes on where it stood though another session has written its
+  predicate since (4.8.1).
 
 - A file that two sessions consult at the same moment is there once, and what two
   sessions add under `zigurat_hold/1`; the outbox's key is UNIQUE; a thread's first

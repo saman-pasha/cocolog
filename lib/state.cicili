@@ -34,15 +34,18 @@
 ;;; next clause to try and how many it may try (`C' and `L'): a running call
 ;;; keeps ISO's logical update view (lib/kb.cicili), a clause retracted under
 ;;; it dead in place and one asserted past its end, and the knowledge base a
-;;; thaw reloads holds only the live. So resuming requires the predicate to
-;;; still have its live clauses in the order it had them; another machine
-;;; retracting one from underneath a suspended machine makes it resume at the
-;;; wrong one. The machine records no revision of the database, on purpose:
-;;; the database is shared, other machines may change it while this one is
-;;; frozen, and a resume runs on it as it is. An embedded store nobody else
-;;; uses resumes where it stopped, but for one thing a run never frozen does:
-;;; a clause retracted AHEAD of an open call is gone from the store, so the
-;;; thawed call does not meet it.
+;;; thaw reloads holds only the live. The machine records no revision of the
+;;; database, on purpose: the database is shared, other machines may change it
+;;; while this one is frozen, and a resume runs on it as it is.
+;;;
+;;; A COUNT IS A PLACE ONLY WHILE NOBODY ELSE WRITES THE PREDICATE. So where the
+;;; clauses have rows in a knowledge base, the machine names the two rows as well
+;;; (`K', 4.8.1): the next clause's and the last one's it may try. What others
+;;; have put before the first or after the last is not met, and what they took is
+;;; passed by; through 4.8.0 an asserta/1 of another session's between two turns
+;;; gave an answer twice, and a retract/1 lost one. One thing is still not as a
+;;; run never frozen has it: a clause retracted AHEAD of an open call is gone
+;;; from the store, so the thawed call does not meet it.
 
 (DEFPACKAGE :cocolog
   (:USE :COMMON-LISP)
@@ -64,6 +67,11 @@
 
   ;;; Writes the whole of E -- machine and engine -- into B.
   (decl) (func coco_freeze ((coco_engine * e) (coco_strbuf * b)) (out int))
+
+  ;;; WHERE THE ROWS OF ITS OPEN CALLS BEGIN in S, the N bytes of a frozen machine
+  ;;; or its last ones (`coco_freeze_places'); N for none. They are one store's
+  ;;; rows, and no other's: a dump leaves them out
+  (decl) (func coco_freeze_places_at ((const char * s) (size_t n)) (out size_t))
 
   ;;; Reads one back. M and ST are reset; E is pointed at them. Answers 1, or 0
   ;;; with a message in E's `err'.
@@ -143,6 +151,90 @@
   ;;; its cells: a table is swept only once the machine has made 65 536
   ;;; entries (`coco_tables_reclaim'), so it may hold as many dead ones, and
   ;;; each is two bytes here. With no memory for the marks every entry goes.
+  ;;; THE ROW OF PI'S CLAUSE AT PLACE IX, where the knowledge base has one that this
+  ;;; process knows, else nil. The rows stand in the order of their clauses, so it
+  ;;; is where the live clauses before IX say, but for a module's among them
+  (static)
+  (func coco_place_row ((coco_store * st) (size_t pi) (size_t ix)) (out const coco_dbrow *)
+        (if (>= pi (-> st wrcap)) (return nil))
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) pi)))
+              (const coco_wrows * r . #'(aof (nth pi (-> st wr))))
+              (size_t cell . #'(nth ix (-> p clauses))) (size_t k . #'(coco_pred_live_before p ix)))
+          (if (== (-> r rows) nil) (return nil))
+          (if (or (>= k (-> r nrows)) (!= ($ (nth k (-> r rows)) cell) cell))
+              (block
+                (set k 0)
+                (while (and (< k (-> r nrows)) (!= ($ (nth k (-> r rows)) cell) cell)) (set k (+ k 1)))))
+          (if (or (>= k (-> r nrows)) (== ($ (nth k (-> r rows)) id) 0)) (return nil))
+          (return (aof (nth k (-> r rows))))))
+
+  ;;; WHERE EACH OPEN CALL STANDS, BY ITS ROWS (4.8.1): how many of the frames say
+  ;;; so, and a line for each: the frame, the row of the next clause it may try
+  ;;; (its ordinal and its number) and the row of the last. Counted in `C' and `L'
+  ;;; as well, for a machine that no knowledge base holds, a clause that has no
+  ;;; row, and a store that these rows are not of. Nothing where none says so.
+  ;;; Last, as `Q' is, and all digits, which is how `coco_freeze_places_at' tells
+  ;;; it from what stands before
+  (static)
+  (func coco_freeze_places ((coco_engine * e) (coco_strbuf * b))
+        (let ((coco_store * st . #'(-> e st)) (size_t n . 0))
+          (for ((int pass . 0)) (< pass 2) ((++ pass))
+            (if (== pass 1)
+                (block
+                  (if (== n 0) (return))
+                  (coco_sb_put b "K ") (coco_sb_put_sz b n) (coco_sb_putc b (cast char 10))))
+            (for ((size_t i . 0)) (< i (-> e nchoices)) ((++ i))
+              (let ((coco_choice * c . #'(aof (nth i (-> e choices)))))
+                (if (and (or (== (-> c kind) COCO_CH_CLAUSE) (== (-> c kind) COCO_CH_DB))
+                         (and (!= (-> c cend) 4294967295) (< (-> c pred) (-> st wrcap))))
+                    (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) (-> c pred))))
+                          (size_t lo . #'(-> c clause_ix)) (size_t hi . #'(cast size_t (-> c cend)))
+                          (const coco_dbrow * a . nil) (const coco_dbrow * z . nil))
+                      (if (> hi (-> p nclauses)) (set hi (-> p nclauses)))
+                      (while (and (< lo hi) (coco_pred_dead p lo)) (set lo (+ lo 1)))
+                      (while (and (< lo hi) (coco_pred_dead p (- hi 1))) (set hi (- hi 1)))
+                      (if (< lo hi)
+                          (block (set a (coco_place_row st (-> c pred) lo))
+                                 (set z (coco_place_row st (-> c pred) (- hi 1)))))
+                      (if (and (!= a nil) (!= z nil))
+                          (if (== pass 0) (set n (+ n 1))
+                            (block
+                              (coco_sb_put_sz b i) (coco_sb_putc b (cast char 32))
+                              (coco_sb_put_sz b (cast size_t (-> a ord))) (coco_sb_putc b (cast char 32))
+                              (coco_sb_put_sz b (cast size_t (-> a id)))  (coco_sb_putc b (cast char 32))
+                              (coco_sb_put_sz b (cast size_t (-> z ord))) (coco_sb_putc b (cast char 32))
+                              (coco_sb_put_sz b (cast size_t (-> z id)))  (coco_sb_putc b (cast char 10))))))))))))
+
+  (func coco_freeze_places_at ((const char * s) (size_t n)) (out size_t)
+        (let ((size_t i . n))
+          (while (and (> i 0)
+                      (or (== (nth (- i 1) s) (cast char 32))
+                          (or (== (nth (- i 1) s) (cast char 10))
+                              (and (>= (nth (- i 1) s) (cast char 48)) (<= (nth (- i 1) s) (cast char 57))))))
+            (set i (- i 1)))
+          (if (and (> i 0) (and (== (nth (- i 1) s) (cast char 75))
+                                (or (== i 1) (== (nth (- i 2) s) (cast char 10)))))
+              (return (- i 1)))
+          (return n)))
+
+  ;;; ...AND PUT BACK THERE: frame C goes on from the first of its predicate's rows
+  ;;; that is not before (AO, AI), and up to the last that is not after (ZO, ZI).
+  ;;; Its counts stand where some clause of the predicate has no row
+  (static)
+  (func coco_thaw_place ((coco_store * st) (coco_choice * c) (i64 ao) (i64 ai) (i64 zo) (i64 zi))
+        (if (>= (-> c pred) (-> st wrcap)) (return))
+        (let ((coco_pred * p . #'(aof (coco-pred-at (-> st predp) (-> c pred))))
+              (const coco_wrows * r . #'(aof (nth (-> c pred) (-> st wr))))
+              (const coco_dbrow * v . #'(-> r rows)) (size_t n . #'(-> r nrows)) (size_t at . 0) (size_t end . 0))
+          (if (or (!= n (-> p nclauses)) (!= (-> p ntomb) 0)) (return))
+          (for ((size_t k . 0)) (< k n) ((++ k))
+            (let ((const coco_dbrow * d . #'(aof (nth k v))))
+              (if (!= (-> d cell) (nth k (-> p clauses))) (return))
+              (if (or (< (-> d ord) ao) (and (== (-> d ord) ao) (< (-> d id) ai))) (set at (+ k 1)))
+              (if (or (< (-> d ord) zo) (and (== (-> d ord) zo) (<= (-> d id) zi))) (set end (+ k 1)))))
+          (set (-> c clause_ix) at)
+          (set (-> c cend) (cast u32 (? (< end at) at end)))))
+
   (static)
   (func coco_freeze_strings ((coco_machine * m) (coco_strbuf * b))
         (let ((size_t ns . #'(-> m strings_len)) (char * live . nil))
@@ -386,6 +478,7 @@
           (coco_sb_put b "Q ")
           (coco_sb_put_sz b (cast size_t (-> m double_quotes))) (coco_sb_putc b (cast char 10))
 
+          (coco_freeze_places e b)
           (return (? (== ($ (cof b) s) nil) 0 1))))
 
   ;;; THE IMAGE IS WRITTEN FROM A MACHINE THAT REACHES NO ENVIRONMENT
@@ -549,7 +642,7 @@
 
   (func coco_thaw ((coco_engine * e) (coco_machine * m) (coco_store * st) (const char * text)) (out int)
         (let ((coco_scan z) (coco_strbuf nm) (int ok . 1) (int ver . 0)
-              (size_t nc . 0) (size_t cpos . 0) (size_t lpos . 0))
+              (size_t nc . 0) (size_t cpos . 0) (size_t lpos . 0) (size_t kpos . 0))
           (memset (aof z) 0 (sizeof coco_scan))
           (set ($ z s) text)
           (set ($ z len) (strlen text))
@@ -815,6 +908,11 @@
               (if (coco_scan_section (aof z) 81)           ; `Q'
                   (set (-> m double_quotes) (bitand (cast int (coco_scan_u64 (aof z) 10)) 3))))
 
+          ;; ---- the rows its open calls stand at (4.8.1), if it says them:
+          ;; read below, once the frames are back ----
+          (if (and ok (not ($ z bad)))
+              (if (coco_scan_section (aof z) 75) (set kpos ($ z pos))))     ; `K'
+
           (if (and ok (not ($ z bad)))
               (let ((int named . #'(coco_thaw_named m)))
                 (if (< named 0)
@@ -858,6 +956,21 @@
                                        (== ($ (nth i (-> e choices)) kind) COCO_CH_DB))
                                    (< v 4294967295))
                               (set ($ (nth i (-> e choices)) cend) (cast u32 v)))))))
+                ;; ...and by its rows, where the machine says them (4.8.1)
+                (if (and ok (> kpos 0))
+                    (let ((size_t nk . 0))
+                      (set ($ z pos) kpos)
+                      (set nk (cast size_t (coco_scan_u64 (aof z) 10)))
+                      (for ((size_t k . 0)) (and (< k nk) (not ($ z bad))) ((++ k))
+                        (let ((size_t i . #'(cast size_t (coco_scan_u64 (aof z) 10)))
+                              (i64 ao . #'(cast i64 (coco_scan_u64 (aof z) 10)))
+                              (i64 ai . #'(cast i64 (coco_scan_u64 (aof z) 10)))
+                              (i64 zo . #'(cast i64 (coco_scan_u64 (aof z) 10)))
+                              (i64 zi . #'(cast i64 (coco_scan_u64 (aof z) 10))))
+                          (if (and (not ($ z bad)) (< i (-> e nchoices)))
+                              (if (or (== ($ (nth i (-> e choices)) kind) COCO_CH_CLAUSE)
+                                      (== ($ (nth i (-> e choices)) kind) COCO_CH_DB))
+                                  (coco_thaw_place st (aof (nth i (-> e choices))) ao ai zo zi)))))))
                 (if ok (set ($ z pos) end))))
 
           (coco_sb_free (aof nm))
