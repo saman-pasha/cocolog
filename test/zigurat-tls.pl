@@ -65,7 +65,8 @@ main :-
     spawn(T2, P2),
     forall(member(F, ['term.out', 'cterm.out']), up(D, F, P1, P2, Port, CPort)),
     the_checks(D, Port, CPort),
-    proc_stop(P1), proc_stop(P2),
+    ends_under(D, Port, P1),
+    proc_stop(P2),
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -84,6 +85,19 @@ up(D, F, P1, P2, Port, CPort) :-
 %% the first line of a child's output, both streams
 first(Args, Line) :-
     sh_join([Args, ' 2>&1 | head -1'], A), cocolog_run(A, Line, _).
+
+%% A SERVER THAT ENDS UNDER A CLIENT (4.7.0): the terminator is stopped while the
+%% client's goal sleeps, and the goal goes on to calls that ask the connection.
+%% Through 4.6.0 the write was a SIGPIPE, and the client ended with no word
+ends_under(D, Port, P1) :-
+    section('a server that ends under a --tls client is an error it can catch'),
+    cocolog(C),
+    sh_join([C, ' --host localhost --tls ', Port, ' --cacert ', D, '/s.crt --kb tls_test --timeout 5 query ',
+             '"catch(gone1, _, true), sleep(1.5), catch(gone2, _, true), catch(gone3, _, true), catch(gone4, _, true), write(alive), nl" > ', D, '/ends.out 2>&1'], Cmd),
+    spawn(Cmd, Pid), proc_sleep(1000), proc_stop(P1),
+    ( proc_wait(Pid, 30000, Exit) -> true ; proc_stop(Pid), Exit = never ),
+    check('it goes on, and its commit is what fails', Exit, 1),
+    sh_join(['grep -c "^alive" ', D, '/ends.out'], Al), shell(Al, N, _), check('  the goal to its end', N, '1').
 
 the_checks(D, Port, CPort) :-
     sh_join(['--host localhost --tls ', Port, ' --cacert ', D, '/s.crt'], Secure),

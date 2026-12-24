@@ -873,15 +873,36 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     embedded store goes through the capture macros**, and **a new table
     takes a number of the wire's** (`ce_rp_apply`, `ce_rp_all`,
     `ce_rp_wipe`; sequences too), or the standby never holds its rows. The
-    wire is unauthenticated and in the clear (NOTDONE.md); a server keeps
+    A server keeps
     library(replicate)'s asynchronous sync. A standby holds its store as
     any process does: read it only once the standby has stopped. **A
     connection that says nothing for half the standby's wait is dropped**
     (`ce_repl_idle`, `zg_net_accept`'s IDLE): a primary whose host died
     leaves its end open, and a standby waiting on it answers no other
     primary; a live primary idle as long finds its connection broken at
-    its next commit and greets again (`ce_repl_ship`'s second try), and a
+    its next commit and greets again (`ce_repl_ship_one`'s second try), and a
     frame is applied only whole, so a drop never applies one twice.
+    **Since 4.7.0** (test/standby.pl's last six sections):
+    - **A count is no history: a commit has a TAG** (REPLICA's row 2,
+      `ce_repl_next` drawn once a commit, never used for another), a D names
+      the last one's, and equal tags are equal histories. **A mode that lets a
+      primary commit alone needs the tag first.**
+    - **`--secret FILE` keys the wire** (client/tls.c, `coco_client_wire_*`: TLS
+      1.3, an external PSK, no certificate). OpenSSL's client goes on by a
+      CERTIFICATE where the server picks one over the key, and by default
+      believes any: both checks stay (SSL_VERIFY_PEER on the client alone,
+      SSL_session_reused at both ends). A keyed standby is written
+      `tls:HOST:PORT` in DIR/replica and several with commas on ONE line, so an
+      older cocolog cannot resolve it and commits nothing.
+    - **What a stranger is told goes through `ce_repl_refuse`**, whose second
+      text is said on a clear wire and names no store: 4.6.0 named it, and who
+      knew the name was let in. Before an accepted greeting (`greeted`) no
+      other frame is heard, none is longer than 512 bytes, and all of it is
+      there in five seconds (`ce_repl_hands`, `zg_net_until`).
+    - **A new wait on the wire has a bound**: it is under `ce_repl_mx`, and
+      stops every commit of the store.
+    - A wipe deletes NEWEST FIRST (`ce_rp_wipe_*`): the other way it is
+      quadratic, and past 28 000 rows a primary gave up for good.
   - **`cocolog delta OLD NEW OUT` carries what changed** (3.82.0,
     `cmd_delta`, `restore_delta`): two dumps cut into units -- a predicate,
     a machine, a query's answers, a tensor, an outbox row (`dunit_tag`) --

@@ -342,7 +342,10 @@
     (member int          split)
     ;; THE GOAL ON THE COMMAND LINE IS A TERM A PROGRAM WROTE (4.0.0,
     ;; `--canonical'), a "..." in it a string (`host_ask')
-    (member int          canonical))
+    (member int          canonical)
+    ;; The file that keys a standby's wire (4.7.0, `--secret'): nil the one the
+    ;; store has, `none' no more
+    (member const char * secret))
 
   ;; kb, host and port start EMPTY rather than at their defaults, because
   ;; whether any of them was written is what picks the arrangement: see the
@@ -352,10 +355,10 @@
   ;; wall of `incompatible integer to pointer conversion' naming this line
   ;; and not the member that moved.
   ;;   kb host port http | secure bsecure cacert capath cert key keypass insecure
-  ;;   | local steps timeout answers lock store outdir vacuum split canonical
+  ;;   | local steps timeout answers lock store outdir vacuum split canonical secret
   (var coco_opts opts . '{ nil nil nil nil
                            0 0 nil nil nil nil nil 0
-                           0 2000 20 10 nil nil nil 0 0 0 })
+                           0 2000 20 10 nil nil nil 0 0 0 nil })
 
   ;;; The one connection, when there is one. THREAD-LOCAL, because the
   ;;; `swarm' command runs one worker per thread and each opens its own:
@@ -489,7 +492,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.6.0"))
+  (func coco_version_text () (out const char *) (return "4.7.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -545,14 +548,17 @@
         (fprintf stderr "                                the delivered rows\n")
         (fprintf stderr "  cocolog [options] reap [all]  forget what dead workers left: their\n")
         (fprintf stderr "                                hungry rows and their owner's notes\n")
-        (fprintf stderr "  cocolog --embed DIR standby [HOST:]PORT [STORE]\n")
+        (fprintf stderr "  cocolog --embed DIR [--secret FILE] standby [HOST:]PORT [STORE]\n")
         (fprintf stderr "                                this process holds DIR as a standby:\n")
         (fprintf stderr "                                every commit of its primary's, first\n")
-        (fprintf stderr "  cocolog --embed DIR replicate HOST:PORT | off\n")
-        (fprintf stderr "                                every commit of DIR's held by the\n")
-        (fprintf stderr "                                standby at HOST:PORT first, or none\n")
+        (fprintf stderr "  cocolog --embed DIR [--secret FILE] replicate HOST:PORT[,HOST:PORT] | off\n")
+        (fprintf stderr "                                every commit of DIR's held by each\n")
+        (fprintf stderr "                                standby first, or by none\n")
         (fprintf stderr "  cocolog --embed DIR promote   a standby made a store of its own\n")
-        (fprintf stderr "  cocolog --embed DIR replica   the store's replica state\n\n")
+        (fprintf stderr "  cocolog --embed DIR replica   the store's replica state\n")
+        (fprintf stderr "  --secret FILE keys the wire between the two, TLS 1.3 by a file of 32\n")
+        (fprintf stderr "                random bytes or more that both hold (openssl rand -hex 32,\n")
+        (fprintf stderr "                chmod 600). The store keeps its name; `none' forgets it\n\n")
         (fprintf stderr "  --kb NAME     knowledge base            (default main)\n")
         (fprintf stderr "  --host HOST   (default 127.0.0.1)\n")
         (fprintf stderr "  --tcp [PORT]  the binary protocol, in the clear (default 2160)\n")
@@ -6091,8 +6097,8 @@
   ;;; ---- a standby (3.82.0): embed/embed.cicili's `ce_repl_*' -----------------
 
   (decl) (func zg_repl_info ((zg_conn * c) (char * out) (size_t cap)) (out int))
-  (decl) (func zg_repl_set ((zg_conn * c) (const char * what) (const char * arg)) (out int))
-  (decl) (func zg_repl_serve ((zg_conn * c) (const char * spec) (const char * follow)) (out int))
+  (decl) (func zg_repl_set ((zg_conn * c) (const char * what) (const char * arg) (const char * secret)) (out int))
+  (decl) (func zg_repl_serve ((zg_conn * c) (const char * spec) (const char * follow) (const char * secret)) (out int))
 
   (func repl_embedded ((const char * verb)) (out int)
         (if (or (== ($ opts store) nil) (== db nil))
@@ -6102,30 +6108,32 @@
 
   ;;; `cocolog --embed DIR replica': the store's replica state
   (func cmd_replica () (out int)
-        (let ((char buf [1024]))
+        (let ((char buf [4096]))
           (if (not (repl_embedded "replica")) (return 1))
           (if (not (zg_repl_info db buf (sizeof buf)))
               (block (fprintf stderr "cocolog: replica: %s\n" (zg_error db)) (return 1)))
           (fputs buf stdout)
           (return 0)))
 
-  ;;; `cocolog --embed DIR replicate HOST:PORT' and `... replicate off'
+  ;;; `cocolog --embed DIR replicate HOST:PORT[,HOST:PORT]' and `... replicate off'
   (func cmd_replicate ((const char * arg)) (out int)
         (let ((int off . #'(== 0 (strcmp arg "off"))))
           (if (not (repl_embedded "replicate")) (return 1))
-          (if (not (zg_repl_set db (? off "off" "replicate") arg))
+          (if (not (zg_repl_set db (? off "off" "replicate") arg (? (== ($ opts secret) nil) "" ($ opts secret))))
               (block (fprintf stderr "cocolog: replicate: %s\n" (zg_error db)) (return 1)))
           (if off
               (printf "the store in %s ships its commits to no standby now\n" ($ opts store))
-            (printf "the store in %s commits nothing its standby at %s does not hold first\n"
+            (printf (? (== (strchr arg 44) nil)
+                       "the store in %s commits nothing its standby at %s does not hold first\n"
+                       "the store in %s commits nothing its standbys at %s do not all hold first\n")
                     ($ opts store) arg))
           (return 0)))
 
   ;;; `cocolog --embed DIR promote'
   (func cmd_promote () (out int)
-        (let ((char buf [1024]))
+        (let ((char buf [4096]))
           (if (not (repl_embedded "promote")) (return 1))
-          (if (not (zg_repl_set db "promote" ""))
+          (if (not (zg_repl_set db "promote" "" ""))
               (block (fprintf stderr "cocolog: promote: %s\n" (zg_error db)) (return 1)))
           (set (nth 0 buf) (cast char 0))
           (zg_repl_info db buf (sizeof buf))
@@ -6136,7 +6144,7 @@
   ;;; can serve no more
   (func cmd_standby ((const char * spec) (const char * follow)) (out int)
         (if (not (repl_embedded "standby")) (return 1))
-        (zg_repl_serve db spec (? (== follow nil) "" follow))
+        (zg_repl_serve db spec (? (== follow nil) "" follow) (? (== ($ opts secret) nil) "" ($ opts secret)))
         (fprintf stderr "cocolog: standby: %s\n" (zg_error db))
         (return 1))
 
@@ -6471,6 +6479,7 @@
                      ((== 0 (strcmp a "--cert"))     (set ($ opts cert) v))
                      ((== 0 (strcmp a "--key"))      (set ($ opts key) v))
                      ((== 0 (strcmp a "--key-pass")) (set ($ opts keypass) v))
+                     ((== 0 (strcmp a "--secret"))  (set ($ opts secret) v))
                      ((== 0 (strcmp a "--steps"))   (set ($ opts steps) (strtoull v nil 10)))
                      ((== 0 (strcmp a "--timeout")) (set ($ opts timeout) (atoi v)))
                      ((== 0 (strcmp a "--lock"))    (set ($ opts lock) v))

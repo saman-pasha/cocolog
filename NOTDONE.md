@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 4.6.0, 2026-12-24.
+As of cocolog 4.7.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -247,22 +247,28 @@ that entry has the detail.
     replica as old as its last sync. What the primary committed after that
     is lost with the primary -- not a query's answers, which the replica's
     pool finds again, but a program's own writes, which nothing does again.
-  - **The standby's wire is unauthenticated and in the clear.** Whoever
-    reaches its port can greet it, and a standby that follows no store yet
-    takes the first primary's store whole. Pin it to a store
-    (`standby PORT STORE`), and keep the port to a trusted network.
-  - **One standby, and no commit without it.** A primary ships to one
-    standby; a chain or several are not built. The replication is strict:
-    a primary whose standby does not answer commits nothing, which keeps the
-    two one state and fences an old primary after `promote`, and stops the
-    primary's every commit while its standby is down. There is no mode that
-    commits alone and catches the standby up later.
+  - **No commit without every standby** (4.7.0: `replicate A,B`). All of them
+    hold a commit before it is made, which keeps them one state and fences an
+    old primary after any of them is promoted -- and one that is down stops the
+    primary's every commit until the operator leaves it out. Some of them being
+    enough would need a promotion to take the others away from the old primary, a
+    vote the wire does not have; and a primary that commits alone and catches its
+    standby up later has no fence at all. Nor does a standby ship on to another:
+    several say the same and lose nothing by it.
   - **A standby is one process's.** It holds its store as any process
     holds an embedded store: nothing reads the standby's store while it
-    serves, and it serves one primary's connection at a time -- one that
-    says nothing for half the standby's wait (`COCOLOG_STANDBY_WAIT`/2, 30
-    s) is dropped, so a primary whose host died holds it that long at
-    most, and a primary after it waits that long for its greeting.
+    serves, and it serves one connection at a time. One that says nothing is
+    dropped after half the standby's wait (`COCOLOG_STANDBY_WAIT`/2, 30 s), so a
+    primary whose host died holds it that long at most; and whoever can reach its
+    port, with no secret, holds it five seconds at each try.
+  - **The secret is one, and whoever holds it is trusted.** `--secret FILE` keeps
+    out those who do not. A holder can pose as either end, and a standby that
+    says it holds a commit is believed. Without a secret the wire is in the clear
+    and trusts whoever reaches it: the loopback, or a network that is trusted.
+  - **Two copies of one primary's directory** (4.7.0) are told apart, and each
+    commit of either sends its whole store: the standby holds what the last one
+    committed, and which of the two is the primary nothing says. Delete `replica`
+    from a copy.
   - **A sync still reads everything, every time.** Since 3.82.0 a follow's
     round restores a delta -- the units that changed, each whole -- over
     the base it kept from its last round. But the delta is made by dumping

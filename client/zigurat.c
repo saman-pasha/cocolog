@@ -16,6 +16,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <poll.h>
+#include <time.h>
 
 /* A write to a connection the server has already dropped raises SIGPIPE, and
  * the default disposition of SIGPIPE kills the process -- so a library that
@@ -97,8 +99,8 @@ extern int  ce_reset(void *s) CE_WEAK;
 extern int  ce_read_field(void *s, int *kind, long long *i, double *d,
                           char *text, size_t cap, uint32_t *veclen) CE_WEAK;
 extern int  ce_repl_info(char *out, size_t cap) CE_WEAK;
-extern int  ce_repl_set(void *s, const char *what, const char *arg) CE_WEAK;
-extern int  ce_repl_serve(void *s, const char *spec, const char *follow) CE_WEAK;
+extern int  ce_repl_set(void *s, const char *what, const char *arg, const char *secret) CE_WEAK;
+extern int  ce_repl_serve(void *s, const char *spec, const char *follow, const char *secret) CE_WEAK;
 
 struct zg_conn {
   int  fd;
@@ -1816,28 +1818,29 @@ int zg_repl_info(zg_conn *c, char *out, size_t cap)
   return ce_repl_info(out, cap) ? 1 : say(c, "the store's replica state cannot be read");
 }
 
-int zg_repl_set(zg_conn *c, const char *what, const char *arg)
+int zg_repl_set(zg_conn *c, const char *what, const char *arg, const char *secret)
 {
   void *sess;
   if (!repl_embed(c)) return 0;
   sess = ce_of(c);
   if (!sess) return say(c, ce_no_session);
-  return emb(c, ce_repl_set(sess, what, arg ? arg : ""));
+  return emb(c, ce_repl_set(sess, what, arg ? arg : "", secret ? secret : ""));
 }
 
-int zg_repl_serve(zg_conn *c, const char *spec, const char *follow)
+int zg_repl_serve(zg_conn *c, const char *spec, const char *follow, const char *secret)
 {
   void *sess;
   if (!repl_embed(c)) return 0;
   sess = ce_of(c);
   if (!sess) return say(c, ce_no_session);
-  return emb(c, ce_repl_serve(sess, spec, follow ? follow : ""));
+  return emb(c, ce_repl_serve(sess, spec, follow ? follow : "", secret ? secret : ""));
 }
 
 /* THE STANDBY'S WIRE: a socket, and nothing on it but what the embed
- * writes. HOST:PORT, or PORT alone for the loopback. A standby trusts the
- * primary that reaches it -- there is no certificate and no password on
- * this wire -- so it listens on the loopback unless told a host. */
+ * writes. HOST:PORT, or PORT alone for the loopback. WITH A SECRET (4.7.0) it
+ * is TLS 1.3 between two ends that hold one file (client/tls.c), and without
+ * one a standby trusts whoever reaches it, so it listens on the loopback
+ * unless told a host. */
 static void net_split(const char *spec, char *host, size_t hcap,
                       char *port, size_t pcap)
 {
@@ -1850,6 +1853,38 @@ static void net_split(const char *spec, char *host, size_t hcap,
   snprintf(host, hcap, "%.*s", (int)(colon - spec), spec);
   snprintf(port, pcap, "%s", colon + 1);
   if (!host[0]) snprintf(host, hcap, "127.0.0.1");
+}
+
+/* ONE CONNECTION: its descriptor, TLS over it where both ends hold a secret
+ * (client/tls.c, `coco_client_wire_*'), and the moment past which a read gives
+ * up whatever has come (`zg_net_until'), 0 for none. */
+struct zg_wire {
+  int       fd;
+  void     *tls;
+  long long until;
+};
+
+static long long net_now_ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+/* FD ready for EVENTS before UNTIL: 1, or 0 with errno */
+static int net_wait(int fd, short events, long long until)
+{
+  struct pollfd w;
+  int r;
+  do {
+    long long left = until - net_now_ms();
+    w.fd = fd;
+    w.events = events;
+    w.revents = 0;
+    r = left <= 0 ? 0 : poll(&w, 1, left > 2000000000LL ? 2000000000 : (int)left);
+  } while (r < 0 && errno == EINTR);
+  if (r == 0) errno = ETIMEDOUT;
+  return r > 0;
 }
 
 /* a read or a write that waits SECONDS with nothing moving fails, where
@@ -1876,10 +1911,55 @@ static void net_quiet(int fd)
   (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 }
 
-int zg_net_dial(const char *spec, int timeout_seconds, char *err, size_t cap)
+/* connect(2) that gives up at UNTIL: a host that drops what it is sent, or
+   one with its queue full, held a primary's commits for as long as the kernel
+   tries, two minutes (4.7.0) */
+static int net_connect(int fd, const struct sockaddr *to, socklen_t len, long long until)
 {
-  char host[256], port[64];
+  int flags = fcntl(fd, F_GETFL, 0), e = 0;
+  socklen_t n = sizeof e;
+  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return 0;
+  if (connect(fd, to, len) != 0) {
+    if (errno != EINPROGRESS && errno != EINTR) return 0;
+    if (!net_wait(fd, POLLOUT, until)) return 0;
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &n) != 0) return 0;
+    if (e != 0) { errno = e; return 0; }
+  }
+  return fcntl(fd, F_SETFL, flags) == 0;
+}
+
+/* FD as a wire, keyed by SECRET where it is not ""; null with ERR, and FD closed */
+static struct zg_wire *net_wire(int fd, int server, const char *secret, long long until,
+                                char *err, size_t cap)
+{
+  struct zg_wire *w = (struct zg_wire *)calloc(1, sizeof *w);
+  if (!w) { close(fd); snprintf(err, cap, "out of memory"); return NULL; }
+  w->fd = fd;
+  w->until = until;
+  if (secret && secret[0]) {
+    if (!coco_client_wire_open) snprintf(err, cap, "this program has no TLS, which --secret needs");
+    else w->tls = coco_client_wire_open(fd, server, secret, &w->until, err, cap);
+    if (!w->tls) { close(fd); free(w); return NULL; }
+  }
+  return w;
+}
+
+int zg_net_secret(const char *secret, char *err, size_t cap)
+{
+  if (!coco_client_wire_check) {
+    snprintf(err, cap, "this program has no TLS, which --secret needs");
+    return 0;
+  }
+  return coco_client_wire_check(secret, err, cap);
+}
+
+void *zg_net_dial(const char *spec, const char *secret, int timeout_seconds,
+                  char *err, size_t cap)
+{
+  char host[256], port[64], why[300];
   struct addrinfo hints, *list = NULL, *ai;
+  struct zg_wire *w;
+  long long until = net_now_ms() + timeout_seconds * 1000LL;
   int fd = -1, rc, e = 0;
   net_split(spec, host, sizeof host, port, sizeof port);
   memset(&hints, 0, sizeof hints);
@@ -1888,12 +1968,12 @@ int zg_net_dial(const char *spec, int timeout_seconds, char *err, size_t cap)
   rc = getaddrinfo(host, port, &hints, &list);
   if (rc != 0) {
     snprintf(err, cap, "cannot resolve the standby %s: %s", spec, gai_strerror(rc));
-    return -1;
+    return NULL;
   }
   for (ai = list; ai != NULL; ai = ai->ai_next) {
     fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (fd < 0) { e = errno; continue; }
-    if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+    if (net_connect(fd, ai->ai_addr, ai->ai_addrlen, until)) break;
     e = errno;
     close(fd);
     fd = -1;
@@ -1902,11 +1982,13 @@ int zg_net_dial(const char *spec, int timeout_seconds, char *err, size_t cap)
   if (fd < 0) {
     snprintf(err, cap, "cannot reach the standby at %s: %s", spec,
              e ? strerror(e) : "no address");
-    return -1;
+    return NULL;
   }
   net_quiet(fd);
   net_timeouts(fd, timeout_seconds);
-  return fd;
+  w = net_wire(fd, 0, secret, until, why, sizeof why);
+  if (!w) snprintf(err, cap, "the standby at %s %s", spec, why);
+  return w;
 }
 
 int zg_net_listen(const char *spec, char *err, size_t cap)
@@ -1943,25 +2025,65 @@ int zg_net_listen(const char *spec, char *err, size_t cap)
 }
 
 /* A CONNECTION THAT SAYS NOTHING FOR IDLE_SECONDS IS DROPPED: a primary
-   whose host died leaves its end open, and a standby that waited on it
-   for ever would answer no other primary again */
-int zg_net_accept(int lfd, int idle_seconds)
+ * whose host died leaves its end open, and a standby that waited on it
+ * for ever would answer no other primary again. Null with *STOP 0 is one
+ * connection that came to nothing, and WHY what of it, "" for nothing worth a
+ * word: accept(2) hands over the new connection's own network errors on Linux,
+ * and a shortage of descriptors passes (4.7.0; each ended the standby through
+ * 4.6.0). With *STOP 1 there is no listening any more. A handshake has HANDS
+ * seconds, whoever dials: the standby serves one connection at a time */
+void *zg_net_accept(int lfd, const char *secret, int idle_seconds, int hands,
+                    int *stop, char *why, size_t cap)
 {
+  struct zg_wire *w;
+  char said[300];
   int fd;
+  *stop = 0;
+  if (cap) why[0] = '\0';
   do fd = accept(lfd, NULL, NULL); while (fd < 0 && errno == EINTR);
-  if (fd >= 0) {
-    net_quiet(fd);
-    net_timeouts(fd, idle_seconds);
+  if (fd < 0) {
+    switch (errno) {
+    case ECONNABORTED: case EPROTO: case ENETDOWN: case EHOSTUNREACH: case ENETUNREACH:
+    case EOPNOTSUPP: case ETIMEDOUT:
+#ifdef EHOSTDOWN
+    case EHOSTDOWN:
+#endif
+      return NULL;
+    case EMFILE: case ENFILE: case ENOBUFS: case ENOMEM: {
+      struct timespec t = { 0, 100000000 };
+      snprintf(why, cap, "a connection was not taken: %s", strerror(errno));
+      nanosleep(&t, NULL);
+      return NULL;
+    }
+    default:
+      snprintf(why, cap, "%s", strerror(errno));
+      *stop = 1;
+      return NULL;
+    }
   }
-  return fd;
+  net_quiet(fd);
+  net_timeouts(fd, idle_seconds);
+  w = net_wire(fd, 1, secret, net_now_ms() + hands * 1000LL, said, sizeof said);
+  if (!w) snprintf(why, cap, "one that dialed %s", said);
+  return w;
+}
+
+/* what is read from here on is there within SECONDS, all of it; 0 seconds, and
+   the socket's own wait is asked at each read instead */
+void zg_net_until(void *wire, int seconds)
+{
+  struct zg_wire *w = (struct zg_wire *)wire;
+  w->until = seconds > 0 ? net_now_ms() + seconds * 1000LL : 0;
 }
 
 /* all N bytes, or 0 */
-int zg_net_send(int fd, const void *p, size_t n)
+int zg_net_send(void *wire, const void *p, size_t n)
 {
+  struct zg_wire *w = (struct zg_wire *)wire;
   const char *b = (const char *)p;
+  if (w->tls) return coco_client_wire_send(w->tls, p, n);
   while (n > 0) {
-    ssize_t k = send(fd, b, n, MSG_NOSIGNAL);
+    ssize_t k = send(w->fd, b, n, MSG_NOSIGNAL);
     if (k < 0 && errno == EINTR) continue;
     if (k <= 0) return 0;
     b += k;
@@ -1971,11 +2093,15 @@ int zg_net_send(int fd, const void *p, size_t n)
 }
 
 /* all N bytes, or 0 at the end of the stream, a timeout or an error */
-int zg_net_recv(int fd, void *p, size_t n)
+int zg_net_recv(void *wire, void *p, size_t n)
 {
+  struct zg_wire *w = (struct zg_wire *)wire;
   char *b = (char *)p;
+  if (w->tls) return coco_client_wire_recv(w->tls, p, n);
   while (n > 0) {
-    ssize_t k = recv(fd, b, n, 0);
+    ssize_t k;
+    if (w->until && !net_wait(w->fd, POLLIN, w->until)) return 0;
+    k = recv(w->fd, b, n, 0);
     if (k < 0 && errno == EINTR) continue;
     if (k <= 0) return 0;
     b += k;
@@ -1984,7 +2110,17 @@ int zg_net_recv(int fd, void *p, size_t n)
   return 1;
 }
 
-void zg_net_close(int fd)
+void zg_net_close(void *wire)
 {
-  if (fd >= 0) close(fd);
+  struct zg_wire *w = (struct zg_wire *)wire;
+  if (!w) return;
+  if (w->tls) coco_client_wire_close(w->tls);
+  close(w->fd);
+  free(w);
+}
+
+/* the socket zg_net_listen made */
+void zg_net_unlisten(int lfd)
+{
+  if (lfd >= 0) close(lfd);
 }

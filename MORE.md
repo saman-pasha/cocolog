@@ -1759,6 +1759,28 @@ threads finishes a query through a standby that then dumps the same bytes.
 A server's store is ZiguratIP's, whose commit path cocolog does not change:
 a server is followed by library(replicate)'s sync.
 
+**Off the loopback, give both ends a secret** (4.7.0). Who can put rows into a
+store can put clauses there, and a promoted store runs them:
+
+```sh
+umask 077; openssl rand -hex 32 > /etc/cocolog.secret     # the same file on both hosts
+cocolog --embed /var/standby --secret /etc/cocolog.secret standby 0.0.0.0:7400 &
+cocolog --embed /var/primary --secret /etc/cocolog.secret replicate db2:7400
+```
+
+The wire is TLS 1.3 then, keyed by the file, with no certificate: a stranger, a
+false standby and one with another secret get nothing, and nobody reads what goes
+by. The file is 32 bytes at least and its owner's alone (`chmod 600`). Each store
+keeps the file's name, never what is in it, so the programs that open the primary
+say nothing of it; where the file cannot be read nothing is committed, and nothing
+goes in the clear. `--secret none` takes it away.
+
+**Several standbys** (4.7.0): `replicate db2:7400,db3:7400`. Every one holds a
+commit before it is made, so any of them can be promoted, and a promotion of any
+stops the old primary. One that does not answer stops the commits, and is named;
+the operator goes on without it by `replicate db3:7400`. After a promotion the others
+are pointed at the new primary by `promote` and `standby`.
+
 **An outbox for what a turn does to the world** (3.82.0). A turn may run
 twice -- its worker killed before its commit, it is run again -- and a turn
 rolled back never happened, so a mail it sent itself would go twice, or go

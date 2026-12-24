@@ -378,25 +378,35 @@ int zg_read_field(zg_conn *c, int *kind, int64_t *i, double *d,
 
 /* AN EMBEDDED STORE'S STANDBY (3.82.0), refused on a server's connection.
  * zg_repl_info writes the store's replica state, a `key value' line each
- * (store, role, standby, follows, position); zg_repl_set does WHAT --
- * "replicate" ARG=HOST:PORT (and syncs the standby now), "off", "promote";
- * zg_repl_serve makes this process the standby, listening on SPEC
+ * (store, role, standby, follows, secret, position); zg_repl_set does WHAT --
+ * "replicate" ARG=HOST:PORT[,HOST:PORT...] (and syncs each now), "off",
+ * "promote"; zg_repl_serve makes this process the standby, listening on SPEC
  * ([HOST:]PORT), and answers only when it can serve no more. FOLLOW, when
- * not "", is the one store whose commits it takes. */
+ * not "", is the one store whose commits it takes. SECRET (4.7.0) names the
+ * file that both ends hold: "" the one the store has, "none" no more. */
 int zg_repl_info(zg_conn *c, char *out, size_t cap);
-int zg_repl_set(zg_conn *c, const char *what, const char *arg);
-int zg_repl_serve(zg_conn *c, const char *spec, const char *follow);
+int zg_repl_set(zg_conn *c, const char *what, const char *arg, const char *secret);
+int zg_repl_serve(zg_conn *c, const char *spec, const char *follow, const char *secret);
 
-/* The standby's socket, for embed/embed.cicili: a descriptor or -1 with the
- * reason in ERR; send and recv move all N bytes or answer 0. A dialed
- * connection waits TIMEOUT_SECONDS at most for a read or a write, and an
- * accepted one IDLE_SECONDS, after which it is dropped. */
-int  zg_net_dial(const char *spec, int timeout_seconds, char *err, size_t cap);
-int  zg_net_listen(const char *spec, char *err, size_t cap);
-int  zg_net_accept(int lfd, int idle_seconds);
-int  zg_net_send(int fd, const void *p, size_t n);
-int  zg_net_recv(int fd, void *p, size_t n);
-void zg_net_close(int fd);
+/* The standby's wire, for embed/embed.cicili: a handle, or null with the
+ * reason in ERR; send and recv move all N bytes or answer 0. SECRET, when not
+ * "", is the file that keys it. A dialed connection is made, its handshake
+ * over, within TIMEOUT_SECONDS, and waits as long at most for a read or a
+ * write; an accepted one waits IDLE_SECONDS, after which it is dropped, and
+ * has HANDS seconds for its handshake. zg_net_until sets the moment by which
+ * all that is read from then on is to be there: until it is called again, the
+ * moment the handshake had. */
+void *zg_net_dial(const char *spec, const char *secret, int timeout_seconds,
+                  char *err, size_t cap);
+int   zg_net_listen(const char *spec, char *err, size_t cap);
+void *zg_net_accept(int lfd, const char *secret, int idle_seconds, int hands,
+                    int *stop, char *why, size_t cap);
+int   zg_net_secret(const char *secret, char *err, size_t cap);
+void  zg_net_until(void *w, int seconds);
+int   zg_net_send(void *w, const void *p, size_t n);
+int   zg_net_recv(void *w, void *p, size_t n);
+void  zg_net_close(void *w);
+void  zg_net_unlisten(int lfd);
 
 #ifdef __cplusplus
 }

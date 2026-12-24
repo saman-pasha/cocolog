@@ -10,6 +10,15 @@
 %%   its standby gone, commits nothing -- fenced -- until it stands by for
 %%   the new one. A standby pinned to a store takes no other's.
 %%
+%%   WHO MAY SPEAK, WHICH COMMITS, AND SEVERAL OF THEM (4.7.0). With `--secret
+%%   FILE' at both ends the wire is TLS 1.3 keyed by the file: a stranger, a
+%%   false standby and another secret each get nothing, and nothing is said in
+%%   the clear. A stranger on a clear wire is told no name, is heard on
+%%   nothing before a greeting that is accepted, and holds the standby five
+%%   seconds. A commit names the one before it, so two copies of one
+%%   primary's directory are never mixed. `replicate A,B' has every standby
+%%   hold a commit first.
+%%
 %%   A DELTA CARRIES WHAT CHANGED. `cocolog delta OLD NEW OUT' writes the
 %%   units two dumps differ on, whole; `restore OUT' takes it only over the
 %%   state OLD was -- exit 3, nothing written, over any other -- and leaves
@@ -156,11 +165,15 @@ standby_up(D, Name, Port, Follow, Pid, Status) :-
 %% the same under the environment ENV (`VAR=VALUE', or ''), set by env(1):
 %% spawn/2 puts `exec' in front, and the pid is the standby's still
 standby_up(D, Name, Port, Follow, Env, Pid, Status) :-
+    standby_up(D, Name, Port, Follow, Env, '', Pid, Status).
+
+%% and with the options OPTS (` --secret FILE', or '')
+standby_up(D, Name, Port, Follow, Env, Opts, Pid, Status) :-
     cocolog(C),
     sh_join([D, '/', Name, '.out'], Out),
     ( exists_file(Out) -> delete_file(Out) ; true ),
     ( Env == '' -> Pre = '' ; sh_join(['env ', Env, ' '], Pre) ),
-    sh_join([Pre, C, ' --embed ', D, '/', Name, ' standby 127.0.0.1:', Port, ' ', Follow,
+    sh_join([Pre, C, ' --embed ', D, '/', Name, Opts, ' standby 127.0.0.1:', Port, ' ', Follow,
              ' > ', Out, ' 2>&1'], Cmd),
     spawn(Cmd, Pid),
     ( proc_until(( file_has(Out, 'standby on') ; \+ proc_running(Pid) ), 10000, 50) -> true ; true ),
@@ -212,7 +225,13 @@ standbys(D, Port, Port2) :-
             other_counts(D, Port),
             killed_primary(D, Port),
             promotion(D, Port, Port2),
-            pinned(D, Port2)
+            pinned(D, Port2),
+            whole_again(D, Port),
+            copied_primary(D, Port),
+            strangers(D, Port),
+            never_answers(D, Port),
+            several(D, Port, Port2),
+            secret(D, Port, Port2)
         ;   section('a standby holds every commit its primary reports'),
             format("  SKIP: no standby would listen on ~w: ~w~n", [Port, Status])
         )
@@ -643,7 +662,13 @@ pinned(D, Port2) :-
     run_env(S, 'COCOLOG_STANDBY_WAIT=5', 'query "bump(_)"', O2, X2),
     refused(X2, R2),
     check('a primary of another store commits nothing through it', R2, refused),
-    has('  told why', 'takes commits of store 0123456789abcdef alone', O2),
+    has('  told why', 'takes the commits of another store', O2),
+    %% whose, it was told through 4.6.0 -- and a store that says it is that one
+    %% was let in
+    ( sub_atom(O2, _, _, _, '0123456789abcdef') -> N2 = named ; N2 = no_name ),
+    check('  and not whose', N2, no_name),
+    sh_join([D, '/q.out'], QO), ( file_has(QO, 'takes commits of store 0123456789abcdef alone') -> W2 = said ; W2 = silent ),
+    check('  which the standby\'s own stderr says', W2, said),
     proc_stop(Pid1),
     sh_join([D, '/q.dump'], QF),
     dump_to(Q, QF, OQ),
@@ -657,6 +682,255 @@ pinned(D, Port2) :-
     proc_stop(Pid3),
     same_store(D, S, Q, Same5),
     check('  the whole store first', Same5, same).
+
+%% THE WHOLE STORE OVER ONE THAT IS THERE (4.7.0): its rows are taken away newest
+%% first. Oldest first, ten thousand took eight seconds and twenty thousand
+%% thirty-two, and past some 28 000 the primary's minute was over before the
+%% standby's answer, at that commit and at each one after it
+whole_again(D, Port) :-
+    section('the whole store, sent again over the same: ten thousand clauses'),
+    store(D, w_p, P), store(D, w_s, S),
+    sh_join([D, '/many.pl'], File),
+    shl(['i=0; while [ $i -lt 10000 ]; do echo "w($i, some_words)."; i=$((i+1)); done > ', File]),
+    run(P, ['consult ', File], _, X1), check('the primary holds them', X1, 0),
+    standby_up(D, w_s, Port, '', Pid, St), check('a standby', St, up),
+    run(P, ['replicate 127.0.0.1:', Port], _, X2), check('replicate', X2, 0),
+    get_time(T0), run(P, ['replicate 127.0.0.1:', Port], _, X3), get_time(T1),
+    check('  and again', X3, 0),
+    Secs is T1 - T0, ( Secs < 4 -> R4 = soon ; R4 = Secs ),
+    check('  the second in no more time than it takes to send', R4, soon),
+    proc_stop(Pid),
+    same_store(D, P, S, Same5), check('  and the two dump the same bytes', Same5, same).
+
+%% A PRIMARY'S DIRECTORY COPIED, REPLICA AND ALL (4.7.0): two stores of one name at
+%% one count, a commit in each. Through 4.6.0 the next commit of either was
+%% taken on top of the other's, both sides saying that they were in step
+copied_primary(D, Port) :-
+    section('two copies of one primary: never a commit of the one on top of the other\'s'),
+    store(D, c_a, A), store(D, c_b, B), store(D, c_s, S),
+    run(A, 'query "assertz(first(1))"', _, X1), check('a primary', X1, 0),
+    standby_up(D, c_s, Port, '', Pid, St), check('and its standby', St, up),
+    run(A, ['replicate 127.0.0.1:', Port], _, X2), check('replicate', X2, 0),
+    shl(['cp -r ', D, '/c_a ', D, '/c_b']),
+    run(A, 'query "assertz(mine(1))"', _, X3),
+    run(B, 'query "assertz(theirs(1))"', _, X4),
+    run(A, 'query "assertz(mine(2))"', _, X5),
+    check('a commit of the one, of the other, and of the one again', [X3, X4, X5], [0, 0, 0]),
+    proc_stop(Pid),
+    same_store(D, A, S, Same6), check('  the standby holds what the last one holds', Same6, same),
+    run(S, 'query "current_predicate(theirs/1)"', O7, _),
+    ( sub_atom(O7, _, _, _, 'theirs') -> R7 = mixed ; R7 = none ),
+    check('  and nothing of the other', R7, none).
+
+%% ---- strangers on a clear wire -------------------------------------------------
+
+%% a frame: its byte, its length in eight, the lowest first, and its payload
+frame(Type, Payload, Bytes) :- length(Payload, N), le(8, N, L), append([Type|L], Payload, Bytes).
+le(0, _, []) :- !.
+le(K, N, [B|Bs]) :- B is N /\ 255, N1 is N >> 8, K1 is K - 1, le(K1, N1, Bs).
+named(Atom, [N|Cs]) :- atom_codes(Atom, Cs), length(Cs, N).
+
+%% the greeting of a store NAME at POS, by TAG
+greeting(Name, Pos, Tag, Bytes) :-
+    le(4, 16909060, O), le(4, 2, V), le(8, Pos, P), named(Name, N), le(8, Tag, T),
+    append([O, V, P, N, T], Payload), frame(0'H, Payload, Bytes).
+
+%% what a connection answers in WAIT milliseconds, as an atom of its letters (an
+%% atom ends at a byte of 0): `nothing' where it hung up, `silent' where it is
+%% open and says none
+says(C, Wait, A) :-
+    hears(C, Wait, Cs),
+    (   Cs = [_|_] -> findall(X, ( member(X, Cs), X >= 32, X < 127 ), Ls), atom_codes(A, Ls)
+    ;   tcp_why(timeout) -> A = silent ; A = nothing ).
+
+%% all it sends, till it hangs up or says no more
+hears(C, Wait, Cs) :- ( tcp_read(C, 60000, Wait, Cs0) -> hears(C, 300, Cs1), append(Cs0, Cs1, Cs) ; Cs = [] ).
+
+strangers(D, Port) :-
+    section('a stranger on a clear wire: told no name, heard on nothing before a greeting, five seconds at most'),
+    (   catch(use_module(library(tcp)), _, fail)
+    ->  store(D, c_a, A), store(D, c_s, S),
+        info(A, AI), memberchk(store-Name, AI),
+        standby_up(D, c_s, Port, '', Pid, St), check('a standby that follows a store', St, up),
+        %% another store's greeting
+        greeting(feedfacefeedface, 1, 7, G1),
+        tcp_connect('127.0.0.1', Port, C1), tcp_write(C1, G1), says(C1, 3000, A1), tcp_close(C1),
+        has('another store is refused', 'this standby follows another store', A1),
+        ( sub_atom(A1, _, _, _, Name) -> R2 = named ; R2 = no_name ), check('  and told no name', R2, no_name),
+        %% a whole store with no greeting: somebody recorded it
+        le(8, 1, P3), named(Name, N3), le(8, 0, W3), le(8, 99, T3), append([P3, N3, W3, T3], Y3), frame(0'B, Y3, B3),
+        tcp_connect('127.0.0.1', Port, C3), tcp_write(C3, B3), says(C3, 3000, A3), tcp_close(C3),
+        check('a whole store sent without a greeting: hung up on', A3, nothing),
+        %% ...or with a greeting that was refused
+        tcp_connect('127.0.0.1', Port, C4), tcp_write(C4, G1), says(C4, 3000, _), tcp_write(C4, B3), says(C4, 3000, A4), tcp_close(C4),
+        check('  and after one that was refused', A4, nothing),
+        %% eight gigabytes, says the length
+        le(8, 8589934592, L5), append([0'H], L5, B5),
+        tcp_connect('127.0.0.1', Port, C5), tcp_write(C5, B5), says(C5, 3000, A5), tcp_close(C5),
+        check('a greeting of eight gigabytes: hung up on', A5, nothing),
+        %% a byte now and then: through 4.6.0 for as long as it liked
+        tcp_connect('127.0.0.1', Port, C6), get_time(T0), trickle(C6, 24), get_time(T1), tcp_close(C6),
+        Held is T1 - T0, ( Held < 8 -> R6 = dropped ; R6 = Held ),
+        check('one that greets a byte at a time is dropped in five seconds', R6, dropped),
+        run(A, 'query "assertz(mine(3))"', O7, X7), ( X7 =:= 0 -> R7 = carried ; R7 = O7 ),
+        check('and the primary\'s next commit is carried', R7, carried),
+        proc_stop(Pid),
+        same_store(D, A, S, Same8), check('  the two dump the same bytes', Same8, same)
+    ;   format("     (skipped: no library/tcp.so; sh modules/tcp/build.sh)~n", [])
+    ).
+
+%% `H' again and again, half a second apart, till the other end is gone
+trickle(_, 0) :- !.
+trickle(C, N) :- ( catch(tcp_write(C, [0'H]), _, fail) -> proc_sleep(500), N1 is N - 1, trickle(C, N1) ; true ).
+
+%% A STANDBY THAT TAKES NO CONNECTION ANY MORE (4.7.0): stopped, with its queue full.
+%% The wait was asked of the answer and not of the dial, which waited for as
+%% long as the kernel does, two minutes
+never_answers(D, Port) :-
+    section('the dial is as long as the wait, and no longer'),
+    store(D, c_a, A),
+    standby_up(D, c_s, Port, '', Pid, St), check('a standby', St, up),
+    sh_join(['kill -STOP ', Pid], Stop), sh_exit(Stop, _),
+    %% four seconds each, and gone before the next standby listens here: one that is
+    %% dialing still would be the first that it serves
+    sh_join([D, '/hold.sh'], HF),
+    fixture(HF, [ 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do timeout 4 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1; sleep 4" 2>/dev/null & done', wait ]),
+    sh_join(['sh ', HF, ' ', Port], Hold), spawn(Hold, HPid), proc_sleep(700),
+    get_time(T0), run_env(A, 'COCOLOG_STANDBY_WAIT=2', 'query "assertz(mine(4))"', _, X2), get_time(T1),
+    refused(X2, R2), check('stopped, its queue full: the commit is refused', R2, refused),
+    Secs is T1 - T0, ( Secs < 6 -> R3 = soon ; R3 = Secs ), check('  within the wait', R3, soon),
+    sh_join(['kill -CONT ', Pid], Cont), sh_exit(Cont, _),
+    ( proc_wait(HPid, 10000, _) -> true ; proc_stop(HPid) ), proc_stop(Pid).
+
+%% ---- several standbys (4.7.0) ---------------------------------------------------
+
+several(D, Port, Port2) :-
+    section('replicate A,B: every standby holds a commit before it is made'),
+    store(D, m_p, P), store(D, m_a, A), store(D, m_b, B),
+    run(P, 'query "assertz(m(0))"', _, X0), check('a primary', X0, 0),
+    standby_up(D, m_a, Port, '', PA, SA), standby_up(D, m_b, Port2, '', PB, SB),
+    check('two standbys', SA-SB, up-up),
+    run(P, ['replicate 127.0.0.1:', Port, ',127.0.0.1:', Port2], O1, X1),
+    check('replicate to the two', X1, 0), has('  says so', 'do not all hold first', O1),
+    run(P, 'query "assertz(m(1))"', _, X2), check('  a commit', X2, 0),
+    %% the second one gone: nothing is made, and nothing is left with the first
+    sh_join(['kill -9 ', PB], KB), sh_exit(KB, _), ( proc_until(\+ proc_running(PB), 5000, 20) -> true ; true ),
+    run_env(P, 'COCOLOG_STANDBY_WAIT=5', 'query "assertz(m(2))"', O3, X3), refused(X3, R3),
+    check('one of them gone: the commit is refused', R3, refused),
+    sh_join(['cannot reach the standby at 127.0.0.1:', Port2], Which), has('  naming it', Which, O3),
+    standby_up(D, m_b, Port2, '', PB2, SB2), check('back again', SB2, up),
+    run(P, 'query "assertz(m(3))"', _, X4), check('  the next commit goes', X4, 0),
+    proc_stop(PA), proc_stop(PB2),
+    same_store(D, P, A, Same5), check('  the first dumps the same bytes', Same5, same),
+    same_store(D, P, B, Same6), check('  and the second', Same6, same),
+    info(P, PI), info(A, AI), info(B, BI), memberchk(position-PP, PI), memberchk(position-AP, AI), memberchk(position-BP, BI),
+    check('  all three at one position', AP-BP, PP-PP),
+    %% one of them promoted: the old primary commits nothing
+    run(A, promote, _, X7), check('the first promoted', X7, 0),
+    standby_up(D, m_b, Port2, '', PB3, SB3), check('  the second there still', SB3, up),
+    run_env(P, 'COCOLOG_STANDBY_WAIT=5', 'query "assertz(m(4))"', _, X8), refused(X8, R8),
+    check('  the old primary commits nothing', R8, refused),
+    %% and with the one that is left, by the operator's word
+    run(P, ['replicate 127.0.0.1:', Port2], _, X9), run(P, 'query "assertz(m(5))"', _, X10),
+    check('replicate to the one that is left, and it commits', X9-X10, 0-0),
+    proc_stop(PB3),
+    same_store(D, P, B, Same11), check('  the two dump the same bytes', Same11, same),
+    run(P, 'replicate 127.0.0.1:1,,127.0.0.1:2', O12, X12), check('no name between two commas', X12, 1),
+    has('  says how they are written', 'several have a comma between two', O12).
+
+%% ---- the secret (4.7.0) ---------------------------------------------------------
+
+secret(D, Port, Port2) :-
+    section('--secret FILE: the wire is for those who hold it'),
+    sh_join([D, '/k'], K), sh_join([D, '/k2'], K2),
+    secret_file(K), secret_file(K2),
+    sh_join([' --secret ', K], By), sh_join([' --secret ', K2], By2),
+    store(D, k_p, P0), store(D, k_s, S), sh_join([P0, By], P), sh_join([P0, By2], P2),
+    run(P0, 'query "assertz(card(\'4111 1111 1111 1111\'))"', _, X0), check('a primary', X0, 0),
+    standby_up(D, k_s, Port, '', '', By, Pid, St),
+    (   sub_atom(St, _, _, _, 'without TLS')
+    ->  format("     (skipped: this cocolog was built without TLS)~n", [])
+    ;   check('a standby with a secret', St, up),
+        sh_join(['replicate 127.0.0.1:', Port], Verb),
+        run_env(P0, 'COCOLOG_STANDBY_WAIT=5', Verb, O1, X1), check('a primary without one is refused', X1, 1),
+        has('  the wire says nothing', 'did not answer the greeting', O1),
+        run(P2, Verb, O2, X2), check('one with another is refused', X2, 1),
+        has('  saying so', 'holds another secret than the one in', O2),
+        run(P, Verb, _, X3), check('one with the same goes through', X3, 0),
+        run(P0, 'query "assertz(paid(1))"', _, X4), check('  and a commit after it, that names none', X4, 0),
+        info(P0, PI), memberchk(standby-PS, PI), sh_join(['tls:127.0.0.1:', Port], Tls),
+        check('  the store keeps it so that an older cocolog ships nothing', PS, Tls),
+        memberchk(secret-PK, PI), ( sub_atom(PK, _, _, 0, '/k') -> R5 = its_name ; R5 = PK ),
+        check('  and the file\'s name, not what is in it', R5, its_name),
+        ( ( sh_join(['grep -rqf ', K, ' ', D, '/k_p ', D, '/k_s ', D, '/k_s.out'], Gr), sh_exit(Gr, 0) ) -> R6 = found ; R6 = nowhere ),
+        check('  which is in no file of the two', R6, nowhere),
+        %% the file as it must be
+        sh_join([D, '/k.away'], Away),
+        shl(['mv ', K, ' ', Away]), run(P0, 'query "assertz(paid(2))"', O7, X7), shl(['mv ', Away, ' ', K]),
+        check('the file gone: nothing is committed', X7, 1), has('  nor said in the clear', 'cannot be read', O7),
+        shl(['chmod 644 ', K]), run(P0, 'query "assertz(paid(3))"', O8, _), shl(['chmod 600 ', K]),
+        has('  open to others: refused', 'chmod 600 it', O8),
+        sh_join([D, '/k5'], K5), shl(['printf hello > ', K5, '; chmod 600 ', K5]),
+        run(P0, ['--secret ', K5, ' ', Verb], O9, _), has('  five bytes: refused', '32 at least are wanted', O9),
+        run(P0, 'query "assertz(paid(4))"', _, X10), check('  and as it was: committed', X10, 0),
+        %% a stranger's greeting in the clear, and the standby goes on
+        (   catch(use_module(library(tcp)), _, fail)
+        ->  greeting(feedfacefeedface, 0, 0, G11), tcp_connect('127.0.0.1', Port, C11), tcp_write(C11, G11), says(C11, 3000, A11), tcp_close(C11),
+            ( sub_atom(A11, _, _, _, follows) -> R11 = answered ; R11 = nothing_said ),
+            check('a greeting in the clear is told nothing', R11, nothing_said),
+            false_standby(D, P0, Port2, K)
+        ;   format("     (skipped: no library/tcp.so)~n", []) ),
+        false_certificate(D, Port2, By),
+        run(P0, 'query "assertz(paid(5))"', _, X12), check('and the primary commits', X12, 0),
+        proc_stop(Pid),
+        same_store(D, P0, S, Same13), check('  the two dump the same bytes', Same13, same),
+        run(S, promote, O14, X14), check('promoted', X14, 0), has('  it keeps the secret\'s name', '/k', O14),
+        run(P0, '--secret none replicate off', _, _)
+    ).
+
+secret_file(F) :-
+    shl(['umask 077; head -c 32 /dev/urandom | od -An -v -tx1 | tr -d " \\n" > ', F, '; echo >> ', F]).
+
+%% A FALSE STANDBY, this process: it hears a handshake and nothing of the store. A
+%% primary with no secret greets it by its name, in the clear
+false_standby(D, P, Port, K) :-
+    sh_join([D, '/k_q'], Q), sh_join([D, '/k_p'], Kp),
+    shl(['cp -r ', Kp, ' ', Q]),
+    info(P, PI), memberchk(store-Name, PI),
+    heard(D, Port, ['--embed ', Q, ' --secret ', K, ' replicate 127.0.0.1:', Port], H1),
+    ( H1 == [] -> R1 = no_word ; H1 = [B1|_], ( B1 =:= 22 -> R1 = handshake ; R1 = B1 ) ),
+    check('a false standby hears a handshake', R1, handshake),
+    ( ( member(W, [Name, '4111']), atom_codes(W, WC), append(_, T, H1), append(WC, _, T) ) -> R2 = W ; R2 = none ),
+    check('  and nothing of the store in it', R2, none),
+    heard(D, Port, ['--embed ', Q, ' --secret none replicate 127.0.0.1:', Port], H3),
+    atom_codes(Name, NC), ( ( append(_, T3, H3), append(NC, _, T3) ) -> R3 = name ; R3 = none ),
+    check('  where one without a secret says its name', R3, name).
+
+%% ONE THAT ANSWERS WITH A CERTIFICATE. TLS lets a server pass the key by, and OpenSSL's
+%% client believes any certificate unless it is told not to: the prototype sent
+%% such a one the whole store
+false_certificate(D, Port, By) :-
+    (   \+ sh_exit('command -v openssl >/dev/null 2>&1', 0)
+    ->  format("     (skipped: no openssl)~n", [])
+    ;   sh_join(['openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ', D, '/fk.pem -out ', D,
+                 '/fc.pem -days 2 -subj /CN=localhost >/dev/null 2>&1'], Make), sh_exit(Make, _),
+        sh_join(['timeout 15 openssl s_server -accept ', Port, ' -cert ', D, '/fc.pem -key ', D, '/fk.pem -tls1_3 > ', D, '/fs.out 2>&1'], Srv),
+        spawn(Srv, Pid), ( proc_until(listening(Port), 5000, 50) -> true ; true ),
+        sh_join(['env COCOLOG_STANDBY_WAIT=4'], Env), sh_join(['--embed ', D, '/k_q', By], Q),
+        sh_join(['replicate 127.0.0.1:', Port], Verb), run_env(Q, Env, Verb, O1, X1), proc_stop(Pid),
+        check('one that shows a certificate is no standby', X1, 1), has('  and is told so', 'holds another secret than the one in', O1),
+        sh_join([D, '/fs.out'], FO), ( file_has(FO, '4111') -> R2 = the_store ; R2 = nothing ),
+        check('  and hears nothing of the store', R2, nothing)
+    ).
+
+%% the bytes that cocolog ARGS sends to PORT, where this process listens, before it is
+%% hung up on
+heard(D, Port, Args, Cs) :-
+    tcp_listen(Port, L),
+    cocolog(C), sh_join(Args, A), sh_join(['env COCOLOG_STANDBY_WAIT=4 ', C, ' ', A, ' > ', D, '/heard.out 2>&1'], Cmd), spawn(Cmd, Pid),
+    (   tcp_accept(L, 5000, S, _) -> hears(S, 2000, Cs), tcp_close(S) ; Cs = [] ),
+    tcp_close(L),
+    ( proc_wait(Pid, 15000, _) -> true ; proc_stop(Pid) ).
 
 %% ---- the delta -----------------------------------------------------------------
 

@@ -156,6 +156,20 @@ COCO_WEAK void  coco_client_tls_close(void *handle);
  * the client reports `read failed'; with it, the alert. */
 COCO_WEAK int   coco_client_tls_why(void *handle, char *buf, size_t cap);
 
+/* A WIRE BOTH ENDS OF WHICH HOLD ONE SECRET (4.7.0): the standby's, TLS 1.3
+ * with the secret as its pre-shared key and no certificate at all. SERVER is
+ * 1 for the end that accepted FD. UNTIL points at a moment of the monotonic
+ * clock, in milliseconds, past which a read gives up, 0 for none; it is read
+ * at each read, and the caller moves it. SECRET is a FILE's name. The handle,
+ * or null with ERR; each of the others as the socket call it stands for, all
+ * N bytes or 0. */
+COCO_WEAK int   coco_client_wire_check(const char *secret, char *err, size_t cap);
+COCO_WEAK void *coco_client_wire_open(int fd, int server, const char *secret,
+                                      const long long *until, char *err, size_t cap);
+COCO_WEAK int   coco_client_wire_send(void *handle, const void *buf, size_t n);
+COCO_WEAK int   coco_client_wire_recv(void *handle, void *buf, size_t n);
+COCO_WEAK void  coco_client_wire_close(void *handle);
+
 /* Undoes Zeytun's five escapes, in place. Answers the resulting length; the
  * result is always shorter or the same, so nothing is reallocated. */
 size_t zt_unescape(char *s);

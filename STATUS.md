@@ -28591,3 +28591,42 @@ that meets a server without it waits for the row as 4.5.0 did.
 CHECKED. test/distribute.pl, 97 checks over a server and an embedded store, 31 of them new; the new
 ones are red on 4.5.0, but for those that say what stayed. The untraced engine's instructions are
 4.5.0's (tools/flow/zero.sh, within 0.0003 %).
+
+## Who may speak to a standby, and which commits it has (4.7.0)
+
+**WHOEVER REACHED A STANDBY'S PORT COULD PUT A STORE OF ITS OWN IN PLACE OF ITS PRIMARY'S.** A stranger
+was refused with the name of the store that the standby follows, wrote that name into a store of its
+own, and was let in the second time; pinning the standby to a store (`standby PORT STORE`) told the name
+the same way. What it put there is clauses, and a promoted store runs them. What the primary sent went
+by in the clear.
+
+- **`--secret FILE`** at both ends: the wire is TLS 1.3 keyed by the file, with no certificate
+  (client/tls.c). A stranger, a false standby, one with another secret and one that shows a
+  certificate get nothing and hear nothing of the store. The store keeps the file's name, so the
+  programs that open it say nothing of it; a file that cannot be read, or that others can, or of fewer
+  than 32 bytes, is a refused commit and never one in the clear. An older cocolog that opens such a
+  store commits nothing.
+- **On a clear wire** a stranger is told no name, is heard on nothing before a greeting that was
+  accepted (a whole store that somebody had recorded was taken when it was sent alone), and has five
+  seconds for it. A standby that listens off the loopback with no secret says what that means.
+
+**TWO STORES AT ONE COUNT WERE TAKEN FOR ONE.** The primary and its standby counted the commits they had
+shared. A primary's directory copied, replica and all, and a commit in each of the two: the next commit
+of either went on top of the other's rows, both sides saying they were in step. Each commit has a tag of
+its own now, 63 bits drawn for it, and names the one before it.
+
+**A STORE OF SOME 28 000 CLAUSES COULD STOP ITS PRIMARY FOR GOOD.** A standby that was one commit apart was
+sent the whole store and took away its old rows oldest first, which is quadratic: 2 s for 5 000 clauses,
+8 for 10 000, 32 for 20 000. Past a minute the primary had given up, the standby finished one ahead, and
+the next commit began again. Newest first, ten thousand take no longer than into an empty store. The wait
+bounds the dial too, which waited as long as the kernel does, and grows by a second for each megabyte sent.
+
+**SEVERAL STANDBYS**: `replicate A,B`. Each of them holds a commit before it is made, so any can be
+promoted, and that stops the old primary. One that does not answer stops the commits, and is named.
+
+**A `--tls` CLIENT WHOSE SERVER ENDS IS TOLD SO**: a write to it was a SIGPIPE, the process ended with no word.
+
+**BOTH ENDS ARE TO BE ONE RELEASE'S**: 4.6.0 and this one refuse each other, and say why.
+
+CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
+over the client's TLS.

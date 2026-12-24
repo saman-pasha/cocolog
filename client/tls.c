@@ -14,8 +14,9 @@
  * ports. A second copy here would be a second place to forget the
  * hostname check.
  *
- * IT IS A CLIENT ONLY. There is no accept and no server context:
- * library(tls) is the module for a cocolog that LISTENS, and its names
+ * BY CERTIFICATE IT IS A CLIENT ONLY. The one accept here is the standby's
+ * (4.7.0, `coco_client_wire_*' at the end), whose two ends hold one secret and
+ * no certificate; library(tls) is the module for a cocolog that LISTENS, and its names
  * are `coco_tls_*' -- which is why these are `coco_client_tls_*'. Both
  * live in one process when a cocolog serves and queries at once, and two
  * `coco_tls_close' would be one symbol.
@@ -45,6 +46,104 @@
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
+#include <openssl/hmac.h>
+#include <openssl/crypto.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
+/* ---- the socket under both ------------------------------------------------
+ *
+ * A WRITE TO A PEER THAT IS GONE IS AN ERROR AND NOT A SIGNAL (4.7.0).
+ * SSL_set_fd's BIO writes with write(2), which raises SIGPIPE there: through
+ * 4.6.0 a server that ended under a `--tls' client ended the client too, with
+ * no word. This one sends as the plain connections do. A read waits until
+ * *UNTIL where there is one (`coco_client_wire_open'), and as long as the
+ * socket does where there is none. */
+struct quiet { int fd; const long long *until; };
+
+static long long tls_now_ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long) t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+static int quiet_write(BIO *b, const char *p, int n)
+{
+  struct quiet *q = (struct quiet *) BIO_get_data(b);
+  int k;
+  do k = (int) send(q->fd, p, (size_t) n, MSG_NOSIGNAL); while (k < 0 && errno == EINTR);
+  return k;
+}
+
+static int quiet_read(BIO *b, char *p, int n)
+{
+  struct quiet *q = (struct quiet *) BIO_get_data(b);
+  int k;
+  if (q->until != NULL && *q->until != 0) {
+    struct pollfd w;
+    int r;
+    do {
+      long long left = *q->until - tls_now_ms();
+      w.fd = q->fd; w.events = POLLIN; w.revents = 0;
+      r = left <= 0 ? 0 : poll(&w, 1, left > 2000000000LL ? 2000000000 : (int) left);
+    } while (r < 0 && errno == EINTR);
+    if (r <= 0) { errno = ETIMEDOUT; return -1; }
+  }
+  do k = (int) recv(q->fd, p, (size_t) n, 0); while (k < 0 && errno == EINTR);
+  return k;
+}
+
+static long quiet_ctrl(BIO *b, int cmd, long a, void *p)
+{ (void) b; (void) a; (void) p; return cmd == BIO_CTRL_FLUSH ? 1 : 0; }
+
+static int quiet_new(BIO *b) { BIO_set_init(b, 1); return 1; }
+
+static int quiet_free(BIO *b)
+{ if (b != NULL) { free(BIO_get_data(b)); BIO_set_data(b, NULL); } return 1; }
+
+static BIO_METHOD *quiet_method;
+static pthread_once_t quiet_once = PTHREAD_ONCE_INIT;
+
+static void quiet_make(void)
+{
+  BIO_METHOD *m = BIO_meth_new(BIO_TYPE_SOURCE_SINK | BIO_get_new_index(), "cocolog socket");
+  if (m == NULL) return;
+  BIO_meth_set_write(m, quiet_write);
+  BIO_meth_set_read(m, quiet_read);
+  BIO_meth_set_ctrl(m, quiet_ctrl);
+  BIO_meth_set_create(m, quiet_new);
+  BIO_meth_set_destroy(m, quiet_free);
+  quiet_method = m;
+}
+
+/* SSL over FD by it; 1, or 0 for no memory */
+static int quiet_on(SSL *ssl, int fd, const long long *until)
+{
+  struct quiet *q;
+  BIO *b;
+  pthread_once(&quiet_once, quiet_make);
+  if (quiet_method == NULL) return 0;
+  q = (struct quiet *) calloc(1, sizeof *q);
+  if (q == NULL) return 0;
+  b = BIO_new(quiet_method);
+  if (b == NULL) { free(q); return 0; }
+  q->fd = fd;
+  q->until = until;
+  BIO_set_data(b, q);
+  SSL_set_bio(ssl, b, b);
+  return 1;
+}
 
 struct zt_tls {
   SSL_CTX *ctx;
@@ -138,7 +237,7 @@ void *coco_client_tls_open(int fd, const char *host, const coco_tls_options *o,
     SSL_set_verify(t->ssl, SSL_VERIFY_PEER, NULL);
   }
 
-  if (SSL_set_fd(t->ssl, fd) != 1) { ssl_why(err, errcap, "cannot use the socket"); goto bad; }
+  if (!quiet_on(t->ssl, fd, NULL)) { ssl_why(err, errcap, "cannot use the socket"); goto bad; }
 
   if (SSL_connect(t->ssl) != 1) {
     /* THE VERIFICATION RESULT IS THE USEFUL HALF of a failed handshake:
@@ -239,7 +338,241 @@ void coco_client_tls_close(void *handle)
   free(t);
 }
 
+/* ---- the standby's wire (4.7.0) --------------------------------------------
+ *
+ * ONE SECRET, HELD BY BOTH ENDS, AND NOTHING ELSE. TLS 1.3 with an external
+ * pre-shared key proves to each that the other holds it, and draws keys of the
+ * connection's own from a Diffie-Hellman exchange beside it, so that a secret
+ * that leaks later opens no connection that is over. No certificate, no
+ * authority, nothing negotiated.
+ *
+ * TWO CHECKS SAY THE PEER USED THE SECRET, and each alone would do. OpenSSL's
+ * client goes on with a CERTIFICATE where the server picks one over the key,
+ * and SSL_VERIFY_NONE, its default, believes any: a false standby was sent the
+ * whole store that way in the prototype. So the client verifies, with no
+ * authority named, which refuses every certificate; and both ends ask
+ * SSL_session_reused, which only the key makes 1. (SSL_VERIFY_PEER on the
+ * server's end refuses every good peer: `session id context uninitialized'.)
+ *
+ * THE SECRET IS A FILE, read at each connection, its name and never its text
+ * in the store and on the command line: a variable's text is in
+ * /proc/PID/environ and in every child of shell/1. Who sees the wire can try
+ * guesses against the greeting, so it is random and long, and no pass phrase:
+ * `openssl rand -hex 32'. */
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined OPENSSL_NO_PSK
+
+static const char wire_id[] = "cocolog standby 1";
+
+struct wire {
+  SSL_CTX *ctx;
+  SSL     *ssl;
+  unsigned char psk[32];
+};
+
+/* the secret in PATH into OUT (CAP): its bytes, a last newline off; -1 with ERR */
+static long wire_secret(const char *path, unsigned char *out, size_t cap, char *err, size_t ecap)
+{
+  struct stat st;
+  ssize_t k;
+  size_t n = 0;
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0) {
+    snprintf(err, ecap, "the secret in %s cannot be read: %s", path, strerror(errno));
+    return -1;
+  }
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    snprintf(err, ecap, "the secret in %s is no file", path);
+    goto bad;
+  }
+  if ((st.st_mode & 077) != 0) {
+    snprintf(err, ecap, "the secret in %s is open to others: chmod 600 it", path);
+    goto bad;
+  }
+  if (st.st_uid != geteuid() && st.st_uid != 0) {
+    snprintf(err, ecap, "the secret in %s is another user's", path);
+    goto bad;
+  }
+  while (n < cap && (k = read(fd, out + n, cap - n)) != 0) {
+    if (k < 0) {
+      if (errno == EINTR) continue;
+      snprintf(err, ecap, "the secret in %s cannot be read: %s", path, strerror(errno));
+      goto bad;
+    }
+    n += (size_t) k;
+  }
+  close(fd);
+  fd = -1;
+  if (n == cap) {
+    snprintf(err, ecap, "the secret in %s is longer than %lu bytes", path, (unsigned long) cap - 1);
+    goto bad;
+  }
+  if (n > 0 && out[n - 1] == '\n') n--;
+  if (n > 0 && out[n - 1] == '\r') n--;
+  if (n < 32) {
+    snprintf(err, ecap, "the secret in %s is %lu bytes, and 32 at least are wanted: `openssl rand -hex 32' makes one",
+             path, (unsigned long) n);
+    goto bad;
+  }
+  return (long) n;
+bad:
+  if (fd >= 0) close(fd);
+  OPENSSL_cleanse(out, cap);
+  return -1;
+}
+
+int coco_client_wire_check(const char *secret, char *err, size_t cap)
+{
+  unsigned char buf[4096];
+  long n = wire_secret(secret, buf, sizeof buf, err, cap);
+  OPENSSL_cleanse(buf, sizeof buf);
+  return n >= 0;
+}
+
+static unsigned wire_client(SSL *s, const char *hint, char *id, unsigned idcap,
+                            unsigned char *psk, unsigned pcap)
+{
+  struct wire *w = (struct wire *) SSL_get_app_data(s);
+  (void) hint;
+  if (idcap < sizeof wire_id || pcap < 32) return 0;
+  memcpy(id, wire_id, sizeof wire_id);
+  memcpy(psk, w->psk, 32);
+  return 32;
+}
+
+static unsigned wire_server(SSL *s, const char *id, unsigned char *psk, unsigned pcap)
+{
+  struct wire *w = (struct wire *) SSL_get_app_data(s);
+  if (pcap < 32 || id == NULL || strcmp(id, wire_id) != 0) return 0;
+  memcpy(psk, w->psk, 32);
+  return 32;
+}
+
+void coco_client_wire_close(void *handle)
+{
+  struct wire *w = (struct wire *) handle;
+  if (w == NULL) return;
+  /* no SSL_shutdown: each frame carries its length, and a peer that is gone
+   * is not waited for */
+  if (w->ssl != NULL) SSL_free(w->ssl);
+  if (w->ctx != NULL) SSL_CTX_free(w->ctx);
+  OPENSSL_cleanse(w, sizeof *w);
+  free(w);
+}
+
+/* why the handshake did not come about, in words that say what to look at */
+static void wire_why(int server, int e, const char *secret, char *err, size_t cap)
+{
+  unsigned long q = ERR_peek_error();
+  int r = q ? ERR_GET_REASON(q) : 0;
+  if (q == 0 && errno == ETIMEDOUT)
+    snprintf(err, cap, "%s", server ? "said nothing for too long" : "did not answer the handshake");
+  else if (q == 0 || (e == SSL_ERROR_SYSCALL && errno != 0)
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
+           || r == SSL_R_UNEXPECTED_EOF_WHILE_READING
+#endif
+          )
+    snprintf(err, cap, "%s", server ? "hung up in the handshake" : "holds no secret, or hung up");
+  else if (r == SSL_R_BINDER_DOES_NOT_VERIFY || r == SSL_R_TLSV1_ALERT_DECRYPT_ERROR
+           || r == SSL_R_SSLV3_ALERT_HANDSHAKE_FAILURE
+           || r == SSL_R_SSLV3_ALERT_ILLEGAL_PARAMETER
+           || r == SSL_R_CERTIFICATE_VERIFY_FAILED)
+    snprintf(err, cap, "holds another secret than the one in %s, or none", secret);
+  else {
+    const char *t = ERR_reason_error_string(q);
+    snprintf(err, cap, "made no connection by the secret in %s: %s", secret, t ? t : "the handshake failed");
+  }
+}
+
+void *coco_client_wire_open(int fd, int server, const char *secret,
+                            const long long *until, char *err, size_t cap)
+{
+  struct wire *w = (struct wire *) calloc(1, sizeof *w);
+  unsigned char buf[4096];
+  unsigned len = 32;
+  long n;
+  int k;
+  if (w == NULL) { snprintf(err, cap, "out of memory"); return NULL; }
+  n = wire_secret(secret, buf, sizeof buf, err, cap);
+  if (n < 0) { free(w); return NULL; }
+  /* the queue is the thread's, and library(tls) and library(x509) use it too */
+  ERR_clear_error();
+  if (HMAC(EVP_sha256(), buf, (int) n, (const unsigned char *) wire_id, sizeof wire_id - 1,
+           w->psk, &len) == NULL) goto bad;
+  OPENSSL_cleanse(buf, sizeof buf);
+  w->ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+  if (w->ctx == NULL
+      || SSL_CTX_set_min_proto_version(w->ctx, TLS1_3_VERSION) != 1
+      || SSL_CTX_set_ciphersuites(w->ctx, "TLS_AES_128_GCM_SHA256") != 1
+      || SSL_CTX_set_num_tickets(w->ctx, 0) != 1) goto bad;
+  SSL_CTX_set_session_cache_mode(w->ctx, SSL_SESS_CACHE_OFF);
+  if (server) SSL_CTX_set_psk_server_callback(w->ctx, wire_server);
+  else {
+    SSL_CTX_set_psk_client_callback(w->ctx, wire_client);
+    SSL_CTX_set_verify(w->ctx, SSL_VERIFY_PEER, NULL);
+  }
+  w->ssl = SSL_new(w->ctx);
+  if (w->ssl == NULL) goto bad;
+  SSL_set_app_data(w->ssl, w);
+  if (!quiet_on(w->ssl, fd, until)) goto bad;
+  errno = 0;
+  k = server ? SSL_accept(w->ssl) : SSL_connect(w->ssl);
+  if (k != 1) {
+    wire_why(server, SSL_get_error(w->ssl, k), secret, err, cap);
+    goto out;
+  }
+  if (!SSL_session_reused(w->ssl)) {
+    snprintf(err, cap, "holds another secret than the one in %s, or none", secret);
+    goto out;
+  }
+  OPENSSL_cleanse(w->psk, sizeof w->psk);
+  return w;
+bad:
+  OPENSSL_cleanse(buf, sizeof buf);
+  ssl_why(err, cap, "cannot make the wire's TLS");
+out:
+  ERR_clear_error();
+  coco_client_wire_close(w);
+  return NULL;
+}
+
+/* A whole store may be more than an int counts, which is what OpenSSL takes */
+int coco_client_wire_send(void *handle, const void *buf, size_t n)
+{
+  struct wire *w = (struct wire *) handle;
+  const char *b = (const char *) buf;
+  while (n > 0) {
+    int c = n > (size_t) (1 << 30) ? 1 << 30 : (int) n, k;
+    ERR_clear_error();
+    k = SSL_write(w->ssl, b, c);
+    if (k <= 0) return 0;
+    b += k;
+    n -= (size_t) k;
+  }
+  return 1;
+}
+
+int coco_client_wire_recv(void *handle, void *buf, size_t n)
+{
+  struct wire *w = (struct wire *) handle;
+  char *b = (char *) buf;
+  while (n > 0) {
+    int c = n > (size_t) (1 << 30) ? 1 << 30 : (int) n, k;
+    ERR_clear_error();
+    k = SSL_read(w->ssl, b, c);
+    if (k <= 0) return 0;
+    b += k;
+    n -= (size_t) k;
+  }
+  return 1;
+}
+
+#else  /* an OpenSSL with no external key */
+#define COCO_WIRE_STUB "this cocolog's TLS library has no pre-shared keys, which --secret needs (OpenSSL 1.1.1 or later)"
+#endif
+
 #else  /* no OpenSSL at build time */
+
+#define COCO_WIRE_STUB "this cocolog was built without TLS, which --secret needs -- rebuild where OpenSSL headers are present"
 
 /* THE STUB IS NOT AN ERROR PATH, it is the honest answer to a build that
  * had no OpenSSL. `--https' reports it by name; everything else in the
@@ -261,4 +594,19 @@ long coco_client_tls_recv(void *h, void *b, size_t n)       { (void)h; (void)b; 
 void coco_client_tls_close(void *h)                          { (void)h; }
 int  coco_client_tls_why(void *h, char *b, size_t c)         { (void)h; (void)b; (void)c; return 0; }
 
+#endif
+
+#ifdef COCO_WIRE_STUB
+int coco_client_wire_check(const char *secret, char *err, size_t cap)
+{ (void) secret; snprintf(err, cap, "%s", COCO_WIRE_STUB); return 0; }
+void *coco_client_wire_open(int fd, int server, const char *secret,
+                            const long long *until, char *err, size_t cap)
+{
+  (void) fd; (void) server; (void) secret; (void) until;
+  snprintf(err, cap, "%s", COCO_WIRE_STUB);
+  return NULL;
+}
+int  coco_client_wire_send(void *h, const void *b, size_t n) { (void)h; (void)b; (void)n; return 0; }
+int  coco_client_wire_recv(void *h, void *b, size_t n)       { (void)h; (void)b; (void)n; return 0; }
+void coco_client_wire_close(void *h)                         { (void)h; }
 #endif

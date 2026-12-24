@@ -212,7 +212,8 @@ a sync carries only what changed (`cocolog delta`, restored only over the
 state it was made against), and an embedded store keeps a STANDBY in step:
 `cocolog --embed P replicate HOST:PORT` ships each commit to a `cocolog
 --embed S standby PORT` before it makes it, so a primary killed mid-work has
-lost no commit it reported, and `promote` makes the standby a store of its
+lost no commit it reported (over TLS 1.3 by a secret both hold, and to several of
+them, since 4.7.0), and `promote` makes the standby a store of its
 own. What a turn does to the world it asks for with `outbox_put/2`, a row of
 the turn's own transaction, which `library(outbox)` delivers at least once
 under a key its receiver can know a second delivery by; and a pool takes a

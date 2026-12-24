@@ -2393,25 +2393,48 @@
   ;;; NOT CARRIED: a store of another byte order (refused at the greeting:
   ;;; a row is packed in this machine's), and the server arrangement --
   ;;; ZiguratIP has no standby of its own, and library(replicate) copies a
-  ;;; server's knowledge base asynchronously. THE WIRE TRUSTS ITS PEER: no
-  ;;; certificate and no password, so a standby listens on the loopback
-  ;;; unless told a host, and a host it is told is a network the operator
-  ;;; trusts.
+  ;;; server's knowledge base asynchronously.
+  ;;;
+  ;;; WHO MAY SPEAK (4.7.0). With a SECRET, a file both ends hold, the wire is TLS
+  ;;; 1.3 keyed by it (client/tls.c), and nobody else is heard or reads.
+  ;;; Without one a standby trusts whoever reaches it, so it listens on the
+  ;;; loopback unless told a host, and says so when it is told one: who can
+  ;;; put rows into a store can put clauses there, and a promoted store runs
+  ;;; them. A STORE'S NAME IS NO PASSWORD: a stranger was told it in the
+  ;;; refusal through 4.6.0, wrote it into a store of its own and was let in.
+  ;;;
+  ;;; WHICH COMMITS, AND NOT ONLY HOW MANY (4.7.0): each shared commit has a TAG,
+  ;;; 63 bits drawn for it, kept beside the position. A commit names the one
+  ;;; before it, so equal tags are equal histories. Two copies of one
+  ;;; primary's directory, a commit in each, were at one position with other
+  ;;; rows, and the standby took the next commit of either on top of the
+  ;;; other's.
+  ;;;
+  ;;; SEVERAL STANDBYS ALL HOLD A COMMIT BEFORE IT IS MADE (4.7.0): any one of them
+  ;;; can take over, and one promoted stops the old primary, which would not be
+  ;;; so if some of them were enough.
 
   (code "extern \"C\" {")
-  (code "int zg_net_dial(const char*, int, char*, size_t);")
+  (code "void *zg_net_dial(const char*, const char*, int, char*, size_t);")
   (code "int zg_net_listen(const char*, char*, size_t);")
-  (code "int zg_net_accept(int, int);")
-  (code "int zg_net_send(int, const void*, size_t);")
-  (code "int zg_net_recv(int, void*, size_t);")
-  (code "void zg_net_close(int);")
+  (code "void *zg_net_accept(int, const char*, int, int, int*, char*, size_t);")
+  (code "int zg_net_secret(const char*, char*, size_t);")
+  (code "void zg_net_until(void*, int);")
+  (code "int zg_net_send(void*, const void*, size_t);")
+  (code "int zg_net_recv(void*, void*, size_t);")
+  (code "void zg_net_close(void*);")
+  (code "void zg_net_unlisten(int);")
   (code "}")
-  (decl) (func zg_net_dial ((const char * spec) (int t) (char * err) (size_t cap)) (out int))
+  (decl) (func zg_net_dial ((const char * spec) (const char * secret) (int t) (char * err) (size_t cap)) (out void *))
   (decl) (func zg_net_listen ((const char * spec) (char * err) (size_t cap)) (out int))
-  (decl) (func zg_net_accept ((int lfd) (int idle)) (out int))
-  (decl) (func zg_net_send ((int fd) (const void * p) (size_t n)) (out int))
-  (decl) (func zg_net_recv ((int fd) (void * p) (size_t n)) (out int))
-  (decl) (func zg_net_close ((int fd)) (out void))
+  (decl) (func zg_net_accept ((int lfd) (const char * secret) (int idle) (int hands) (int * stop)
+                              (char * why) (size_t cap)) (out void *))
+  (decl) (func zg_net_secret ((const char * secret) (char * err) (size_t cap)) (out int))
+  (decl) (func zg_net_until ((void * w) (int seconds)) (out void))
+  (decl) (func zg_net_send ((void * w) (const void * p) (size_t n)) (out int))
+  (decl) (func zg_net_recv ((void * w) (void * p) (size_t n)) (out int))
+  (decl) (func zg_net_close ((void * w)) (out void))
+  (decl) (func zg_net_unlisten ((int lfd)) (out void))
   (decl) (func ce_now_ms () (out llong))
 
   ;;; a short text: a byte of its length, then its bytes
@@ -2459,17 +2482,22 @@
         (func ,idcb ((void * u) (,row * r)) (out bool)
           (ce_ids_push (cast (CeIds *) u) (-> r ID))
           (return #t))
+        ;; THE NEWEST ROW FIRST (4.7.0): the engine keeps its place in an index
+        ;; from one deletion to the next, and the oldest first it walks past
+        ;; all the dead before it. 20 000 clauses of one predicate took a
+        ;; standby 32 s, by when a primary that waits 60 had given up at some
+        ;; 28 000, and sent the whole store again at its next commit, for ever
         (func ,wipe () (out void)
           (let ((CeIds ids))
             (set ($ ids v) nil) (set ($ ids n) 0) (set ($ ids cap) 0)
             (,cur (aof ce_mem) (cast (void *) (aof ids)) ,idcb)
-            (let ((int i . 0))
-              (while (< i ($ ids n))
+            (let ((int i . #'(- ($ ids n) 1)))
+              (while (>= i 0)
                 (let ((,gst g))
                   (set ($ g got) 0)
                   (,eqf (aof ce_mem) (nth i ($ ids v)) (cast (void *) (aof g)) ,gcb)
                   (if (== ($ g got) 1) (,del (aof ce_mem) (aof ($ g row)))))
-                (set i (+ i 1))))
+                (set i (- i 1))))
             (ce_ids_free (aof ids))))
         (func ,app ((int op) (const char * p) (size_t n)) (out int)
           (let ((,row row))
@@ -2573,20 +2601,36 @@
 
   ;; ---- the replica's state -------------------------------------------
   ;;; ROLE `primary', `standby', or `-' for a store that never said;
-  ;;; STANDBY the HOST:PORT a primary ships to (`-' none); FOLLOWS the
-  ;;; store a standby takes commits from (`-' none yet: the first primary
-  ;;; to reach it); POSITION the commits shared. STORE names this store,
-  ;;; made the first time it replicates and made anew by a promotion.
+  ;;; STANDBY the HOST:PORTs a primary ships to, a comma between two (`-'
+  ;;; none); FOLLOWS the store a standby takes commits from (`-' none yet: the
+  ;;; first primary to reach it); SECRET the file that keys the wire (`-'
+  ;;; none); POSITION the commits shared, and TAG the last one's. STORE names
+  ;;; this store, made the first time it replicates and made anew by a promotion.
+  ;;;
+  ;;; A STANDBY REACHED BY A SECRET IS WRITTEN `tls:HOST:PORT', and two of them
+  ;;; with their comma on one line: 4.6.0 and older, which know neither, cannot
+  ;;; resolve such a name and refuse the commit. A line of its own for each
+  ;;; would have had them ship to the last alone, in the clear
   (var pthread_mutex_t ce_repl_mx . PTHREAD_MUTEX_INITIALIZER)
   (var char ce_repl_store [40])
   (var char ce_repl_role [16])
-  (var char ce_repl_standby [256])
+  (var char ce_repl_standby [2100])
   (var char ce_repl_follows [40])
+  (var char ce_repl_secret [600])
   (var int64_t ce_repl_pos . 0)
-  ;; the primary's connection to its standby, -1 none; and whether the
-  ;; greeting found the standby at this store's position
-  (var int ce_repl_fd . -1)
-  (var int ce_repl_instep . 0)
+  (var int64_t ce_repl_tag . 0)
+  ;; the tag of the commit that is being shipped, 0 none: drawn once for it,
+  ;; whichever standby is sent it again, and never for another
+  (var int64_t ce_repl_next . 0)
+  ;; the standbys: where, whether by the secret, the connection, nil none, and
+  ;; whether the greeting found this one at this store's position
+  (struct CePeer
+    (member char at [256])
+    (member int keyed)
+    (member void * wire)
+    (member int instep))
+  (var CePeer ce_repl_peers [8])
+  (var int ce_repl_npeers . 0)
   ;; this process is the standby: its own commits are its primary's
   (var int ce_repl_serving . 0)
 
@@ -2598,18 +2642,55 @@
   (func ce_repl_ships () (out int)
     (return (and (== 0 (strcmp ce_repl_role "primary")) (!= 0 (strcmp ce_repl_standby "-")))))
 
-  ;;; what is kept as transactions write, from the state
+  (func ce_repl_hang_up ((CePeer * p)) (out void)
+    (if (!= (-> p wire) nil) (zg_net_close (-> p wire)))
+    (set (-> p wire) nil)
+    (set (-> p instep) 0))
+
+  ;;; every standby's connection, and the commit under way with them
+  (func ce_repl_drop () (out void)
+    (let ((int i . 0))
+      (while (< i ce_repl_npeers)
+        (ce_repl_hang_up (aof (nth i ce_repl_peers)))
+        (set i (+ i 1))))
+    (set ce_repl_next 0))
+
+  ;;; ce_repl_peers from the standbys' line. One that is no such line -- more
+  ;;; than eight, a name too long -- is one standby nobody can resolve, and no
+  ;;; commit is made
+  (func ce_repl_peers_set () (out void)
+    (let ((const char * at . ce_repl_standby))
+      (ce_repl_drop)
+      (set ce_repl_npeers 0)
+      (if (not (ce_repl_ships)) (return))
+      (while (and (< ce_repl_npeers 8) (!= (nth 0 at) (cast char 0)))
+        (let ((CePeer * p . #'(aof (nth ce_repl_npeers ce_repl_peers)))
+              (const char * e . #'(strchr at 44)) (size_t n . 0))
+          (set (-> p wire) nil)
+          (set (-> p instep) 0)
+          (set (-> p keyed) (== 0 (strncmp at "tls:" 4)))
+          (if (-> p keyed) (set at (+ at 4)))
+          (set n (? (== e nil) (strlen at) (cast size_t (- e at))))
+          (if (or (== n 0) (>= n 256)) break)
+          (memcpy (cast (void *) (-> p at)) (cast (const void *) at) n)
+          (set (nth n (-> p at)) (cast char 0))
+          (set ce_repl_npeers (+ ce_repl_npeers 1))
+          (set at (+ at n))
+          (if (!= e nil) (set at (+ at 1)))))
+      (if (or (== ce_repl_npeers 0) (!= (nth 0 at) (cast char 0)))
+          (let ((CePeer * p . #'(aof (nth 0 ce_repl_peers))))
+            (snprintf (-> p at) 256 "%s" ce_repl_standby)
+            (set (-> p keyed) 0)
+            (set ce_repl_npeers 1)))))
+
+  ;;; what is kept as transactions write, from the state, and whom it goes to
   (func ce_repl_settle () (out void)
+    (ce_repl_peers_set)
     (set ce_cap_on (or (ce_repl_ships) (== 0 (strcmp ce_repl_role "standby")))))
 
-  (func ce_repl_drop () (out void)
-    (if (>= ce_repl_fd 0) (zg_net_close ce_repl_fd))
-    (set ce_repl_fd -1)
-    (set ce_repl_instep 0))
-
-  ;;; a new name for this store: sixteen hex digits from the system's
-  ;;; random source, or from the clock and the process where it has none
-  (func ce_repl_new_id () (out void)
+  ;;; 64 bits of the system's random source, or of the clock and the process
+  ;;; where it has none
+  (func ce_random64 () (out uint64_t)
     (let ((uint64_t x . 0) (int fd . #'(open "/dev/urandom" O_RDONLY)) (int got . 0))
       (if (>= fd 0)
           (block
@@ -2618,7 +2699,16 @@
       (if (not got)
           (set x (+ (* (cast uint64_t (ce_now_ms)) 6364136223846793005)
                     (cast uint64_t (getpid)))))
-      (snprintf ce_repl_store 40 "%016llx" (cast ullong x))))
+      (return x)))
+
+  ;;; a new name for this store: sixteen hex digits
+  (func ce_repl_new_id () (out void)
+    (snprintf ce_repl_store 40 "%016llx" (cast ullong (ce_random64))))
+
+  ;;; the tag of a commit: 63 bits, never the 0 of a store that has none
+  (func ce_repl_new_tag () (out int64_t)
+    (let ((int64_t t . #'(cast int64_t (>> (ce_random64) 1))))
+      (return (? (== t 0) 1 t))))
 
   ;;; THE COUNT IS A ROW OF THE STORE'S (4.1.0), written in the transaction it
   ;;; counts, so that a store which holds a commit says so and one that does
@@ -2627,7 +2717,8 @@
   ;;; standby killed between them held a commit it did not count, its primary
   ;;; had been told of none and rolled its own back, and the next commit went
   ;;; in beside it, the two stores in step by their counts and not by their
-  ;;; rows. The row is not shipped, whichever way it changes.
+  ;;; rows. The row is not shipped, whichever way it changes. Row 1 is the
+  ;;; count, and row 2 the last commit's tag (4.7.0).
   (struct ReplicaCtx
     (member COCOLOG_REPLICA row)
     (member int got))
@@ -2637,28 +2728,32 @@
       (set (-> c got) 1)
       (return #f)))
 
-  ;;; the count as this thread's transaction sees it, 0 where there is none
-  (func ce_repl_counted () (out int64_t)
+  ;;; row ID as this thread's transaction sees it, 0 where there is none
+  (func ce_repl_kept ((int64_t id)) (out int64_t)
     (let ((ReplicaCtx c))
       (set ($ c got) 0)
-      (IDX_COCOLOG_REPLICA_ID_equal (aof ce_mem) 1 (cast (void *) (aof c)) ce_replica_cb)
+      (IDX_COCOLOG_REPLICA_ID_equal (aof ce_mem) id (cast (void *) (aof c)) ce_replica_cb)
       (return (? (== ($ c got) 1) ($ ($ c row) POS) 0))))
 
-  ;;; POS, in this thread's transaction, which is about to commit: under
-  ;;; `ce_repl_mx', so that no other has the row in hand. A transaction that
-  ;;; reads as of its beginning (SNAPSHOT, REPEATABLE READ) would be refused a
-  ;;; row another's commit has changed since; it has nothing more to read
-  (func ce_repl_count ((int64_t pos)) (out void)
-    (set (-> (txn) isolation_level) READ_COMMITTED)
+  (func ce_repl_keep ((int64_t id) (int64_t v)) (out void)
     (ce-again
       (let ((ReplicaCtx c) (COCOLOG_REPLICA row))
         (set ($ c got) 0)
-        (IDX_COCOLOG_REPLICA_ID_equal (aof ce_mem) 1 (cast (void *) (aof c)) ce_replica_cb)
-        (set ($ row ID) 1)
-        (set ($ row POS) pos)
+        (IDX_COCOLOG_REPLICA_ID_equal (aof ce_mem) id (cast (void *) (aof c)) ce_replica_cb)
+        (set ($ row ID) id)
+        (set ($ row POS) v)
         (if (== ($ c got) 1)
             (COCOLOG_REPLICA_update (aof ce_mem) (aof ($ c row)) (aof row))
           (COCOLOG_REPLICA_insert (aof ce_mem) (aof row))))))
+
+  ;;; POS and TAG, in this thread's transaction, which is about to commit: under
+  ;;; `ce_repl_mx', so that no other has the rows in hand. A transaction that
+  ;;; reads as of its beginning (SNAPSHOT, REPEATABLE READ) would be refused a
+  ;;; row another's commit has changed since; it has nothing more to read
+  (func ce_repl_count ((int64_t pos) (int64_t tag)) (out void)
+    (set (-> (txn) isolation_level) READ_COMMITTED)
+    (ce_repl_keep 1 pos)
+    (ce_repl_keep 2 tag))
 
   ;;; ITS OLD VERSIONS GO EVERY 256 COMMITS (4.1.0). Each commit leaves one,
   ;;; and the next walks past them all: 0.15 us a version, so that the eight
@@ -2674,12 +2769,12 @@
 
   ;;; and in one of its own, where no other commit carries it: 1, or 0 with
   ;;; the row as it was
-  (func ce_repl_count_now ((int64_t pos)) (out int)
+  (func ce_repl_count_now ((int64_t pos) (int64_t tag)) (out int)
     (let ((int ok . 1))
       (try
         (block
           (ce_begin)
-          (ce_repl_count pos)
+          (ce_repl_count pos tag)
           (commit_transaction (aof ce_mem)))
         (catch ((const ZiguratException & e)) (cast void e) (set ok 0))
         (catch ((const std::bad_alloc & e)) (cast void e) (set ok 0)))
@@ -2719,20 +2814,21 @@
       (throw* (MemoryException why))))
 
   (func ce_repl_load ((const char * dir)) (out int)
-    (let ((char path [600]) (FILE * f . nil) (char line [400]) (int counted . 0))
+    (let ((char path [600]) (FILE * f . nil) (char line [2200]) (int counted . 0))
       (set (nth 0 ce_repl_store) (cast char 0))
       (snprintf ce_repl_role 16 "%s" "-")
-      (snprintf ce_repl_standby 256 "%s" "-")
+      (snprintf ce_repl_standby 2100 "%s" "-")
       (snprintf ce_repl_follows 40 "%s" "-")
+      (snprintf ce_repl_secret 600 "%s" "-")
       (set ce_repl_pos 0)
-      (set ce_repl_fd -1)
-      (set ce_repl_instep 0)
+      (set ce_repl_tag 0)
+      (set ce_repl_next 0)
       (snprintf path 600 "%s/replica" dir)
       (set f (fopen path "r"))
       (if (and (== f nil) (!= errno ENOENT)) (ce_repl_unread))
       (if (!= f nil)
           (block
-            (while (!= (fgets line 400 f) nil)
+            (while (!= (fgets line 2200 f) nil)
               (let ((size_t n . #'(strlen line)))
                 (while (and (> n 0) (or (== (nth (- n 1) line) (cast char 10))
                                         (== (nth (- n 1) line) (cast char 13))))
@@ -2743,7 +2839,9 @@
                       ((== 0 (strncmp line "role " 5))
                        (snprintf ce_repl_role 16 "%s" (+ line 5)))
                       ((== 0 (strncmp line "standby " 8))
-                       (snprintf ce_repl_standby 256 "%s" (+ line 8)))
+                       (snprintf ce_repl_standby 2100 "%s" (+ line 8)))
+                      ((== 0 (strncmp line "secret " 7))
+                       (snprintf ce_repl_secret 600 "%s" (+ line 7)))
                       ((== 0 (strncmp line "follows " 8))
                        (snprintf ce_repl_follows 40 "%s" (+ line 8)))
                       ((== 0 (strncmp line "position " 9))
@@ -2761,8 +2859,9 @@
       ;; (`ce_repl_save'), where it found none, and both sides at 0
       (if (and counted (== 0 (strcmp ce_repl_role "standby"))) (set ce_repl_pos -3))
       (ce_repl_settle)
-      (if counted (ce_repl_count ce_repl_pos)
-        (set ce_repl_pos (ce_repl_counted)))
+      (if counted (ce_repl_count ce_repl_pos 0)
+        (block (set ce_repl_pos (ce_repl_kept 1))
+               (set ce_repl_tag (ce_repl_kept 2))))
       (return counted)))
 
   ;;; who it is and whom it follows, into DIR/replica: written whole, synced
@@ -2771,11 +2870,11 @@
   ;;; with nobody, and its next commit was shipped to none. 1, or 0 when it
   ;;; would not be written
   (func ce_repl_save () (out int)
-    (let ((char path [600]) (char tmp [620]) (char text [500]) (int n . 0))
+    (let ((char path [600]) (char tmp [620]) (char text [3200]) (int n . 0))
       (snprintf path 600 "%s/replica" ce_home)
       (snprintf tmp 620 "%s.tmp" path)
-      (set n (snprintf text 500 "cocolog replica 1\nstore %s\nrole %s\nstandby %s\nfollows %s\nposition %d\n"
-                       ce_repl_store ce_repl_role ce_repl_standby ce_repl_follows
+      (set n (snprintf text 3200 "cocolog replica 1\nstore %s\nrole %s\nstandby %s\nfollows %s\nsecret %s\nposition %d\n"
+                       ce_repl_store ce_repl_role ce_repl_standby ce_repl_follows ce_repl_secret
                        ;; for a release that counts here (`ce_repl_load')
                        (? (== 0 (strcmp ce_repl_role "standby")) -2 -1)))
       (if (or (not (store_mark_write tmp (cast (const void *) text) (cast size_t n)))
@@ -2787,13 +2886,27 @@
       (cast void (ce_sync_dir ce_home))
       (return 1)))
 
-  ;;; the state as it was before a verb that did not go through
-  (func ce_repl_put_back ((const char * role) (const char * standby) (const char * follows)
-                          (const char * store)) (out void)
-    (snprintf ce_repl_role 16 "%s" role)
-    (snprintf ce_repl_standby 256 "%s" standby)
-    (snprintf ce_repl_follows 40 "%s" follows)
-    (snprintf ce_repl_store 40 "%s" store)
+  ;;; the state kept aside, and put back after a verb that did not go through
+  (struct CeReplica
+    (member char store [40])
+    (member char role [16])
+    (member char standby [2100])
+    (member char follows [40])
+    (member char secret [600]))
+
+  (func ce_repl_aside ((CeReplica * r)) (out void)
+    (snprintf (-> r store) 40 "%s" ce_repl_store)
+    (snprintf (-> r role) 16 "%s" ce_repl_role)
+    (snprintf (-> r standby) 2100 "%s" ce_repl_standby)
+    (snprintf (-> r follows) 40 "%s" ce_repl_follows)
+    (snprintf (-> r secret) 600 "%s" ce_repl_secret))
+
+  (func ce_repl_put_back ((CeReplica * r)) (out void)
+    (snprintf ce_repl_store 40 "%s" (-> r store))
+    (snprintf ce_repl_role 16 "%s" (-> r role))
+    (snprintf ce_repl_standby 2100 "%s" (-> r standby))
+    (snprintf ce_repl_follows 40 "%s" (-> r follows))
+    (snprintf ce_repl_secret 600 "%s" (-> r secret))
     (ce_repl_settle))
 
   ;;; the seconds a primary waits on its standby: COCOLOG_STANDBY_WAIT, 60
@@ -2813,35 +2926,46 @@
     (let ((int w . #'(/ (ce_repl_wait) 2)))
       (return (? (< w 1) 1 w))))
 
+  ;;; ...and for a handshake and a greeting, five seconds at most: whoever dials
+  ;;; is served, and nobody else meanwhile
+  (func ce_repl_hands () (out int)
+    (let ((int w . #'(ce_repl_idle)))
+      (return (? (> w 5) 5 w))))
+
   ;; ---- the wire: frames ----------------------------------------------
   ;;; A FRAME is a byte of what it is, eight of its length, and that many
   ;;; bytes: H the primary's greeting, S the standby's answer to it, D a
   ;;; commit's changes, B the whole store, A the standby holds it, N it
   ;;; would not (a byte: 1 out of step, 2 refused; then why). Numbers in
   ;;; this machine's byte order, which the greeting checks.
-  (func ce_frame_send ((int fd) (int type) (const char * p) (size_t n)) (out int)
+  (func ce_frame_send ((void * w) (int type) (const char * p) (size_t n)) (out int)
     (let ((char head [9]) (uint64_t len . n))
       (set (nth 0 head) (cast char type))
       (memcpy (cast (void *) (+ head 1)) (cast (const void *) (aof len)) 8)
-      (if (not (zg_net_send fd (cast (const void *) head) 9)) (return 0))
-      (if (and (> n 0) (not (zg_net_send fd (cast (const void *) p) n))) (return 0))
+      (if (not (zg_net_send w (cast (const void *) head) 9)) (return 0))
+      (if (and (> n 0) (not (zg_net_send w (cast (const void *) p) n))) (return 0))
       (return 1)))
 
   ;;; the next frame's payload into B and its type into *TYPE; 0 at the end
-  ;;; of the stream, a timeout, a broken frame or memory refused
-  (func ce_frame_read ((int fd) (int * type) (CeBuf * b)) (out int)
-    (let ((char head [9]) (uint64_t len . 0))
+  ;;; of the stream, a timeout, a frame of more than MOST bytes, a broken one or
+  ;;; memory refused. The room is made as the bytes come (4.7.0): a stranger's
+  ;;; word for a length was eight gigabytes of address space
+  (func ce_frame_read ((void * w) (int * type) (CeBuf * b) (uint64_t most)) (out int)
+    (let ((char head [9]) (uint64_t len . 0) (size_t got . 0))
       (set (-> b n) 0)
       (set (-> b lost) 0)
-      (if (not (zg_net_recv fd (cast (void *) head) 9)) (return 0))
+      (if (not (zg_net_recv w (cast (void *) head) 9)) (return 0))
       (memcpy (cast (void *) (aof len)) (cast (const void *) (+ head 1)) 8)
       (set (cof type) (cast int (cast uint8_t (nth 0 head))))
-      ;; no frame of ours is a terabyte
-      (if (> len (cast uint64_t 1099511627776)) (return 0))
-      (if (not (ce_buf_room b (cast size_t len))) (return 0))
-      (if (and (> len 0) (not (zg_net_recv fd (cast (void *) (-> b p)) (cast size_t len))))
-          (return 0))
-      (set (-> b n) (cast size_t len))
+      (if (> len most) (return 0))
+      (while (< got (cast size_t len))
+        (let ((size_t k . #'(? (> got 1048576) got 1048576)))
+          (if (> k (- (cast size_t len) got)) (set k (- (cast size_t len) got)))
+          (set (-> b n) got)
+          (if (not (ce_buf_room b k)) (return 0))
+          (if (not (zg_net_recv w (cast (void *) (+ (-> b p) got)) k)) (return 0))
+          (set got (+ got k))))
+      (set (-> b n) got)
       (return 1)))
 
   ;;; A READER OF A PAYLOAD: a read past its end marks it bad, and every
@@ -2898,60 +3022,73 @@
 
   ;; ---- the primary ---------------------------------------------------
 
-  ;;; THE GREETING: who this store is, where it stands, in this machine's
-  ;;; byte order; the standby answers where it stands and of whom, or why it
-  ;;; will take nothing of this store. 1 with the connection open and
-  ;;; `ce_repl_instep' said, 0 with WHY.
-  (func ce_repl_hello ((char * why) (size_t cap)) (out int)
+  ;;; THE GREETING: who this store is, where it stands and by which commit, in
+  ;;; this machine's byte order; the standby answers where it stands and of
+  ;;; whom, or why it will take nothing of this store. 1 with the connection open
+  ;;; and INSTEP said, 0 with WHY.
+  (func ce_repl_hello ((CePeer * p) (char * why) (size_t cap)) (out int)
     (let ((CeBuf b) (CeBuf in) (int type . 0) (int ok . 0) (char follows [40])
-          (int64_t spos . 0) (int good . 0))
+          (int64_t spos . 0) (int64_t stag . 0) (int good . 0))
+      (if (and (-> p keyed) (== 0 (strcmp ce_repl_secret "-")))
+          (block (snprintf why cap "the standby at %s is reached by a secret, and this store names none: `replicate' with `--secret FILE'" (-> p at))
+                 (return 0)))
       (ce_buf_init (aof b))
       (ce_buf_init (aof in))
-      (set ce_repl_fd (zg_net_dial ce_repl_standby (ce_repl_wait) why cap))
-      (if (< ce_repl_fd 0) (return 0))
+      (set (-> p wire) (zg_net_dial (-> p at) (? (-> p keyed) ce_repl_secret "") (ce_repl_wait) why cap))
+      (if (== (-> p wire) nil) (return 0))
       (ce_buf_u32 (aof b) 16909060)            ;; 0x01020304: this machine's order
-      (ce_buf_u32 (aof b) 1)                   ;; the wire's version
+      (ce_buf_u32 (aof b) 2)                   ;; the wire's version
       (ce_buf_i64 (aof b) ce_repl_pos)
       (ce_buf_id (aof b) ce_repl_store)
-      (set ok (and (not ($ b lost)) (ce_frame_send ce_repl_fd 72 ($ b p) ($ b n))))
+      (ce_buf_i64 (aof b) ce_repl_tag)
+      (set ok (and (not ($ b lost)) (ce_frame_send (-> p wire) 72 ($ b p) ($ b n))))
       (ce_buf_free (aof b))
-      (if ok (set ok (ce_frame_read ce_repl_fd (aof type) (aof in))))
+      (if ok (set ok (ce_frame_read (-> p wire) (aof type) (aof in) 1024)))
       (if (or (not ok) (!= type 83))
           (block (ce_buf_free (aof in))
-                 (snprintf why cap "the standby at %s did not answer the greeting" ce_repl_standby)
-                 (ce_repl_drop)
+                 (snprintf why cap "the standby at %s did not answer the greeting%s" (-> p at)
+                           (? (-> p keyed) "" ": one that was started with a secret answers no greeting without it"))
+                 (ce_repl_hang_up p)
                  (return 0)))
       (let ((CeRd r) (char said [300]))
         (ce_rd_on (aof r) (aof in))
         (set spos (ce_rd_i64 (aof r)))
         (ce_rd_id (aof r) follows 40)
         (set good (ce_rd_u8 (aof r)))
-        (ce_rd_rest (aof r) said 300)
+        (set (nth 0 said) (cast char 0))
+        (if good (set stag (ce_rd_i64 (aof r)))
+          (ce_rd_rest (aof r) said 300))
         (if (or ($ r bad) (not good))
             (block (ce_buf_free (aof in))
                    (snprintf why cap "the standby at %s takes nothing of this store: %s"
-                             ce_repl_standby (? ($ r bad) "its answer was broken" said))
-                   (ce_repl_drop)
+                             (-> p at) (? ($ r bad) "its answer was broken" said))
+                   (ce_repl_hang_up p)
                    (return 0))))
       (ce_buf_free (aof in))
+      (zg_net_until (-> p wire) 0)
       ;; a count below 0 is of no commits shared (`ce_repl_load'), on either
-      ;; side: two of them that are the same say nothing
-      (set ce_repl_instep (and (== 0 (strcmp follows ce_repl_store))
-                               (and (== spos ce_repl_pos) (>= spos 0))))
+      ;; side: two of them that are the same say nothing. AND THE SAME COUNT OF
+      ;; OTHER COMMITS IS NOT IN STEP (4.7.0, the tag)
+      (set (-> p instep) (and (== 0 (strcmp follows ce_repl_store))
+                              (and (== spos ce_repl_pos) (and (>= spos 0) (== stag ce_repl_tag)))))
       (return 1)))
 
-  ;;; ONE COMMIT TO THE STANDBY: KIND 68 (D) this thread's changes, 66 (B)
+  ;;; ONE COMMIT TO THE STANDBY P: KIND 68 (D) this thread's changes, 66 (B)
   ;;; the whole store as it is committed, with this transaction's own rows
-  ;;; (`ce-ship-tried'), every sequence after them, at the next position. 1 the standby holds it, -1 it is out of
-  ;;; step, 0 the connection broke or the standby refused it (WHY).
-  (func ce_repl_send ((int kind) (char * why) (size_t cap)) (out int)
+  ;;; (`ce-ship-tried'), every sequence after them, at the next position, by its
+  ;;; tag and the last one's. 1 the standby holds it, -1 it is out of
+  ;;; step, 0 the connection broke or the standby refused it (WHY). The answer
+  ;;; is waited for by the clock, a second more for each megabyte sent.
+  (func ce_repl_send ((CePeer * p) (int kind) (char * why) (size_t cap)) (out int)
     (let ((CeBuf b) (CeBuf in) (int type . 0) (int ok . 0) (int rc . 0)
-          (int64_t next . #'(+ ce_repl_pos 1)))
+          (int64_t next . #'(+ ce_repl_pos 1)) (int wait . #'(ce_repl_wait)))
       (ce_buf_init (aof b))
       (ce_buf_init (aof in))
       (letin* ((hb (CeBufHold (aof b))) (hin (CeBufHold (aof in))))
       (ce_buf_i64 (aof b) next)
       (ce_buf_id (aof b) ce_repl_store)
+      (ce_buf_i64 (aof b) ce_repl_tag)
+      (ce_buf_i64 (aof b) ce_repl_next)
       (if (== kind 66)
           (ce_rp_all (aof b))
         (ce_buf_put (aof b) (cast (const void *) ($ ce_cap p)) ($ ce_cap n)))
@@ -2960,12 +3097,18 @@
           (block (ce_buf_free (aof b))
                  (snprintf why cap "%s" "out of memory putting the commit together for the standby")
                  (return 0)))
-      (set ok (ce_frame_send ce_repl_fd kind ($ b p) ($ b n)))
+      (let ((uint64_t mb . #'(/ (cast uint64_t ($ b n)) 1048576)))
+        (if (> mb 86400) (set mb 86400))
+        (set wait (+ wait (cast int mb))))
+      (set ok (ce_frame_send (-> p wire) kind ($ b p) ($ b n)))
       (ce_buf_free (aof b))
-      (if ok (set ok (ce_frame_read ce_repl_fd (aof type) (aof in))))
+      (if ok
+          (block (zg_net_until (-> p wire) wait)
+                 (set ok (ce_frame_read (-> p wire) (aof type) (aof in) 1024))
+                 (zg_net_until (-> p wire) 0)))
       (if (not ok)
           (block (ce_buf_free (aof in))
-                 (snprintf why cap "the standby at %s stopped answering" ce_repl_standby)
+                 (snprintf why cap "the standby at %s stopped answering" (-> p at))
                  (return 0)))
       (let ((CeRd r) (char said [300]))
         (ce_rd_on (aof r) (aof in))
@@ -2973,39 +3116,72 @@
           ((== type 65)
            (if (== (ce_rd_i64 (aof r)) next)
                (set rc 1)
-             (snprintf why cap "the standby at %s answered for another commit" ce_repl_standby)))
+             (snprintf why cap "the standby at %s answered for another commit" (-> p at))))
           ((== type 78)
            (let ((int code . #'(ce_rd_u8 (aof r))))
              (ce_rd_rest (aof r) said 300)
              (if (== code 1)
                  (set rc -1)
-               (snprintf why cap "the standby at %s refused the commit: %s" ce_repl_standby said))))
-          (#t (snprintf why cap "the standby at %s answered something else" ce_repl_standby))))
+               (snprintf why cap "the standby at %s refused the commit: %s" (-> p at) said))))
+          (#t (snprintf why cap "the standby at %s answered something else" (-> p at)))))
       (ce_buf_free (aof in))
       (return rc))))
 
-  ;;; THE STANDBY TAKES THIS THREAD'S TRANSACTION, under `ce_repl_mx': its
-  ;;; changes where the standby is in step, else the whole store. A
-  ;;; connection kept from an earlier commit that has broken since -- the
-  ;;; standby restarted -- is greeted afresh once. 1, or 0 with WHY.
-  (func ce_repl_ship_to ((char * why) (size_t cap)) (out int)
-    (let ((int tries . #'(? (>= ce_repl_fd 0) 2 1)) (int r . 0))
+  ;;; ONE STANDBY TAKES THIS THREAD'S TRANSACTION: its changes where it is in
+  ;;; step, else the whole store. A connection kept from an earlier commit that
+  ;;; has broken since -- the standby restarted -- is greeted afresh once. 1, or
+  ;;; 0 with WHY.
+  (func ce_repl_ship_one ((CePeer * p) (char * why) (size_t cap)) (out int)
+    (let ((int tries . #'(? (!= (-> p wire) nil) 2 1)) (int r . 0))
       (while (> tries 0)
         (set tries (- tries 1))
-        (if (and (< ce_repl_fd 0) (not (ce_repl_hello why cap))) (return 0))
-        (if ce_repl_instep
+        (if (and (== (-> p wire) nil) (not (ce_repl_hello p why cap))) (return 0))
+        (if (-> p instep)
             (block
-              (set r (ce_repl_send 68 why cap))
+              (set r (ce_repl_send p 68 why cap))
               (if (== r 1) (return 1))
-              (if (== r 0) (ce_repl_drop) (set ce_repl_instep 0))))
-        (if (>= ce_repl_fd 0)
+              (if (== r 0) (ce_repl_hang_up p) (set (-> p instep) 0))))
+        (if (!= (-> p wire) nil)
             (block
-              (set r (ce_repl_send 66 why cap))
-              (if (== r 1) (block (set ce_repl_instep 1) (return 1)))
+              (set r (ce_repl_send p 66 why cap))
+              (if (== r 1) (block (set (-> p instep) 1) (return 1)))
               (if (== r -1)
-                  (snprintf why cap "the standby at %s would not take this store whole" ce_repl_standby))
-              (ce_repl_drop))))
+                  (snprintf why cap "the standby at %s would not take this store whole" (-> p at)))
+              (ce_repl_hang_up p))))
       (return 0)))
+
+  ;;; standby I to the front, the one that failed: tried first at the next
+  ;;; commit, it is found gone before the others are sent one that is not made
+  (func ce_repl_first ((int i)) (out void)
+    (let ((CePeer p . #'(nth i ce_repl_peers)))
+      (while (> i 0)
+        (set (nth i ce_repl_peers) (nth (- i 1) ce_repl_peers))
+        (set i (- i 1)))
+      (set (nth 0 ce_repl_peers) p)))
+
+  ;;; EVERY STANDBY GREETED before any is sent a thing
+  (func ce_repl_greet_all ((char * why) (size_t cap)) (out int)
+    (let ((int i . 0))
+      (while (< i ce_repl_npeers)
+        (if (and (== ($ (nth i ce_repl_peers) wire) nil)
+                 (not (ce_repl_hello (aof (nth i ce_repl_peers)) why cap)))
+            (block (ce_repl_first i) (return 0)))
+        (set i (+ i 1)))
+      (return 1)))
+
+  ;;; EVERY STANDBY TAKES THIS THREAD'S TRANSACTION, one after the other, under
+  ;;; `ce_repl_mx'. One that would not, and the commit is none; those that had
+  ;;; taken it are a commit ahead, by a tag no other commit will have, and are
+  ;;; sent the whole store with the next. 1, or 0 with WHY.
+  (func ce_repl_ship_to ((char * why) (size_t cap)) (out int)
+    (let ((int i . 0))
+      (if (== ce_repl_next 0) (set ce_repl_next (ce_repl_new_tag)))
+      (if (not (ce_repl_greet_all why cap)) (return 0))
+      (while (< i ce_repl_npeers)
+        (if (not (ce_repl_ship_one (aof (nth i ce_repl_peers)) why cap))
+            (block (ce_repl_first i) (return 0)))
+        (set i (+ i 1)))
+      (return 1)))
 
   ;;; ...THE WHOLE STORE AS IT IS COMMITTED (4.2.0), with this transaction's
   ;;; own rows, whatever level it has: nobody commits a write meanwhile, the
@@ -3034,32 +3210,36 @@
     (ce-ship-tried (return (ce_repl_ship_to why cap)))
     (return 0))
 
-  ;;; the whole of it, and nothing else, to a standby that is greeted anew
+  ;;; the whole of it, and nothing else, to standbys that are greeted anew
   (func ce_repl_ship_whole ((char * why) (size_t cap)) (out int)
     (ce-ship-tried
-      (ce_repl_drop)
-      (if (not (ce_repl_hello why cap)) (return 0))
-      (set ce_repl_instep 0)
-      (let ((int r . #'(ce_repl_send 66 why cap)))
-        (if (== r 1) (return 1))
-        (if (== r -1)
-            (snprintf why cap "the standby at %s would not take this store whole" ce_repl_standby))
+      (let ((int i . 0))
         (ce_repl_drop)
-        (return 0)))
+        (set ce_repl_next (ce_repl_new_tag))
+        (if (not (ce_repl_greet_all why cap)) (block (ce_repl_drop) (return 0)))
+        (while (< i ce_repl_npeers)
+          (let ((int r . #'(ce_repl_send (aof (nth i ce_repl_peers)) 66 why cap)))
+            (if (== r -1)
+                (snprintf why cap "the standby at %s would not take this store whole" ($ (nth i ce_repl_peers) at)))
+            (if (!= r 1) (block (ce_repl_drop) (return 0)))
+            (set ($ (nth i ce_repl_peers) instep) 1))
+          (set i (+ i 1)))
+        (return 1)))
     (return 0))
 
   ;;; THE LOCAL COMMIT, as `ce_commit' always made it: 1, or 0 with the
   ;;; session's error said. COUNT, when it is not -1, is the store's count of
-  ;;; the commits it has shared, this one among them (`ce_repl_count').
+  ;;; the commits it has shared, this one among them, whose tag is TAG
+  ;;; (`ce_repl_count').
   ;;;
   ;;; ONE THE DISK REFUSES IS NONE (4.1.0, ZiguratIP 1.1.0): a full disk, a
   ;;; sync that failed. The engine takes its intention back, and the rollback
   ;;; here every row; through 4.0.6 nobody asked the disk, and through no
   ;;; release did a commit refused by the engine take its rows with it
-  (func ce_commit_local ((CeSess * s) (int64_t count)) (out int)
+  (func ce_commit_local ((CeSess * s) (int64_t count) (int64_t tag)) (out int)
     (try
       (block
-        (if (>= count 0) (ce_repl_count count))
+        (if (>= count 0) (ce_repl_count count tag))
         (commit_transaction (aof ce_mem)))
       (catch ((const ZiguratException & e))
         (ce_say (-> s err) 512 "commit" (($ e what)))
@@ -3107,20 +3287,24 @@
           (set ce_wrote 0)
           (ce_restart)
           (return 0)))
-    (if (not (ce_repl_ships)) (return (ce_commit_local s -1)))
+    (if (not (ce_repl_ships)) (return (ce_commit_local s -1 0)))
     (letin* ((g (MutexGuard (aof ce_repl_mx))))
       (let ((char why [400]) (int ok . 0))
         (set (nth 0 why) (cast char 0))
         (if (not (ce_repl_ship why 400))
             (block
+              ;; some may hold it, and the next is not it
+              (set ce_repl_next 0)
               (snprintf (-> s err) 512 "the standby did not take the commit, so it was rolled back: %s" why)
               (ce_refused_hold (-> s err))
               (set ce_wrote 0)
               (ce_restart)
               (return 0)))
-        (set ok (ce_commit_local s (+ ce_repl_pos 1)))
+        (set ok (ce_commit_local s (+ ce_repl_pos 1) ce_repl_next))
         (if ok
             (block (set ce_repl_pos (+ ce_repl_pos 1))
+                   (set ce_repl_tag ce_repl_next)
+                   (set ce_repl_next 0)
                    (ce_repl_tidy))
           ;; the standby holds a commit this store does not: out of step,
           ;; and the next commit carries the whole store
@@ -3137,12 +3321,13 @@
     (letin* ((g (MutexGuard (aof ce_repl_mx))))
       (if (not (ce_repl_ship_whole why cap)) (return 0))
       ;; not counted here, the standby is one ahead and is sent it all again
-      (if (not (ce_repl_count_now (+ ce_repl_pos 1)))
+      (if (not (ce_repl_count_now (+ ce_repl_pos 1) ce_repl_next))
           (block (snprintf why cap "%s" "the store would not keep the count of what its standby holds")
                  (ce_repl_drop)
                  (return 0)))
-      (set ce_repl_instep 1)
       (set ce_repl_pos (+ ce_repl_pos 1))
+      (set ce_repl_tag ce_repl_next)
+      (set ce_repl_next 0)
       (return 1)))
 
   ;; ---- the standby ---------------------------------------------------
@@ -3151,8 +3336,8 @@
   ;;; (WHOLE) in place of everything here, or a commit's onto what is here.
   ;;; 1 committed; -1 a row a change names is not here -- out of step; 0
   ;;; refused, WHY said. Either failure leaves the store as it was.
-  ;;; The commit counts itself, POS (`ce_repl_count').
-  (func ce_repl_apply ((int whole) (int64_t pos) (CeRd * r) (char * why) (size_t cap)) (out int)
+  ;;; The commit counts itself, POS, and keeps its TAG (`ce_repl_count').
+  (func ce_repl_apply ((int whole) (int64_t pos) (int64_t tag) (CeRd * r) (char * why) (size_t cap)) (out int)
     (let ((int rc . 1))
       (try
         (block
@@ -3174,7 +3359,7 @@
                                (set rc -1))))
                   (set (-> r at) (+ (-> r at) len))))))
           (if (== rc 1)
-              (block (ce_repl_count pos)
+              (block (ce_repl_count pos tag)
                      (commit_transaction (aof ce_mem)))
             (rollback_transaction (aof ce_mem))))
         (catch ((const ZiguratException & e))
@@ -3193,11 +3378,19 @@
       (ce_begin)
       (return rc)))
 
-  ;;; a refusal of the greeting: the S frame's flag 0, then WHY
-  (func ce_repl_refuse ((CeBuf * out) (const char * why)) (out int)
-    (ce_buf_u8 out 0)
-    (ce_buf_put out (cast (const void *) why) (strlen why))
-    (return 83))
+  ;;; A REFUSAL OF THE GREETING: the S frame of a standby at no position, that
+  ;;; follows nobody, its flag 0, then WHY. ALOUD is what it says where the
+  ;;; peer has not proved who it is: whom this standby follows is told to this
+  ;;; end's stderr alone (4.7.0)
+  (func ce_repl_refuse ((CeBuf * out) (const char * why) (const char * aloud)) (out int)
+    (let ((const char * say . #'(? (== 0 (strcmp ce_repl_secret "-")) aloud why)))
+      (set (-> out n) 0)
+      (ce_buf_i64 out 0)
+      (ce_buf_id out "-")
+      (ce_buf_u8 out 0)
+      (ce_buf_put out (cast (const void *) say) (strlen say))
+      (fprintf stderr "cocolog: standby: a primary was refused: %s\n" why)
+      (return 83)))
 
   (func ce_repl_nak ((CeBuf * out) (int code) (const char * why)) (out int)
     (set (-> out n) 0)
@@ -3207,46 +3400,60 @@
 
   ;;; THE STANDBY'S ANSWER TO ONE FRAME into OUT: the answer's type, or 0
   ;;; to hang up. FOLLOW, when not "", is the one store it takes commits of.
-  (func ce_repl_take ((int type) (CeBuf * in) (const char * follow) (CeBuf * out)) (out int)
-    (let ((CeRd r) (char store [40]) (char why [400]) (int64_t pos . 0))
+  ;;; GREETED says that this connection's greeting was accepted, before which
+  ;;; it is heard on nothing else (4.7.0: a whole store that somebody had
+  ;;; recorded, sent alone, was taken)
+  (func ce_repl_take ((int type) (CeBuf * in) (const char * follow) (int * greeted) (CeBuf * out)) (out int)
+    (let ((CeRd r) (char store [40]) (char why [400]) (int64_t pos . 0) (int64_t was . 0) (int64_t tag . 0))
       (ce_rd_on (aof r) in)
       (set (nth 0 why) (cast char 0))
       (if (== type 72)
           (let ((uint32_t order . #'(ce_rd_u32 (aof r))) (uint32_t ver . #'(ce_rd_u32 (aof r))))
+            (set (cof greeted) 0)
+            (if (!= order 16909060)
+                (return (ce_repl_refuse out "it is a machine of another byte order, and a store does not travel"
+                                        "the primary is a machine of another byte order, and a store does not travel")))
+            (if (!= ver 2)
+                (return (ce_repl_refuse out "it speaks another version of this wire: both ends are to be one release's"
+                                        "the primary speaks another version of this wire: both ends are to be one release's")))
             (set pos (ce_rd_i64 (aof r)))
             (ce_rd_id (aof r) store 40)
+            (set tag (ce_rd_i64 (aof r)))
+            (cond
+              ((or ($ r bad) (== (nth 0 store) (cast char 0)))
+               (return (ce_repl_refuse out "its greeting was broken" "the greeting was broken")))
+              ((and (!= (nth 0 follow) (cast char 0)) (!= 0 (strcmp follow store)))
+               (block (snprintf why 400 "it is store %s, and this standby takes commits of store %s alone" store follow)
+                      (return (ce_repl_refuse out why "this standby takes the commits of another store"))))
+              ((and (!= 0 (strcmp ce_repl_follows "-")) (!= 0 (strcmp ce_repl_follows store)))
+               (block (snprintf why 400 "it is store %s, and this standby follows store %s" store ce_repl_follows)
+                      (return (ce_repl_refuse out why "this standby follows another store")))))
+            (set (cof greeted) 1)
             (ce_buf_i64 out ce_repl_pos)
             (ce_buf_id out ce_repl_follows)
-            (cond
-              ((or ($ r bad) (!= order 16909060))
-               (return (ce_repl_refuse out "the primary is a machine of another byte order, and a store does not travel")))
-              ((!= ver 1)
-               (return (ce_repl_refuse out "the primary speaks another version of this wire")))
-              ((and (!= (nth 0 follow) (cast char 0)) (!= 0 (strcmp follow store)))
-               (block (snprintf why 400 "this standby takes commits of store %s alone" follow)
-                      (return (ce_repl_refuse out why))))
-              ((and (!= 0 (strcmp ce_repl_follows "-")) (!= 0 (strcmp ce_repl_follows store)))
-               (block (snprintf why 400 "this standby follows store %s" ce_repl_follows)
-                      (return (ce_repl_refuse out why)))))
             (ce_buf_u8 out 1)
+            (ce_buf_i64 out ce_repl_tag)
             (return 83)))
-      (if (and (!= type 68) (!= type 66)) (return 0))
+      (if (or (not (cof greeted)) (and (!= type 68) (!= type 66))) (return 0))
       (set pos (ce_rd_i64 (aof r)))
       (ce_rd_id (aof r) store 40)
+      (set was (ce_rd_i64 (aof r)))
+      (set tag (ce_rd_i64 (aof r)))
       (if ($ r bad) (return (ce_repl_nak out 2 "the frame arrived broken")))
       (if (and (!= (nth 0 follow) (cast char 0)) (!= 0 (strcmp follow store)))
           (return (ce_repl_nak out 2 "this standby takes no commit of that store")))
       (if (== type 68)
           (block
-            (if (or (!= 0 (strcmp ce_repl_follows store))
+            (if (or (or (!= 0 (strcmp ce_repl_follows store)) (!= was ce_repl_tag))
                     (or (< ce_repl_pos 0) (!= pos (+ ce_repl_pos 1))))
                 (return (ce_repl_nak out 1 "out of step"))))
         (if (and (!= 0 (strcmp ce_repl_follows "-")) (!= 0 (strcmp ce_repl_follows store)))
             (return (ce_repl_nak out 2 "this standby follows another store"))))
-      (let ((int rc . #'(ce_repl_apply (== type 66) pos (aof r) why 400)))
+      (let ((int rc . #'(ce_repl_apply (== type 66) pos tag (aof r) why 400)))
         (if (== rc -1) (return (ce_repl_nak out 1 why)))
         (if (== rc 0) (return (ce_repl_nak out 2 why))))
       (set ce_repl_pos pos)
+      (set ce_repl_tag tag)
       (ce_repl_tidy)
       ;; whom it follows, once: until it is kept the next primary's greeting
       ;; finds a standby that follows none, and is sent the whole store
@@ -3256,20 +3463,76 @@
       (ce_buf_i64 out pos)
       (return 65)))
 
-  ;;; one primary's connection, frame by frame, to its end
-  (func ce_repl_serve_conn ((int fd) (const char * follow)) (out void)
-    (let ((CeBuf in) (CeBuf out) (int type . 0) (int reply . 0))
+  ;;; one primary's connection, frame by frame, to its end. A greeting is small
+  ;;; and comes at once (`ce_repl_hands', set as the connection was taken): one
+  ;;; that came a byte at a time held the standby for as long as it liked
+  (func ce_repl_serve_conn ((void * w) (const char * follow)) (out void)
+    (let ((CeBuf in) (CeBuf out) (int type . 0) (int reply . 0) (int greeted . 0) (int heard . 0))
       (ce_buf_init (aof in))
       (ce_buf_init (aof out))
-      (while (ce_frame_read fd (aof type) (aof in))
+      (while (ce_frame_read w (aof type) (aof in)
+                            (? greeted (cast uint64_t 1099511627776) (cast uint64_t 512)))
         (set ($ out n) 0)
         (set ($ out lost) 0)
-        (set reply (ce_repl_take type (aof in) follow (aof out)))
+        (set reply (ce_repl_take type (aof in) follow (aof greeted) (aof out)))
         (if (or (== reply 0) ($ out lost)) break)
-        (if (not (ce_frame_send fd reply ($ out p) ($ out n))) break))
+        (if (and greeted (not heard)) (block (zg_net_until w 0) (set heard 1)))
+        (if (not (ce_frame_send w reply ($ out p) ($ out n))) break))
       (ce_buf_free (aof in))
       (ce_buf_free (aof out))
-      (zg_net_close fd)))
+      (zg_net_close w)))
+
+  ;;; whether SPEC ([HOST:]PORT) is this machine's own
+  (func ce_repl_loopback ((const char * spec)) (out int)
+    (return (or (== (strrchr spec 58) nil)
+                (or (or (== 0 (strncmp spec "127." 4)) (== (nth 0 spec) (cast char 58)))
+                    (or (== 0 (strncmp spec "localhost:" 10)) (== 0 (strncmp spec "::1:" 4)))))))
+
+  ;;; THE SECRET A VERB IS GIVEN: "" leaves the one the store has, `none' takes it
+  ;;; away, and a file's name is kept as its real path, once it is a file that
+  ;;; will do. 1, or 0 with WHY
+  (func ce_repl_secret_set ((const char * file) (char * why) (size_t cap)) (out int)
+    (if (== (nth 0 file) (cast char 0)) (return 1))
+    (if (== 0 (strcmp file "none"))
+        (block
+          (if (!= 0 (strcmp ce_repl_secret "-"))
+              (fprintf stderr "cocolog: the store in %s speaks to its replicas without a secret from now on\n" ce_dir))
+          (snprintf ce_repl_secret 600 "%s" "-")
+          (return 1)))
+    (let ((char * real . #'(realpath file nil)))
+      (if (== real nil)
+          (block (snprintf why cap "the secret in %s cannot be read: %s" file (strerror errno)) (return 0)))
+      (if (>= (strlen real) 600)
+          (block (free (cast (void *) real)) (snprintf why cap "%s" "the secret's path is too long") (return 0)))
+      (let ((int ok . #'(zg_net_secret real why cap)))
+        (if ok (snprintf ce_repl_secret 600 "%s" real))
+        (free (cast (void *) real))
+        (return ok))))
+
+  ;;; THE STANDBYS OF `replicate': LIST's HOST:PORTs, a comma between two, each one
+  ;;; `tls:' where the store has a secret. 1, or 0 with WHY
+  (func ce_repl_list_set ((const char * list) (char * why) (size_t cap)) (out int)
+    (let ((int keyed . #'(!= 0 (strcmp ce_repl_secret "-"))) (int n . 0) (size_t at . 0)
+          (const char * p . list))
+      (set (nth 0 ce_repl_standby) (cast char 0))
+      (while 1
+        (let ((const char * e . #'(strchr p 44)) (size_t k . 0) (char one [300]) (const char * host . one))
+          (set k (? (== e nil) (strlen p) (cast size_t (- e p))))
+          (if (or (== k 0) (>= k 256))
+              (block (snprintf why cap "%s" "a standby is HOST:PORT, and several have a comma between two") (return 0)))
+          (snprintf one 300 "%.*s" (cast int k) p)
+          (if (== 0 (strncmp one "tls:" 4))
+              (block
+                (if (not keyed)
+                    (block (snprintf why cap "%s is reached by a secret: `--secret FILE'" one) (return 0)))
+                (set host (+ (cast (const char *) one) 4))))
+          (if (== n 8) (block (snprintf why cap "%s" "eight standbys are the most a store ships to") (return 0)))
+          (set at (+ at (cast size_t (snprintf (+ ce_repl_standby at) (- 2100 at) "%s%s%s"
+                                               (? (> n 0) "," "") (? keyed "tls:" "") host))))
+          (set n (+ n 1))
+          (if (== e nil) break)
+          (set p (+ e 1))))
+      (return 1)))
 
   ;; ---- the store's page ---------------------------------------------
   ;;; THE PAGE IS A PROPERTY OF THE STORE, as the server's is (ZiguratIP,
@@ -4074,7 +4337,7 @@
                   (if (and (> (ce_once dir) 0) (not (ce_repl_alone)))
                       (block
                         (set ce_repl_pos (? (ce_repl_ships) (+ ce_repl_pos 2) -3))
-                        (ce_repl_count ce_repl_pos))))
+                        (ce_repl_count ce_repl_pos ce_repl_tag))))
               ;; the open transaction the first session inherits is not
               ;; wanted -- sessions begin their own
               (commit_transaction (aof ce_mem)))
@@ -4366,7 +4629,7 @@
         ;; its standby holds it first, or it is refused (`ce_commit_carried')
         (if (or (> ($ ce_cap n) 0) ($ ce_cap lost))
             (return (ce_commit_carried s)))
-        (return (ce_commit_local s -1))))
+        (return (ce_commit_local s -1 0))))
 
     (func ce_rollback ((void * sp)) (out int)
       (let ((CeSess * s . #'(cast (CeSess *) sp)))
@@ -4443,27 +4706,24 @@
     ;;; THE STORE'S REPLICA STATE, a `key value' line each (3.82.0)
     (func ce_repl_info ((char * out) (size_t cap)) (out int)
       (pthread_mutex_lock (aof ce_repl_mx))
-      (snprintf out cap "store %s\nrole %s\nstandby %s\nfollows %s\nposition %lld\n"
+      (snprintf out cap "store %s\nrole %s\nstandby %s\nfollows %s\nsecret %s\nposition %lld\n"
                 (? (== (nth 0 ce_repl_store) (cast char 0)) "-" ce_repl_store)
-                ce_repl_role ce_repl_standby ce_repl_follows (cast llong ce_repl_pos))
+                ce_repl_role ce_repl_standby ce_repl_follows ce_repl_secret (cast llong ce_repl_pos))
       (pthread_mutex_unlock (aof ce_repl_mx))
       (return 1))
 
     ;;; WHAT, done to this store (3.82.0), by the one thread of a command:
-    ;;; "replicate" ARG -- every commit shipped to the standby at ARG
-    ;;; (HOST:PORT) first, which is brought to this store now; "off" --
-    ;;; none shipped; "promote" -- a standby made a store of its own, under
-    ;;; a new name, following none, its count begun again. 1, or 0 with the
-    ;;; session's error said and the state as it was.
-    (func ce_repl_set ((void * sp) (const char * what) (const char * arg)) (out int)
-      (let ((CeSess * s . #'(cast (CeSess *) sp))
-            (char role [16]) (char standby [256]) (char follows [40]) (char store [40])
-            (int64_t pos . ce_repl_pos) (char why [400]))
+    ;;; "replicate" ARG -- every commit shipped to each standby of ARG
+    ;;; (HOST:PORT, a comma between two) first, which is brought to this store
+    ;;; now; "off" -- none shipped; "promote" -- a standby made a store of its
+    ;;; own, under a new name, following none, its count begun again. SECRET is
+    ;;; `ce_repl_secret_set's. 1, or 0 with the session's error said and the
+    ;;; state as it was.
+    (func ce_repl_set ((void * sp) (const char * what) (const char * arg) (const char * secret)) (out int)
+      (let ((CeSess * s . #'(cast (CeSess *) sp)) (CeReplica was)
+            (int64_t pos . ce_repl_pos) (int64_t tag . ce_repl_tag) (char why [400]))
         (ce_on s)
-        (snprintf role 16 "%s" ce_repl_role)
-        (snprintf standby 256 "%s" ce_repl_standby)
-        (snprintf follows 40 "%s" ce_repl_follows)
-        (snprintf store 40 "%s" ce_repl_store)
+        (ce_repl_aside (aof was))
         (set (nth 0 why) (cast char 0))
         (cond
           ((== 0 (strcmp what "replicate"))
@@ -4481,16 +4741,21 @@
                    (ce_repl_new_id)
                    (if (not (ce_repl_save))
                        (block (snprintf (-> s err) 512 "cannot write %s/replica: %s; nothing was changed" ce_dir (strerror errno))
-                              (ce_repl_put_back role standby follows store)
+                              (ce_repl_put_back (aof was))
                               (return 0)))
-                   (snprintf store 40 "%s" ce_repl_store)))
+                   (snprintf ($ was store) 40 "%s" ce_repl_store)))
+             (if (or (not (ce_repl_secret_set secret why 400)) (not (ce_repl_list_set arg why 400)))
+                 (block
+                   (ce_repl_put_back (aof was))
+                   (snprintf (-> s err) 512 "%s; nothing was changed" why)
+                   (return 0)))
              (snprintf ce_repl_role 16 "%s" "primary")
-             (snprintf ce_repl_standby 256 "%s" arg)
              (ce_repl_settle)
              (if (not (ce_repl_sync_now why 400))
                  (block
-                   (ce_repl_put_back role standby follows store)
+                   (ce_repl_put_back (aof was))
                    (set ce_repl_pos pos)
+                   (set ce_repl_tag tag)
                    (snprintf (-> s err) 512 "%s; nothing was changed" why)
                    (return 0)))))
           ((== 0 (strcmp what "off"))
@@ -4498,18 +4763,19 @@
              (if (== 0 (strcmp ce_repl_role "standby"))
                  (return (ce_fail s "this store is a standby: `promote' makes it a store of its own")))
              (ce_repl_drop)
-             (snprintf ce_repl_standby 256 "%s" "-")))
+             (snprintf ce_repl_standby 2100 "%s" "-")))
           ((== 0 (strcmp what "promote"))
            (block
              (ce_repl_drop)
              (ce_repl_new_id)
              (snprintf ce_repl_role 16 "%s" "primary")
-             (snprintf ce_repl_standby 256 "%s" "-")
+             (snprintf ce_repl_standby 2100 "%s" "-")
              (snprintf ce_repl_follows 40 "%s" "-")
-             (if (not (ce_repl_count_now 0))
-                 (block (ce_repl_put_back role standby follows store)
+             (if (not (ce_repl_count_now 0 0))
+                 (block (ce_repl_put_back (aof was))
                         (return (ce_fail s "the store would not begin its count of commits again"))))
-             (set ce_repl_pos 0)))
+             (set ce_repl_pos 0)
+             (set ce_repl_tag 0)))
           (#t (return (ce_fail s "no such replication verb"))))
         (ce_repl_settle)
         (if (not (ce_repl_save))
@@ -4523,15 +4789,20 @@
     ;;; is the one store it takes commits of. The first commit of a primary
     ;;; it does not follow yet replaces every knowledge base in the store.
     ;;; Answers only when it can listen no more.
-    (func ce_repl_serve ((void * sp) (const char * spec) (const char * follow)) (out int)
-      (let ((CeSess * s . #'(cast (CeSess *) sp)) (int lfd . -1))
+    (func ce_repl_serve ((void * sp) (const char * spec) (const char * follow) (const char * secret)) (out int)
+      (let ((CeSess * s . #'(cast (CeSess *) sp)) (int lfd . -1) (CeReplica was) (char why [400]) (llong said . 0))
         (ce_on s)
         (if (ce_repl_ships)
             (return (ce_fail s "this store ships its commits to a standby: `replicate off' first")))
+        (ce_repl_aside (aof was))
+        (if (not (ce_repl_secret_set secret why 400)) (return (ce_fail s why)))
+        ;; one that this store was given before, and that will not do now
+        (if (and (!= 0 (strcmp ce_repl_secret "-")) (not (zg_net_secret ce_repl_secret why 400)))
+            (block (ce_repl_put_back (aof was)) (return (ce_fail s why))))
         (set lfd (zg_net_listen spec (-> s err) 512))
-        (if (< lfd 0) (return 0))
+        (if (< lfd 0) (block (ce_repl_put_back (aof was)) (return 0)))
         (snprintf ce_repl_role 16 "%s" "standby")
-        (snprintf ce_repl_standby 256 "%s" "-")
+        (snprintf ce_repl_standby 2100 "%s" "-")
         (set ce_repl_serving 1)
         (ce_repl_settle)
         (ce_repl_save)
@@ -4539,13 +4810,24 @@
                  (? (== (nth 0 ce_repl_store) (cast char 0)) "-" ce_repl_store)
                  ce_repl_follows (cast llong ce_repl_pos))
         (fflush stdout)
+        (if (and (== 0 (strcmp ce_repl_secret "-")) (not (ce_repl_loopback spec)))
+            (fprintf stderr "cocolog: standby: whoever reaches %s can put its own store in place of this one: `--secret FILE' at both ends keeps others out\n" spec))
         (while 1
-          (let ((int fd . #'(zg_net_accept lfd (ce_repl_idle))))
-            (if (< fd 0)
-                (block (snprintf (-> s err) 512 "the standby stopped listening: %s" (strerror errno))
+          (let ((int stop . 0)
+                (void * w . #'(zg_net_accept lfd (? (== 0 (strcmp ce_repl_secret "-")) "" ce_repl_secret)
+                                             (ce_repl_idle) (ce_repl_hands) (aof stop) why 400)))
+            (if stop
+                (block (snprintf (-> s err) 512 "the standby stopped listening: %s" why)
                        break))
-            (ce_repl_serve_conn fd follow)))
-        (zg_net_close lfd)
+            (if (== w nil)
+                (block
+                  ;; a word of it once in ten seconds: who dials is anybody
+                  (if (and (!= (nth 0 why) (cast char 0)) (or (== said 0) (> (- (ce_now_ms) said) 10000)))
+                      (block (set said (ce_now_ms))
+                             (fprintf stderr "cocolog: standby: %s\n" why)))
+                  continue))
+            (ce_repl_serve_conn w follow)))
+        (zg_net_unlisten lfd)
         (set ce_repl_serving 0)
         (return 0)))
 
