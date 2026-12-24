@@ -28463,3 +28463,54 @@ the same, embedded, over a server, and with a second process; and the models of 
 review: a session that grows old beside others, with a module's clause among the rows, with
 green tasks, in a turn and in a thread. A memory checker over the ones that had found the most
 finds nothing. The engine's own instructions are 4.2.1's within 0.02 % (tools/flow/zero.sh).
+
+## A green task's writes are its own (4.4.0)
+
+**WHAT WAS WRONG.** The tasks of worker 0 run on the thread that called async_run/1, and a
+session was a thread's. So every N-th green task, of N workers, wrote in its HOST'S transaction:
+six tasks beside a host that rolled back kept `[]` of what they had written with one worker,
+`[1,3,5]` with two and `[1,2,4,5]` with three, and no error said so. And a task that had put a
+letter in the outbox and not ended yet had it committed by the next write of any other task of its
+worker; where it then failed, the letter was sent for work that was never done.
+
+**WHAT A TASK HAS NOW** (client/zigurat.c, `zg_guest'; lib/green.cicili). A session is of a thread
+AND of whom the thread works for. The main task of async_run/1 works in its caller's transaction,
+as before. Any other task commits each clause it writes as it writes it, whichever worker runs it,
+and what it does by zigurat_call/2,3 or outbox_put/2,3 is a transaction of that task alone,
+committed as it ends and rolled back where it failed or raised. Where a write of such a task is
+refused, because another session was first, what the task had called goes with it, and its end says
+so: `await/2` raises. The same six tasks: `[1,2,3,4,5,6]`, with any number of workers, embedded and
+over a server.
+
+**A FILE THAT A TASK CONSULTS IS ONE WRITE.** It was written a clause at a time, each its own
+commit: 540 looks of 547 at a file being read again found part of it (624 of 635 over a server).
+Now none does. The file is read with the world standing still, and written once; a goal of the
+file's -- a directive, an expansion hook, one that initialization/1 put off -- has the world going
+again while it runs, over what the file has said up to there. The clauses that say what they said
+keep their rows. A report of the load waits for the end of the stretch it was made in, so that a
+full pipe on stderr holds nobody up.
+
+**A FETCH OVER HTTP HOLDS NOBODY.** `--http`'s request for a predicate was made with every worker
+stopped: a page that took a second and a half stopped the world for as long. It is asked for before
+that now, and so is the line that says it failed.
+
+**vacuum_kb/0,1** no longer writes what the turn has changed and not committed, and leaves nothing
+in hand: a task that changed the same predicate waited for it, and gave up after ten seconds.
+
+**A STORE THAT IS DAMAGED SAYS SO** (embed/embed.cicili, `ce_store_shape'). A store whose hexmap
+was emptied opened as a new one, and the next commit made it so. The open looks first: a data file
+whose hexmap is empty, or cut, or marks nothing where there are rows; a page of rows that is gone;
+and a store whose `pagesize` mark is missing, which was read as one of 8192-byte pages, all are
+refused with what is wrong, and nothing is written. `COCOLOG_STORE_CHECK=0` opens it as 4.3.0 did.
+A first commit that was killed before its hexmap was written still opens as the empty store it is
+(test/store-kill.pl).
+
+**A PROGRAM THAT WAITS FOR ITS OWN CHILD OVER ITS OWN STORE** waited for ever: an embedded store is
+one process's at a time. library(replicate) did that to a program which backed up its own store. The
+child of shell/1,2 and proc_run/4 is told who waits for it (`COCOLOG_WAITING`), and is refused
+in half a second, saying so, where the store is held by one of those.
+
+CHECKED. A section each of test/writers.pl (every check over an embedded store and a server),
+test/async.pl and test/store-lock.pl, red on 4.3.0 but for the ones that say what stayed, and one of
+test/rollback.pl over a disk that refuses the write. The engine's own instructions are 4.3.0's
+(tools/flow/zero.sh: nrev, queens and lookup within 0.001 %).

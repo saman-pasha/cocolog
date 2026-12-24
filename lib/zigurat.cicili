@@ -96,7 +96,7 @@
                                 (int wait_seconds)) (out int))
      (decl) (func zg_is_open ((const zg_conn * c)) (out int))
      (decl) (func zg_error ((const zg_conn * c)) (out const char *))
-     (decl) (func zg_transaction_id ((const zg_conn * c)) (out u64))
+     (decl) (func zg_transaction_id ((zg_conn * c)) (out u64))
 
      ;;; ---- verbs ----
      (decl) (func zg_echo ((zg_conn * c) (const char * text)
@@ -107,6 +107,11 @@
      (decl) (func zg_call_wait ((zg_conn * c) (const char * procedure)) (out int))
      (decl) (func zg_owns ((zg_conn * c)) (out int))
      (decl) (func zg_each_thread ((zg_conn * c)))
+     ;; the green task the calling thread works for, each with a session and a
+     ;; transaction of its own (4.4.0)
+     (decl) (func zg_guest ((llong g)) (out llong))
+     (decl) (func zg_guest_done ((zg_conn * c) (int ended)) (out int))
+     (decl) (func zg_guests_end ((llong lo)))
      ;; what a thread that is not the owner has called and not committed
      (decl) (func zg_owe ((zg_conn * c)))
      (decl) (func zg_owed ((zg_conn * c)) (out int))

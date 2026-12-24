@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 4.2.0, 2026-12-23.
+As of cocolog 4.4.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -114,20 +114,17 @@ that entry has the detail.
     it. A re-read changes only the store that does the reading.
   - The module registry keeps every text it ever held, one more for each
     re-read. This is a stated leak.
-- **The embedded store** (3.0.3):
-  - A store whose hexmap (its page map) was emptied opens as an empty store
-    and says nothing. The engine frees any page its hexmap does not cover,
-    and that state cannot be told apart from a first commit that was killed
-    before its hexmap was written.
-  - `sequence has no memory to read` is not counted as damage.
-  - A process that holds a store, runs a second cocolog over the same store
-    and waits for it, waits forever: the child waits for the parent's lock.
-    Nothing in the tree does this.
-  - Each library(flow/debug) window over `embed(Dir)` gives its child a copy
-    of the store, so with `windows=N` every window running at once holds a
-    copy of the store's size on disk. The copy ships its commits to nobody
-    (4.2.0). A copy made by hand of a store that replicates does, to the
-    original's standby: delete `replica` from it first.
+- **A copy of an embedded store** (3.0.3). Each library(flow/debug) window over
+  `embed(Dir)` gives its child a copy of the store, so with `windows=N` every
+  window running at once holds a copy of the store's size on disk. The copy ships
+  its commits to nobody (4.2.0). A copy made by hand of a store that replicates
+  does, to the original's standby: delete `replica` from it first.
+- **What the first look at a store does not find** (4.4.0). A hexmap whose marks
+  are wrong and not gone -- a page called free that holds rows, beside others that
+  say so -- opens, as the engine cannot tell it from room a vacuum made. The rows
+  it calls free are lost at the next write over them.
+- **A module's own stdio** is no declared foreign call: a green task whose module
+  prints to a full pipe holds up every write in the world.
 - **Deep expressions** (3.61.0). Past an expression's 101st compound, the
   evaluator walks the whole expression to ask whether it is cyclic. Only a
   raise, or a run that never ends, distinguishes a cyclic expression
@@ -170,15 +167,6 @@ that entry has the detail.
   the same: it touches no row it has not read, and what it adds with assertz/1
   or asserta/1 goes past what others have added. A clause put BETWEEN two, as a
   file read again puts one, goes between the two it read.
-- **Every N-th green task writes in its host's transaction** (2.9.1): the tasks
-  of worker 0 run on the host's thread, and a session is a thread's. What such a
-  task writes is committed with the host's next commit, where any other task's is
-  committed as it is written, and which of them it is depends on the number of
-  workers. A program whose tasks write is to commit after async_run/1.
-- **A green task's consult is written a clause at a time** (4.3.0): a task has no
-  transaction, so each clause of the file is taken and given again in its own, and
-  another session that retracts one meanwhile is refused where the text has not
-  changed. Consult before async_run/1, or in a thread.
 - **abolish/1 and a clause another session adds** (4.3.0): it takes the clauses
   this session read and withdraws the declaration. What others have added since
   stays, and is a predicate again for whoever reads it.
@@ -186,25 +174,6 @@ that entry has the detail.
   consults a file and rolls back has the file's clauses still, and they come to
   the store with its next commit. So do flags and nb_setval/2's globals stay,
   and what a goal asserts inside with_local_clauses/1.
-- **`vacuum_kb/0,1`** (3.63.1). It still flushes the host's dirty list
-  before its pass (`coco_zg_vacuum` in lib/zigurat-kb.cicili). A green task
-  that then changes a predicate the turn changed, by anything but an
-  append (a retract, an `asserta`), can wait on it, as every task did
-  through 3.63.0.
-- **A report to stderr said from inside the engine's work** (3.92.1,
-  3.92.2, 3.92.3, 3.92.4). A load's ERROR and Warning lines, its not-together
-  warning, the tracer's port lines, and a Zeytun warm's and tensor row's
-  request and failure line are declared foreign calls where
-  they may wait, but one write to stderr is not, and in a green world a
-  task whose such line waits on a full pipe holds up every write:
-  - Zeytun's fetch failure line. A predicate's fetch runs under the
-    store's write barrier (`coco_pred_ensure`), where a declared call is
-    none (`coco_g_out_away` answers 0 inside a write), and its HTTP
-    request holds every other worker for as long as it takes, the line
-    with it. Freeing the world for the request would need the fetch to
-    read before the barrier and store after it.
-
-  A module's own stdio is not declared either.
 - **valgrind with a small `--main-stacksize`** (3.78.10). Below
   min(RLIMIT_STACK, 16 MB), the first thread's stack reserve still runs past
   the stack valgrind made, because the program cannot ask valgrind its size.
@@ -382,6 +351,14 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- Every green task's writes are its own, whichever worker runs it, and a file that
+  a task consults is one write; `vacuum_kb/0,1` leaves the turn's changes alone;
+  Zeytun's request for a predicate, and the line that says it failed, hold up no
+  write; an embedded store whose hexmap is emptied, cut or zeroed is refused at its
+  open; a program that waits for its own child over its own store is refused
+  (4.4.0). `sequence has no memory to read` is no damage: it is a sequence nobody
+  has drawn from.
 
 - A program's definition of a library's name is the program's alone, in every
   process over a knowledge base; a string is a string across the store, a

@@ -3410,14 +3410,11 @@
   (func coco_reader_warn ((coco_machine * m) (const char * origin) (int line) (const char * what))
         (if (and (== origin nil) (and (!= m nil) (!= (-> m sloc_file) nil)))
             (block (set origin (-> m sloc_file)) (set line (-> m sloc_line))))
-        (let ((int away . #'(coco_out_report_away 1)))
-          (fflush nil)
-          (coco_out_fresh stderr)
+        (let ((int away . #'(coco_report_begin)))
           (if (!= origin nil)
-              (fprintf stderr "Warning: %s:%d:\nWarning:    %s\n" origin line what)
-            (fprintf stderr "Warning: %s\n" what))
-          (coco_out_note stderr "\n" 1)
-          (if away (coco_out_report_away 0))))
+              (fprintf (coco_report_to) "Warning: %s:%d:\nWarning:    %s\n" origin line what)
+            (fprintf (coco_report_to) "Warning: %s\n" what))
+          (coco_report_end away)))
 
   ;;; THE NAMES PAST ASCII A READ NOTED, SAID (3.67.0, swipl's checkASCII()
   ;;; under style_check(+charset), the machine's `style' 32): each token

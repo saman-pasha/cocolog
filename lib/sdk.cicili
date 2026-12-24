@@ -215,6 +215,10 @@
 ;;; that touches the store must NOT use this pair. A module built with these
 ;;; needs an interpreter that exports them (2.10.1 or later).
 (decl) (func coco_g_foreign_begin ())
+;;; the environment of a child the caller will wait for (4.4.0): this
+;;; process's, and COCOLOG_WAITING, which says so; nil for no memory, and
+;;; the caller's to free (`coco_child_env' in lib/builtins-db.cicili)
+(decl) (func coco_child_env ((const char * also)) (out char **))
 (decl) (func coco_g_foreign_end ())
 (decl) (func coco_g_foreign_end_cleanup ((int * began)) (out void))
 

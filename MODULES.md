@@ -366,8 +366,8 @@ it once more.
 A green task has no transaction over a server or an embedded store: each clause
 it writes is committed as it is written, and what it does by `zigurat_call/2,3`
 or `outbox_put/2,3` when the task ends, or rolled back where it failed or raised
-(4.3.0). The main task of `async_run/1,2` runs in its caller's transaction, and
-so does every task of worker 0, the caller's own thread: each N-th, of N workers.
+(4.3.0), by whichever worker runs it (4.4.0). A file it consults is one write.
+The main task of `async_run/1,2` runs in its caller's transaction.
 
 ## The rules a module predicate must obey
 

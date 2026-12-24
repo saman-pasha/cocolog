@@ -541,6 +541,32 @@
               (set l (coco_cons m kt l))))
           (return (coco_m_unify e (coco_m_arg e g 0) l))))
 
+  ;;; THE ENVIRONMENT OF A CHILD THIS PROCESS WILL WAIT FOR (4.4.0), shell/2's
+  ;;; and proc_run/4's: this one's, ALSO in place of what it says of that name
+  ;;; where ALSO is not nil, and COCOLOG_WAITING, the ids of the processes that
+  ;;; wait, this one's first. The child of a program that holds an embedded store
+  ;;; is refused the same store by it (embed/embed.cicili, `ce_store_lock'),
+  ;;; where through 4.3.0 each waited for the other, a program that backed up
+  ;;; its own store with library(replicate) for an hour. nil for no memory; one
+  ;;; block, the caller's to free
+  (func coco_child_env ((const char * also)) (out char **)
+        (let ((size_t ne . 0) (size_t n . 0) (size_t name . 0) (char ** env . nil) (char * own . nil)
+              (const char * was . #'(getenv "COCOLOG_WAITING")))
+          (while (!= (nth ne environ) nil) (set ne (+ ne 1)))
+          (set env (cast (char **) (malloc (+ (* (+ ne 3) (sizeof (char *))) 256))))
+          (if (== env nil) (return nil))
+          (set own (cast (char *) (+ env (+ ne 3))))
+          (if (!= also nil) (set name (strcspn also "=")))
+          (for ((size_t j . 0)) (< j ne) ((++ j))
+            (if (and (!= 0 (strncmp (nth j environ) "COCOLOG_WAITING=" 16))
+                     (or (== also nil) (!= 0 (strncmp (nth j environ) also (+ name 1)))))
+                (block (set (nth n env) (nth j environ)) (set n (+ n 1)))))
+          (if (!= also nil) (block (set (nth n env) (cast (char *) also)) (set n (+ n 1))))
+          (snprintf own 256 "COCOLOG_WAITING=%ld%s%s" (cast long (getpid)) (? (== was nil) "" ":") (? (== was nil) "" was))
+          (set (nth n env) own)
+          (set (nth (+ n 1) env) nil)
+          (return env)))
+
   ;;; ---- shell/1,2 (3.70.0) -----------------------------------------------
   ;;;
   ;;; swipl's System() (pl-os.c): COMMAND, CVT_ALL text as getenv/2's, run
@@ -562,21 +588,14 @@
   (func coco_b_shell ((coco_engine * e) (size_t g)) (out int)
         (let ((coco_machine * m . #'(coco_m_machine e)) (coco_strbuf cb) (int r . 0)
               (int err . 0) (int st . 0) (pid_t pid . 0) (pid_t w . 0)
-              (char ** env . nil) (size_t ne . 0) (size_t j . 0) (size_t n . 0)
+              (char ** env . nil)
               (char * argv [4]) (sigaction_t ign) (sigaction_t oint) (sigaction_t ostp))
           (set r (coco_tx_get e (coco_m_arg e g 0) 31 (aof cb)))
           (if (!= r 1) (return r))
           ;; the environment, PROLOGCHILD=yes in place of any it says
-          (while (!= (nth ne environ) nil) (set ne (+ ne 1)))
-          (set env (cast (char **) (malloc (* (+ ne 2) (sizeof (char *))))))
+          (set env (coco_child_env "PROLOGCHILD=yes"))
           (if (== env nil)
               (block (coco_sb_free (aof cb)) (return (coco_m_resource_error e "memory"))))
-          (while (< j ne)
-            (if (!= 0 (strncmp (nth j environ) "PROLOGCHILD=" 12))
-                (block (set (nth n env) (nth j environ)) (set n (+ n 1))))
-            (set j (+ j 1)))
-          (set (nth n env) "PROLOGCHILD=yes")
-          (set (nth (+ n 1) env) nil)
           (set (nth 0 argv) "sh")
           (set (nth 1 argv) "-c")
           (set (nth 2 argv) (cast (char *) (coco_tx_s (aof cb))))

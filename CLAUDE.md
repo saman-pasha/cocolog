@@ -1213,9 +1213,16 @@ expansion can be read.
   record at its read, `the store in DIR is damaged: ...` (`ce_store_shape`,
   `ce_damage_said` in embed/embed.cicili); a declaration the backend
   refuses raises `resource_error(knowledge_base)` with its reason (it said
-  `dynamic: out of memory`). An emptied hexmap still opens empty and says
-  nothing -- the engine frees uncovered pages by its rule, which cannot tell
-  it from a first commit killed. So several cocologs over one store run IN
+  `dynamic: out of memory`). **The open looks first** (4.4.0,
+  `ce_store_shape`: a hexmap emptied, cut or zeroed beside rows, a page of
+  rows gone, a missing `pagesize` mark), before the engine frees what the
+  hexmap does not cover, and refuses writing nothing; a first commit killed
+  before its hexmap was written is no damage (test/store-kill.pl);
+  `COCOLOG_STORE_CHECK=0` opens as before. **A child its holder waits for is
+  refused** (4.4.0, `ce_said_waiting`): `coco_child_env` puts the waiter's id
+  in `COCOLOG_WAITING`, and **a new builtin that spawns a child and waits for
+  it takes its environment from there**, or a program that runs a cocolog
+  over its own store waits for ever. So several cocologs over one store run IN
   TURN, not at once: library(flow/debug) gives each window's child a copy of
   `embed(Dir)` (J copies at once with `windows=N`), and a `make -j` over one
   store is safe and serial.
@@ -1434,10 +1441,21 @@ expansion can be read.
     refused. And **the program's rollback is one write barrier** from the list's
     emptying to the memory given back (`zm_rollback`), or a task that waits
     commits what is being taken back.
-  - **What a task does by a program's call is in its worker's transaction**
-    (`zigurat_call/2,3`, `outbox_put/2,3`), which `coco_g_settle` commits as
-    the task ends well and rolls back as it does not (`zg_owe`): a new call down
-    the connection that leaves something uncommitted says `zm_call_noted`.
+  - **A session is a thread's AND a task's** (4.4.0, `zg_guest`): `coco_g_run`
+    says for whom the thread works -- the main task its host (0), a task that has
+    called its own number, the rest one number for the world -- and `zg_owns`
+    asks both, so a task of worker 0 is not the host. **A program's own call down
+    the connection asks `coco_g_calls 1` first** (`zm_turn`), which gives the task
+    a session of its own till `coco_zg_task_ended` settles it, and one that leaves
+    something uncommitted says `zm_call_noted` (`zg_owe`). **A refused write of a
+    task goes through `coco_zg_give_up`**: rolled back, and where the task owed a
+    call its end and its own commits are held (`zg_bar`), or half of it stands.
+  - **A file a task consults is one write** (4.4.0, `coco_zg_stretch`): the world
+    stands still from `on_load` 1 to 0 and what changed is written by
+    `coco_zg_load_write`; what could not be is the host's next commit's. **A goal
+    a load runs goes inside `with-load-paused`** (`on_load` 2 and 3: written, the
+    world let go, stopped again), or a file's directive that waits for a task
+    waits for ever.
   - **`coco_zg_attach` knows nothing of the rows**: a load that thaws open
     calls has read their predicates by then, and puts the records back
     (`coco_zg_load`). Without it a suspended machine's next write doubled the
@@ -1489,8 +1507,8 @@ expansion can be read.
   The rows of clauses that went stay dead till a vacuum, and a predicate's
   first call walks its dead rows at ~0.2 us each. `garbage_collect/0` is
   unrelated: it compacts this process's cell array, not the disk. **A green
-  task's write is its own transaction** (3.63.1): a worker that is not the
-  connection's owner has no turn and commits each change where it is made.
+  task's write is its own transaction** (3.63.1; every task's since 4.4.0): it
+  has no turn and commits each change where it is made.
   Where nothing but assertz's has touched a predicate since its rows were
   read or written (`coco_zg_rows`), a sync looks at the clauses after them
   alone. **Nothing flushes the owner's whole dirty list mid-turn**:
@@ -6094,7 +6112,8 @@ a session must keep:
   did not dial it dials one of its own at its first use (`peer_of`, the
   macro HERE in client/zigurat.c, once `coco_zg_attach` has said
   `zg_each_thread`: a C program's connection is its threads' to share), so
-  **a new verb of the client's begins with HERE(c)**. No table reclamation
+  **a new verb of the client's begins with HERE(c)**. (And of whom the thread
+  works for, since 4.4.0: the bullet on a commit's rows.) No table reclamation
   (`tshared`) or store compaction (`st->machines`) runs while a world
   does. THE QUANTUM: the run sets `max_steps` to the task's steps +
   10,000; `coco_limit_go`'s GREENQ branch sets GSTOP, flushes the
@@ -6209,7 +6228,9 @@ a session must keep:
   store, so a report is declared only where its caller holds nothing a
   write could move** -- between a load's steps, never inside a clause's
   store -- and **a new report said between steps goes through
-  `coco_out_report_away`**. The not-together warning is made inside a
+  `coco_report_begin` and `coco_report_end`, its lines to `coco_report_to`**
+  (4.4.0): a file that a task consults holds the world, and what it has to
+  report is kept until the world is let go. The not-together warning is made inside a
   clause's store (`coco_reload_for`), kept in the read's record of what
   it saw (`ntw`) and said once the store is over (3.92.3,
   `coco_consult_store`): **a new report made inside a clause's store is
@@ -6226,9 +6247,9 @@ a session must keep:
   and test/shared.cicili emit lib/zeytun-kb.cicili and no green, and the
   name written outright stopped both builds from 3.92.4 on, which only the
   full suite said: **a change to a file of lib/ a test binary emits is
-  proved by that binary too**, `test/run.pl -- module`). Not declared: Zeytun's fetch request and failure line (under
-  the fetch's write barrier, where nothing can be declared), and a
-  module's own stdio.
+  proved by that binary too**, `test/run.pl -- module`). **A fetch that may wait is asked for before its barrier**
+  (4.4.0, the store's `ask`, Zeytun's `coco_zt_ask`, called by `coco_pred_ensure`),
+  its failure said after it. Not declared: a module's own stdio.
   **3.62.3: A WORLD SHORT OF MEMORY SAYS SO** (STATUS.md; test/async.pl's
   `ceiling`, `refusals`, `channel_room`, `no_status` and `dead_running`).
   What a session must keep:

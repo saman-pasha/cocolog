@@ -6681,7 +6681,9 @@
                       ;; messages: they are word for word now.
                       (#t (block (coco_load_note "ERROR" gorg (nth i ($ inits lines))
                                                  "Initialization goal raised exception:")
-                                 (coco_say_lines "ERROR" "" err)
+                                 (let ((int away . #'(coco_report_begin)))
+                                   (coco_say_lines "ERROR" "" err)
+                                   (coco_report_end away))
                                  (set code 2))))
                     ;; where it was raised, as a directive's (1.10.17)
                     (coco_bt_say m (and (!= gr 1) (!= gr 0)))

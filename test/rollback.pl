@@ -408,7 +408,7 @@ full_disk(D) :-
     (   shim(D, cut, Shim)
     ->  sh_join([D, '/disk-is-full'], Full),
         sh_join(['env LD_PRELOAD=', Shim, ' CUT_FULL=', Full], Env),
-        full_rollback(D, Env), full_dispatcher(D, Env), full_server(D, Env, Full)
+        full_rollback(D, Env), full_task(D, Env), full_dispatcher(D, Env), full_server(D, Env, Full)
     ;   true
     ).
 
@@ -435,6 +435,17 @@ full_rollback(D, Env) :-
         check('     and all of the turn is there', F2/L2, '[2]'/'[first]')
     ;   true
     ).
+
+%% a file that a green task consults, refused: it says why, and what the file
+%% says is written with its host's next commit, whatever the host rolls back
+full_task(D, Env) :-
+    sh_join([D, '/k_task'], K), sh_join([D, '/task.pl'], P), sh_join([D, '/taskfile.pl'], F), full_words(Ws),
+    fixture(F, [ 'tf(1).', 'tf(2).' ]),
+    sh_join(['main :- assertz(host(1)), full(on), async_run(( go(consult(\'', F, '\'), T), await(T) )), full(off), zigurat_rollback, findall(X, tf(X), L), refused(A), say([L, A]).'], Main),
+    append(Ws, [Main], Ls), fixture(P, Ls),
+    said(Env, K, P, main, S), kept(K, 'X', 'tf(X)', K1), kept(K, 'X', 'host(X)', K2),
+    check('a green task''s consult that is refused is its host''s to write', S, '[[1,2],stands]'),
+    check('     and is there, without what the host rolled back', K1/K2, '[1,2]'/'[]').
 
 full_dispatcher(D, Env) :-
     sh_join([D, '/k_mail'], K), sh_join([D, '/mail.pl'], P), full_words(Ws),

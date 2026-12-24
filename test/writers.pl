@@ -22,6 +22,8 @@
 %%     comes to say or says no more;
 %%   - a predicate that a rollback gives back out of memory, level with the store;
 %%   - two that each wait for the other's row, and both turns made;
+%%   - every green task's writes its own, whichever thread it runs on, and a file
+%%     that one consults a single write;
 %%   - a green task whose write was refused, which writes again; and what is its
 %%     host's and what its own, whatever either's transaction comes to;
 %%   - a turn of `work' that met another session's is made again, however many;
@@ -62,7 +64,7 @@ main :-
 everything(D, W, How) :-
     ( exists_file('library/thread.so') -> at_once(D, W, How) ; format("   (skipped: at once ~w -- no library/thread.so)~n", [How]) ),
     the_ball(D, W, How), called(D, W, How), said_again(D, W, How), given_back(D, W, How),
-    each_waits(D, W, How), a_task(D, W, How), whose(D, W, How), a_turn(D, W, How), for_itself(D, W, How),
+    each_waits(D, W, How), a_task(D, W, How), whose(D, W, How), every_task(D, W, How), a_turn(D, W, How), for_itself(D, W, How),
     in_order(D, W, How), at_the_end(D, W, How), rules(D, W, How), one_order(D, W, How), consulted_again(D, W, How), one_file(D, W, How),
     (   exists_file('library/thread.so'), exists_file('library/tcp.so'), sh_exit('command -v curl >/dev/null 2>&1', 0)
     ->  visitors(D, W, How), told(D, W, How), green_pool(D, W, How)
@@ -401,6 +403,78 @@ whose(D, W, How) :-
         sh_join([W, ' outbox forget > /dev/null 2>&1; true'], Fg), cocolog_run(Fg, _, _)
     ;   true
     ).
+
+%% ---- every task's --------------------------------------------------------------------
+
+%% EVERY GREEN TASK HAS A TRANSACTION OF ITS OWN (4.4.0), the ones that run on
+%% the program's own thread too. Through 4.3.0 those, each N-th of N workers,
+%% wrote into the program's: of six tasks' facts, beside a host that rolled
+%% back, none was left with one worker, three with two and four with three. And
+%% what a task had called was committed by the next write of any task of its
+%% worker. A FILE THAT A TASK CONSULTS IS ONE WRITE: its clauses that say what
+%% they said keep their rows, and nobody finds half of it -- 540 looks of 547
+%% did
+every_task(D, W, How) :-
+    (   exists_file('library/thread.so')
+    ->  sh_join(['every green task''s, ', How], Title), section(Title),
+        sh_join([D, '/every.pl'], P), sh_join([D, '/everyfile.pl'], F), sh_join([D, '/asks.pl'], A),
+        fixture(F, [ ':- dynamic(fdyn/1).', 'tfc(1).', 'tfd(a, 1).', 'tfc(2).', 'tfc(3).', 'tfd(b, 2).' ]),
+        fixture(A, [ 'gg(a).', ':- nb_getval(ch, C), channel_send(C, ask), channel_recv(C, _), assertz(gg(got)).',
+                     'gg(b).', ':- initialization(assertz(gg(late))).' ]),
+        sh_join([D, '/big'], Big), big_file(Big, 1), big_file(Big, 2),
+        fixture(P,
+                [ ':- use_module(library(thread)).',
+                  'say(L) :- writeq(L), nl, flush_output.',
+                  'main :- getenv(\'GOAL\', A), term_to_atom(G, A), call(G).',
+                  'other(G) :- run_isolated(( G, zigurat_commit ), S), ( S == true -> true ; say([other, S]) ).',
+                  'found(X, G, L) :- findall(X, catch(G, _, fail), L0), msort(L0, L).',
+                  'stored(X, G) :- found(X, G, M), run_isolated(( found(X, G, L), say([L, M]) ), _).',
+                  'each :- assertz(e(host)), async_run(( findall(T, ( member(I, [1, 2, 3, 4, 5, 6]), go(assertz(e(I)), T) ), Ts), await_all(Ts) )), zigurat_rollback, stored(X, e(X)), other(retractall(e(_))).',
+                  'half :- async_run(( channel(C), channel(D), go(( outbox_put(h1, t, a), channel_send(C, go), channel_recv(D, _), fail ), T1), go(( channel_recv(C, _), assertz(half(b)), channel_send(D, on) ), T2), await(T2), ( catch(await(T1), _, true) -> true ; true ) )), stored(X, half(X)).',
+                  'told :- assertz(n9(0)), zigurat_commit, async_run(( go(( outbox_put(r1, t, a), other(retract(n9(0))), catch(retract(n9(0)), _, true) ), T), ( catch(await(T), E, true) -> true ; E = failed ), ( nonvar(E) -> say([told]) ; say([nothing]) ) )).',
+                  'taken(G) :- async_run(( go(G, T), await(T) )).',
+                  'ids(K) :- run_isolated(( zigurat_call(\'cocolog::clause_rows\', [K, tfc, int(1)], R), findall(I, member([I|_], R), L), nb_setval(ids, L), nb_getval(ids, L1), term_to_atom(L1, At), assertz(idr(At)), zigurat_commit ), _).',
+                  'keeps(F, K) :- taken(consult(F)), ids(K), taken(consult(F)), ids(K), run_isolated(( found(X, idr(X), [A|_]), findall(X, idr(X), Is), sort(Is, Js), length(Js, N), found(Y, tfc(Y), L), found(Y-Z, tfd(Y, Z), M), ( A == \'[]\' -> say([none]) ; say([N, L, M]) ) ), _).',
+                  'asks(F) :- async_run(( channel(C), nb_setval(ch, C), go(consult(F), T), go(( channel_recv(C, _), assertz(asked(1)), channel_send(C, answer) ), T2), await_all([T, T2]) )), stored(X, gg(X)).',
+                  'whole(B) :- to(B, 1), channel_new(1, C), thread_create(watch(C, 0, 0), W), turns(B, 24), channel_send(C, stop), thread_join(W, exception(looked(N, Odd))), ( N > 0 -> true ; say([no_look]) ), run_isolated(( findall(X, big(X, _), L), length(L, Len), say([Odd, Len]) ), _).',
+                  'to(B, I) :- atomic_list_concat([\'cp \', B, I, \'.pl \', B, \'.pl\'], Cp), shell(Cp), atom_concat(B, \'.pl\', F), taken(consult(F)).',
+                  'turns(_, 0) :- !.', 'turns(B, N) :- I is N mod 2 + 1, to(B, I), M is N - 1, turns(B, M).',
+                  'watch(C, N, Odd) :- run_isolated(( findall(X, big(X, _), L), length(L, Len), member(Len, [0, 400]) ), S), N1 is N + 1, ( S == true -> Odd1 = Odd ; Odd1 is Odd + 1 ), ( channel_recv(C, 0, stop) -> throw(looked(N1, Odd1)) ; watch(C, N1, Odd1) ).',
+                  'reclaimed :- assertz(v(1)), assertz(v(2)), zigurat_commit, retract(v(1)), vacuum_kb, run_isolated(( retract(v(1)), zigurat_commit ), S), say([S]).' ]),
+        forall(member(N, [1, 2, 3]),
+               (   sh_join(['COCOLOG_GREEN_WORKERS=', N], G), green_says(G, W, P, each, S),
+                   sh_join(['six tasks beside a host that rolls back, workers: ', N], L),
+                   check(L, S, '[[1,2,3,4,5,6],[1,2,3,4,5,6]]')
+               )),
+        forall(member(N, [1, 2]),
+               (   sh_join(['COCOLOG_GREEN_WORKERS=', N], G), green_says(G, W, P, half, S),
+                   cocolog(C), sh_join([C, ' ', W, ' outbox 2>/dev/null | grep -c "h1"'], Letters), shell(Letters, L7, _),
+                   sh_join(['what a task called is not committed by another''s write, workers: ', N], L),
+                   ( sub_atom(S, 0, 5, _, '[[b,b') -> S1 = '[[b],[b]]' ; S1 = S ),
+                   check(L, S1/L7, '[[b],[b]]'/'0')
+               )),
+        G2 = 'COCOLOG_GREEN_WORKERS=2',
+        green_says(G2, W, P, told, S3),
+        check('a task whose write was refused is told that its call went with it', S3, '[told]'),
+        kb_name(W, K), sh_join(['keeps(\'', F, '\', \'', K, '\')'], Keeps),
+        green_says(G2, W, P, Keeps, S4),
+        check('a file that a task reads again keeps the rows it says again', S4, '[1,[1,2,3],[a-1,b-2]]'),
+        sh_join(['asks(\'', A, '\')'], Asks), green_says(G2, W, P, Asks, S5),
+        check('     and may wait, in a goal of its own, for another task', S5, '[[a,b,got,late],[a,b,got,late]]'),
+        sh_join(['whole(\'', Big, '\')'], Whole), green_says(G2, W, P, Whole, S6),
+        check('     and nobody finds half of it', S6, '[0,400]'),
+        cocolog(C2), sh_join([W, ' --vacuum'], WV), green_says(G2, WV, P, reclaimed, S8),
+        check('a vacuum puts nothing of its turn into the knowledge base', S8, '[true]'),
+        sh_join([C2, ' ', W, ' outbox forget > /dev/null 2>&1; true'], Fg), shell(Fg, _, _)
+    ;   true
+    ).
+
+%% the name W's options give the knowledge base
+kb_name(W, K) :- atomic_list_concat(Ws, ' ', W), ( append(_, ['--kb', K|_], Ws) -> true ; K = main ).
+
+big_file(Big, V) :-
+    findall(L, ( between(1, 400, I), ( I mod 3 =:= 0 -> X = V ; X = 0 ), format(atom(L), 'big(~w, v~w).', [I, X]) ), Ls),
+    sh_join([Big, V, '.pl'], F), fixture(F, Ls).
 
 green_says(Env, W, Prog, Goal, Said) :-
     cocolog(C),

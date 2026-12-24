@@ -1435,6 +1435,11 @@
   (decl) (func coco_out_column ((FILE * f)) (out i64))
   (decl) (func coco_out_fresh ((FILE * f)))
   (decl) (func coco_out_report_away ((int on)) (out int))
+  (decl) (func coco_report_begin () (out int))
+  (decl) (func coco_report_end ((int away)))
+  (decl) (func coco_report_to () (out FILE *))
+  (decl) (func coco_report_hold ((FILE * to)))
+  (decl) (func coco_report_said ((const char * text)))
   (decl) (func coco_out_away ((FILE * f) (int on)) (out int))
   (decl) (func coco_out_lastc ((FILE * f)) (out i64))
   (decl) (func coco_out_lastc_set ((FILE * f) (i64 c)))
@@ -2655,13 +2660,16 @@
         (if (== coco_out_away_hook nil) (return 0))
         (if (== on 0) (return (coco_out_away_hook f 0)))
         (if (not (coco_tbl_any)) (return 0))
-        (return (coco_out_away_hook f 1)))
+        (return (coco_out_away_hook f on)))
 
   ;;; and F flushed, flush_output/0's and a capture's (3.92.0)
   (func coco_out_flush ((FILE * f))
         (let ((int away . #'(coco_out_away f 1)))
           (fflush f)
           (if away (coco_out_away f 0))))
+
+  ;; where this thread's reports are kept, nil for stderr (4.4.0)
+  (thread-local) (var FILE * coco_report_kept . nil)
 
   ;;; A REPORT OF THE ENGINE'S OWN IS A WRITE THAT MAY WAIT (3.92.1): a
   ;;; load's ERROR and Warning lines, a reader's warning and a load
@@ -2676,10 +2684,40 @@
   ;;; inside a clause's store (the tracer's port lines, said inside the
   ;;; step where a port's text is made, ask `coco_out_away' of stderr
   ;;; themselves since 3.92.2).
+  ;;;
+  ;;; ASKED WITH 2, which says that it is a report's: A FILE THAT A GREEN TASK
+  ;;; CONSULTS HOLDS THE WORLD between those steps (4.4.0), as what it has read
+  ;;; is written all at once, and its reports are kept until the world is let go
+  ;;; -- for a goal of the file's, or at its end: no goal ran in between, so
+  ;;; nothing was printed that they would have stood before.
+  ;;; `coco_g_out_away' gives the FILE that keeps them (`coco_report_hold')
   (func coco_out_report_away ((int on)) (out int)
-        (if (== on 0) (return (coco_out_away stderr 0)))
-        (if (coco_out_away stderr 1) (return 1))
-        (return (coco_out_away stdout 1)))
+        (if (== on 0)
+            (block
+              (if (!= coco_report_kept nil) (block (set coco_report_kept nil) (return 0)))
+              (return (coco_out_away stderr 0))))
+        (if (coco_out_away stderr 2) (return 1))
+        (return (coco_out_away stdout 2)))
+
+  (func coco_report_hold ((FILE * to)) (set coco_report_kept to))
+  (func coco_report_to () (out FILE *)
+        (return (? (!= coco_report_kept nil) coco_report_kept stderr)))
+
+  ;;; A REPORT'S LINES are written to `coco_report_to' between the two: what is
+  ;;; in every buffer first, and on a line of their own
+  (func coco_report_begin () (out int)
+        (let ((int away . #'(coco_out_report_away 1)))
+          (if (== coco_report_kept nil) (block (fflush nil) (coco_out_fresh stderr)))
+          (return away)))
+  (func coco_report_end ((int away))
+        (if (== coco_report_kept nil) (coco_out_note stderr "\n" 1))
+        (if away (coco_out_report_away 0)))
+
+  ;;; what was kept, said: whole lines
+  (func coco_report_said ((const char * text))
+        (let ((int away . #'(coco_report_begin)))
+          (fputs text (coco_report_to))
+          (coco_report_end away)))
 
   ;;; F's text, to this thread's own output where F is stdout (3.64.1)
   (func coco_out_puts ((FILE * f) (const char * s))

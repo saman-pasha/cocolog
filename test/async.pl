@@ -676,6 +676,14 @@ fw_kind(zeytun, 'a Zeytun warm''s request to a server slow to answer', [tcp],
           'w_block(_) :- ( current_predicate(w_nothing/3) -> true ; true ).',
           'w_after.' ]).
 
+%% A PREDICATE'S FETCH OVER HTTP (4.4.0, the store's `ask'): the first call of
+%% one asks the server, 1.5 s late here, before the write that puts its clauses
+%% in the store. Through 4.3.0 it asked inside that write.
+fw_kind(zeytun_fetch, 'a predicate''s fetch from a server slow to answer', [tcp],
+        [ 'w_prep(_).',
+          'w_block(_) :- ( w_far(_) -> true ; true ).',
+          'w_after.' ]).
+
 %% the kinds whose wait is the console's: its pipe is the command's own
 fw_console(console).
 fw_console(user_output).
@@ -687,16 +695,23 @@ fw_console(together).
 %% fw_serve(Kind, Dir, Cocolog, Serve, Flags): what the shell starts before
 %% the command, and the command's own flags. A Zeytun kind reads its
 %% knowledge base over HTTP from a cocolog of library(tcp) that answers every
-%% page with an empty one, and the predicates page 1.5 s late; it ends after
-%% five seconds with no request.
-fw_serve(zeytun, D, C, Serve, ' --host localhost --http 19475 --kb w') :- !,
-    sh_join([D, '/zeytun.srv.pl'], Srv),
+%% page with an empty one, but w_far/1's, and the page that is waited for 1.5 s
+%% late; it ends after five seconds with no request.
+fw_zeytun(zeytun, 'predicates.zt', 19475).
+fw_zeytun(zeytun_fetch, 'name=w_far', 19476).
+
+fw_serve(K, D, C, Serve, Flags) :-
+    fw_zeytun(K, Late, Port), !,
+    sh_join([' --host localhost --http ', Port, ' --kb w'], Flags),
+    sh_join([D, '/', K, '.srv.pl'], Srv),
+    sh_join(['srv_late(Q) :- sub_atom(Q, _, _, _, ''', Late, '''), !, sleep(1.5).'], SlowTo),
     fixture(Srv,
             [ ':- use_module(library(tcp)).',
               'srv :- getenv(''W_PORT'', P0), atom_number(P0, P), tcp_listen(P, S), srv(S).',
               'srv(S) :- ( tcp_accept(S, 5000, C, _) -> srv_one(C), srv(S) ; tcp_close(S) ).',
-              'srv_one(C) :- ( tcp_read(C, 65536, 2000, Cs) -> true ; Cs = [] ), atom_codes(Q, Cs), ( sub_atom(Q, _, _, _, ''predicates.zt'') -> sleep(1.5) ; true ), B = ''COCOLOG 1\\nEND\\n'', atom_length(B, N), format(atom(R), ''HTTP/1.0 200 OK\\r\\nContent-Length: ~w\\r\\nConnection: close\\r\\n\\r\\n~w'', [N, B]), atom_codes(R, Rs), ( tcp_write(C, Rs) -> true ; true ), tcp_close(C).' ]),
-    sh_join(['(W_PORT=19475 ', C, ' run ', Srv, ' srv > /dev/null 2>&1 &); sleep 1; '], Serve).
+              'srv_one(C) :- ( tcp_read(C, 65536, 2000, Cs) -> true ; Cs = [] ), atom_codes(Q, Cs), srv_late(Q), ( sub_atom(Q, _, _, _, ''name=w_far'') -> W = ''I 1\\nC 1 1 w_far(1)\\n'' ; W = '''' ), format(atom(B), ''COCOLOG 1\\n~wEND\\n'', [W]), atom_length(B, N), format(atom(R), ''HTTP/1.0 200 OK\\r\\nContent-Length: ~w\\r\\nConnection: close\\r\\n\\r\\n~w'', [N, B]), atom_codes(R, Rs), ( tcp_write(C, Rs) -> true ; true ), tcp_close(C).',
+              SlowTo, 'srv_late(_).' ]),
+    sh_join(['(W_PORT=', Port, ' ', C, ' run ', Srv, ' srv > /dev/null 2>&1 &); sleep 1; '], Serve).
 fw_serve(_, _, _, '', '').
 
 %% A SHARED TABLE GROWS BY DOUBLING, NOT BY COPYING EVERY ENTRY. The float

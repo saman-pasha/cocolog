@@ -61,7 +61,9 @@ linked into the binary itself (`--embed`). An embedded store is one process's at
 a time: a second process over it waits its turn (`COCOLOG_STORE_WAIT=S` bounds
 the wait). One killed in the middle of a commit leaves the store of before that
 commit or of after it, and a store damaged some other way says so when it is
-opened or read.
+opened or read (`COCOLOG_STORE_CHECK=0` opens one that the first look refuses).
+A program that waits for its own child over the store it holds is refused, not
+kept waiting.
 
 ## The one decision everything follows from
 

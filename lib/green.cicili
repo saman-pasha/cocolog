@@ -149,8 +149,9 @@
     (member coco_machine * m)
     (member coco_engine *  e)
     (member coco_store *   st)
-    ;; it called a procedure of its own on a worker whose transaction is not
-    ;; the host's (4.3.0, `coco_g_settle')
+    ;; it has called a procedure of its own (4.3.0, `coco_g_settle'), and has
+    ;; a session with the knowledge base that no other task has (4.4.0,
+    ;; `coco_g_guest_of')
     (member int            called))
 
   (struct green_chan
@@ -286,7 +287,13 @@
     (member int               sq_seq)
     (member int               sq_left)
     (member int               sq_held)
-    (member u32               sq_back))
+    (member u32               sq_back)
+    ;; whom the knowledge base's sessions of this world's tasks are for
+    ;; (4.4.0, `coco_g_guest_of'): GBASE any task's, GBASE + 1 + its id one's
+    ;; own, and GHOST whom the thread that called async_run/1,2 worked for.
+    ;; Appended.
+    (member llong             gbase)
+    (member llong             ghost))
 
   ;;; <pthread.h>'s, which Cicili's std does not declare
   (decl) (func pthread_attr_getstacksize ((const pthread_attr_t * attr) (size_t * stacksize)) (out int))
@@ -1072,10 +1079,41 @@
   (func coco_g_settle_install ((func h ((coco_store * st) (int ok) (char * why) (size_t cap)) (out int)))
         (set coco_g_settle_hook h))
 
-  ;; the task this thread runs has made such a call
-  (func coco_g_note_call ()
+  ;;; WHOSE SESSION WITH THE KNOWLEDGE BASE A TASK'S IS (4.4.0). Each task
+  ;;; writes in a transaction that is not the host's: the main task alone runs
+  ;;; in that one, being the program's goal. What a task asserts and retracts
+  ;;; is committed as it is made, and for that the session of the tasks its
+  ;;; worker runs will do, one a worker; a task that has called a procedure of
+  ;;; its own has one to itself from then on until what it called is settled,
+  ;;; so that no other task's assertz/1 commits half of it.
+  ;;;
+  ;;; Through 4.3.0 the session was the thread's: the tasks of worker 0, each
+  ;;; N-th of N workers, wrote into the host's open transaction, and what they
+  ;;; had written went with its rollback, where any other's stood. A program
+  ;;; that ran on eight cores and then on four had other tasks' writes undone.
+  ;;;
+  ;;; The hooks are the client's (`zg_guest', `zg_guests_end'), nil where there
+  ;;; is none: the number is told as a task is run and taken back after, so a
+  ;;; task run inside another's wait leaves the other's as it was
+  (static) (var func coco_g_guest_hook ((llong g)) (out llong) . nil)
+  (static) (var func coco_g_guests_end_hook ((llong lo)) (out void) . nil)
+  (static) (var i64 green_guests . 1)
+  (func coco_g_guest_install ((func h ((llong g)) (out llong)) (func ends ((llong lo)) (out void)))
+        (set coco_g_guest_hook h)
+        (set coco_g_guests_end_hook ends))
+
+  (static)
+  (func coco_g_guest_of ((green_world * wd) (green_thread * t)) (out llong)
+        (if (== (-> t id) 0) (return (-> wd ghost)))
+        (return (? (-> t called) (+ (-> wd gbase) (+ 1 (-> t id))) (-> wd gbase))))
+
+  ;; the task this thread runs is about to call a procedure of its own (ON 1),
+  ;; or what it had called is settled and its session given back (0)
+  (func coco_g_calls ((int on))
         (if (and (!= green_now nil) (and (!= green_me nil) (>= (-> green_me cur) 0)))
-            (set ($ (nth (-> green_me cur) (-> green_now threads)) called) 1)))
+            (let ((green_thread * t . #'(aof (nth (-> green_me cur) (-> green_now threads)))))
+              (set (-> t called) on)
+              (if (!= coco_g_guest_hook nil) (cast void (coco_g_guest_hook (coco_g_guest_of green_now t)))))))
 
   ;; T's goal has ended, well where OK: nil, or the status of one whose calls
   ;; could not be committed, which its awaiter raises
@@ -1098,7 +1136,7 @@
   ;;; instantiated is. The world lock is TAKEN ONLY after the engine stops;
   ;;; the tasks run in parallel.
   (static)
-  (func coco_g_run ((green_worker * w) (int ti))
+  (func coco_g_run_task ((green_worker * w) (int ti))
         (let ((green_world * wd . #'(cast (green_world *) (-> w w)))
               (green_thread * t . #'(aof (nth ti (-> wd threads)))))
           (if (== (-> t made) 0)
@@ -1236,6 +1274,15 @@
                          (coco_g_finish wd t (coco_g_error_text m ball)))
                      (coco_g_finish wd t (coco-g-text system)))))
               (pthread_mutex_unlock (aof (-> wd lock)))))))
+
+  ;; ...with the knowledge base's sessions its own (`coco_g_guest_of')
+  (static)
+  (func coco_g_run ((green_worker * w) (int ti))
+        (if (== coco_g_guest_hook nil) (block (coco_g_run_task w ti) (return)))
+        (let ((green_world * wd . #'(cast (green_world *) (-> w w)))
+              (llong was . #'(coco_g_guest_hook (coco_g_guest_of wd (aof (nth ti (-> wd threads)))))))
+          (coco_g_run_task w ti)
+          (cast void (coco_g_guest_hook was))))
 
   ;;; ---- blocking inside a nested engine --------------------------------
   ;;;
@@ -1392,10 +1439,24 @@
   ;;; of a read -- and answers 0 doing nothing otherwise: a regular file, a
   ;;; capture in memory (no descriptor). ON 0 ends the pair its 1 began. A
   ;;; write puts out text made before it and touches no store.
+  ;;;
+  ;;; ON 2 IS A REPORT'S, SAID BETWEEN TWO STEPS OF A LOAD (4.4.0): where the
+  ;;; barrier this thread holds is a task's consult (`coco_zg_task_load'), its
+  ;;; hook gives the FILE that keeps the report until the barrier is let go
+  (static) (var func coco_g_load_hook () (out FILE *) . nil)
+  (func coco_g_load_install ((func h () (out FILE *)))
+        (set coco_g_load_hook h))
+
   (func coco_g_out_away ((FILE * f) (int on)) (out int)
         (if (== on 0) (block (coco_g_foreign_end) (return 0)))
         (if (or (== green_now nil) (== green_me nil)) (return 0))
-        (if (!= green_in_write 0) (return 0))
+        (if (!= green_in_write 0)
+            (block
+              (if (or (!= on 2) (== coco_g_load_hook nil)) (return 0))
+              (let ((FILE * keep . #'(coco_g_load_hook)))
+                (if (== keep nil) (return 0))
+                (coco_report_hold keep)
+                (return 1))))
         (if (== f nil) (return 0))
         (let ((int fd . #'(fileno f)) (stat_t sb))
           (if (< fd 0) (return 0))
@@ -1766,6 +1827,10 @@
             (pthread_cond_init (aof (-> wd op_done)) nil)
             (pthread_cond_init (aof (-> wd changed)) nil)
             (set (-> wd host_e) e)
+            (set (-> wd gbase) (code "__atomic_fetch_add(&green_guests, 2048, __ATOMIC_RELAXED)"))
+            (if (!= coco_g_guest_hook nil)
+                (block (set (-> wd ghost) (coco_g_guest_hook 0))
+                       (cast void (coco_g_guest_hook (-> wd ghost)))))
             (pthread_mutex_init (aof (-> wd tbl_mx)) nil)
             (pthread_mutex_init (aof (-> wd mmx)) nil)
             ;; THE NAMES' LOCK IS THE WORLD'S THREADS' ALONE (3.62.1): each
@@ -1848,6 +1913,9 @@
               (set got (coco_g_resume hm outc ($ (nth 0 (-> wd threads)) status) 0)))
             (set green_now nil)
             (set green_me nil)
+            ;; what is left of the sessions its tasks had here: the other
+            ;; workers' went with their threads
+            (if (!= coco_g_guests_end_hook nil) (coco_g_guests_end_hook (-> wd gbase)))
             ;; free every task and the world
             (for ((int i . 0)) (< i (-> wd nthreads)) ((++ i))
               (let ((green_thread * t . #'(aof (nth i (-> wd threads)))))

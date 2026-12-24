@@ -30,11 +30,17 @@
 %%     at the open, `the store in DIR is damaged: ...' -- through 3.0.2
 %%     each opened without a word, and a read then hung until it was killed
 %%     (the data file cut) or found every predicate gone, print_message/2
-%%     among them (the other two). And a store whose hexmap was cut opens,
-%%     as it must (below), and says so at the first torn read, in a consulted
-%%     `dynamic' directive, where cicilang's later processes said `dynamic:
-%%     out of memory', and in dynamic/1 as a goal, which raised
-%%     representation_error(max_arity).
+%%     among them (the other two). A HEXMAP THAT SAYS LESS THAN ANY KILL
+%%     LEAVES is refused too since 4.4.0 -- emptied, cut short, one page's
+%%     marks zeroed -- as are rows whose page is gone, and a store without its
+%%     `pagesize' mark: through 4.3.0 each opened as a store with fewer rows or
+%%     none, and that open wrote zeros over what it took for free. And one
+%%     whose hexmap is torn inside a page's marks opens, and says so at the
+%%     first torn read, in a consulted `dynamic' directive, where cicilang's
+%%     later processes said `dynamic: out of memory', and in dynamic/1 as a
+%%     goal, which raised representation_error(max_arity).
+%%   - A PROGRAM'S OWN CHILD, WHICH IT WAITS FOR, IS REFUSED ITS STORE (4.4.0):
+%%     each waited for the other for good.
 %%   - A STORE UNDER AN ADDRESS-SPACE LIMIT IS READ OR REFUSED, NEVER READ
 %%     EMPTY (3.62.6, ZiguratIP 1.0.3; Ambitious's finding 41). `ulimit -v'
 %%     counts what a mapping reserves, and through 3.62.5 each of a store's
@@ -92,7 +98,7 @@
 main :-
     scratch(D),
     (   embedded(D)
-    ->  writers(D), holder(D), reader(D), gone(D), damaged(D), limited(D),
+    ->  writers(D), holder(D), reader(D), gone(D), self(D), damaged(D), limited(D),
         refused_read(D), tasks_write(D)
     ;   skip('(this build carries no embedded store: make EMBED=0)')
     ),
@@ -249,7 +255,16 @@ damaged(D) :-
     damage(KB, emptied, 0, ['its hexmap describes'], 'a data file emptied'),
     damage(KB, gone, 0, ['its data file holds', 'and its hexmap is gone'], 'a data file whose hexmap is gone'),
     damage(KB, away, 0, ['its hexmap holds', 'and its data file is gone'], 'a hexmap whose data file is gone'),
-    put_back(KB, F),
+    put_back(KB, F, away, 'mv data.away data.bin'),
+    atom_concat(KB, '/hexmap.bin', Hex), size_file(Hex, HSize), HHalf is HSize // 2,
+    damage(KB, bare, 0, ['its hexmap ends after 0 pages'], 'a hexmap emptied'),
+    put_back(KB, F, bare, 'mv hexmap.was hexmap.bin'),
+    damage(KB, short, HHalf, ['its hexmap ends after '], 'a hexmap cut to half its length'),
+    put_back(KB, F, short, 'mv hexmap.was hexmap.bin'),
+    damage(KB, marks, 0, ['its hexmap has lost the marks of 1 of its '], 'one page''s marks zeroed'),
+    put_back(KB, F, marks, 'mv hexmap.was hexmap.bin'),
+    damage(KB, rows, 0, ['its data file has lost 1 of the pages '], 'one page of rows zeroed'),
+    unmarked(KB, F),
     torn(D, KB, F).
 
 %% a copy of the store in KB damaged as HOW says, opened: refused (exit 1)
@@ -263,6 +278,15 @@ damage(KB, How, N, [Says|More], Label) :-
     ->  format(atom(Do), ': > ~w/data.bin', [Copy])
     ;   How == away
     ->  format(atom(Do), 'mv ~w/data.bin ~w/data.away', [Copy, Copy])
+    ;   How == bare
+    ->  format(atom(Do), 'cd ~w && cp hexmap.bin hexmap.was && : > hexmap.bin', [Copy])
+    ;   How == short
+    ->  format(atom(Do), 'cd ~w && cp hexmap.bin hexmap.was && head -c ~w hexmap.was > hexmap.bin', [Copy, N])
+    ;   How == marks
+    ->  format(atom(Do), 'cd ~w && cp hexmap.bin hexmap.was && dd if=/dev/zero of=hexmap.bin bs=4096 seek=5 count=1 conv=notrunc 2>/dev/null', [Copy])
+    ;   How == rows
+    ->  rows_page(Copy, P),
+        format(atom(Do), 'cd ~w && dd if=/dev/zero of=data.bin bs=65536 seek=~w count=1 conv=notrunc 2>/dev/null', [Copy, P])
     ;   format(atom(Do), 'rm -f ~w/hexmap.bin', [Copy])
     ),
     shl([Do]),
@@ -274,14 +298,31 @@ damage(KB, How, N, [Says|More], Label) :-
     has('...is refused at its open, said to be damaged', Named, Text),
     forall(member(M, More), has('...in so many words', M, Text)).
 
-%% and the data file put back, the store is whole: a refusal has written
+%% the page that holds the first writer's twentieth row, by the clause's text
+rows_page(Copy, P) :-
+    format(atom(Find), 'grep -a -b -o "w_1''(20,xx" ~w/data.bin | head -n 1 | cut -d: -f1', [Copy]),
+    shell(Find, At, _), atom_number(At, A), P is A // 65536.
+
+%% A STORE WITHOUT ITS MARK is read by pages of 8192 bytes, as one of an old
+%% release is, and found not to be written so. It opened, empty, and was given
+%% the wrong mark for good
+unmarked(KB, F) :-
+    copy_store(KB, unmarked, Copy),
+    cocolog(C),
+    format(atom(Open), 'mv ~w/pagesize ~w/was; ~w --embed ~w query true 2>&1', [Copy, Copy, C, Copy]),
+    shell(Open, Text, Exit, 60000),
+    check('a store whose page mark is gone is refused at its open', Exit, 1),
+    has('...and says which it is of', 'it is one of 65536', Text),
+    put_back(KB, F, unmarked, 'mv was pagesize').
+
+%% and the file put back, the store is whole: a refusal has written
 %% nothing (through 4.1.1 the open took the store for a new one and emptied
 %% its hexmap, and every page of the data file was free)
-put_back(KB, F) :-
+put_back(KB, F, How, Mv) :-
     cocolog(C),
-    format(atom(Do), 'cd ~w_away && mv data.away data.bin', [KB]),
+    format(atom(Do), 'cd ~w_~w && ~w', [KB, How, Mv]),
     shl([Do]),
-    format(atom(Read), '~w --embed ~w_away query "ensure_loaded(''~w''), r(1)" 2>&1', [C, KB, F]),
+    format(atom(Read), '~w --embed ~w_~w query "ensure_loaded(''~w''), r(1)" 2>&1', [C, KB, How, F]),
     shell(Read, Text, _, 60000),
     format(atom(Read0), '~w --embed ~w query "ensure_loaded(''~w''), r(1)" 2>&1', [C, KB, F]),
     shell(Read0, Text0, _, 60000),
@@ -292,24 +333,25 @@ copy_store(KB, How, Copy) :-
     format(atom(Cp), 'rm -rf ~w; cp -R ~w ~w', [Copy, KB, Copy]),
     shl([Cp]).
 
-%% A HEXMAP CUT TO HALF ITS LENGTH. The engine frees the pages its hexmap no
-%% longer covers, as it frees what a first commit killed left behind, so the
-%% open goes through and the first read of a row past the cut meets a
-%% record the hexmap calls free -- where cicilang's later processes said
+%% A HEXMAP TORN INSIDE THE MARKS OF EACH PAGE from the middle one on, which
+%% each begin as they should: that is a run of free space to the engine, as
+%% any is, so the open goes through (COCOLOG_STORE_CHECK=0 opened one cut to
+%% half its length the same way) and the first read of a row past the cut meets
+%% a record the hexmap calls free -- where cicilang's later processes said
 %% `dynamic: out of memory' (a consult's directive, made here), and
 %% dynamic/1 as a goal raised representation_error(max_arity)
 torn(D, KB, F) :-
     copy_store(KB, torn, Copy),
     atom_concat(Copy, '/hexmap.bin', Hex),
     size_file(Hex, HSize),
-    HHalf is HSize // 2,
-    format(atom(Cut), 'head -c ~w ~w > ~w.cut && mv ~w.cut ~w', [HHalf, Hex, Hex, Hex, Hex]),
+    Pages is HSize // 4096, Mid is Pages // 2, Last is Pages - 1,
+    format(atom(Cut), 'for i in $(seq ~w ~w); do dd if=/dev/zero of=~w bs=1 seek=$((i*4096+3)) count=4092 conv=notrunc 2>/dev/null; done', [Mid, Last, Hex]),
     shl([Cut]),
     format(atom(Named), 'the store in ~w is damaged: ', [Copy]),
     cocolog(C),
     format(atom(Read), '~w --embed ~w query "ensure_loaded(''~w''), r(1)" 2>&1', [C, Copy, F]),
     shell(Read, RText, _, 60000),
-    has('a hexmap cut to half: a read past the cut says the store is damaged', Named, RText),
+    has('a hexmap torn from the middle on: a read past that says the store is damaged', Named, RText),
     atom_concat(D, '/dyn.pl', Dyn),
     fixture(Dyn, [':- dynamic(zz/3).', 'main.']),
     format(atom(Run), '~w --embed ~w run ~w main 2>&1', [C, Copy, Dyn]),
@@ -1460,3 +1502,38 @@ tw_call(D) :-
     check('a task''s zigurat_call/2 takes its predicate''s rows away between two assertz', Out-Exit, 'zc([1,2])'-0),
     tw_read(C, KB, 'findall(X, zc(X), L), write(L), nl', ROut),
     has('...and the second writes them again: a second process reads [1,2]', '[1,2]', ROut).
+
+%% A CHILD THE PROGRAM WAITS FOR (4.4.0), over the store the program holds: it
+%% waited for the store, and the program for it, and neither said why -- one
+%% that backs up its own store with library(replicate) for an hour, as its
+%% proc_run/4 kept the one line there was. The child is refused, once the two
+%% have stood so for half a second. A child nobody waits for has its turn
+self(D) :-
+    section('a program''s own child'),
+    cocolog(C), atom_concat(D, '/kbs', KB), atom_concat(D, '/self.pl', P),
+    format(atom(Child), '~w --embed ~w query "own(X)"', [C, KB]),
+    format(atom(Late), '~w --embed ~w query "own(X)" > ~w/late.out 2>&1', [C, KB, D]),
+    sh_join(['by_shell :- shell(''', Child, ' > ', D, '/sh.out 2>&1'', X), say(X).'], L1),
+    sh_join(['by_run :- proc_run(''( ', Child, ' 2>&1 ) | cat'', 20000, Out, X), say(X), atom_codes(A, Out), write(A), nl.'], L2),
+    sh_join(['by_dump :- get_time(T0), catch(rep_dump([embed(''', KB, ''')], ''', D, '/self.dump'', _), error(E, _), true), get_time(T1), ( T1 - T0 < 15 -> say(soon) ; say(late) ), functor(E, N, _), say(N).'], L3),
+    sh_join(['later :- assertz(own(2)), proc_spawn(''', Late, ''', _), say(spawned).'], L4),
+    fixture(P, [ ':- use_module(library(process)).', ':- use_module(library(replicate)).', L1, L2, L3, L4,
+                 'say(X) :- write(X), nl, flush_output.' ]),
+    format(atom(Make), '--embed ~w query "assertz(own(1))" >/dev/null 2>&1', [KB]), cocolog_run(Make, _, _),
+    Why = 'which started this one and waits for it to end',
+    self_run(C, KB, P, by_shell, _, _),
+    format(atom(CatS), 'cat ~w/sh.out', [D]), shell(CatS, S1, _),
+    has('shell/2''s is refused the store its parent holds', Why, S1),
+    self_run(C, KB, P, by_run, S2, _),
+    has('...and proc_run/4''s, through a pipe', Why, S2),
+    self_run(C, KB, P, by_dump, S3, _),
+    has('a program that dumps its own store is told so at once', soon, S3),
+    self_run(C, KB, P, later, S4, _),
+    has('a child nobody waits for', spawned, S4),
+    format(atom(Wait), 'for i in $(seq 1 100); do grep -q "own" ~w/late.out 2>/dev/null && break; sleep 0.1; done; cat ~w/late.out', [D, D]),
+    shell(Wait, S5, _, 20000),
+    has('...has the store when its parent is done', 'own', S5).
+
+self_run(C, KB, P, G, Text, Exit) :-
+    format(atom(Run), 'timeout 30 ~w --embed ~w run ~w ~w 2>&1', [C, KB, P, G]),
+    shell(Run, Text, Exit, 40000).

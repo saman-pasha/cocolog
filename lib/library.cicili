@@ -1592,12 +1592,9 @@
   ;;; line of its own (2.16.0, `coco_out_fresh')
   (static)
   (func lb_say_text ((const char * msg))
-        (let ((int away . #'(coco_out_report_away 1)))
-          (fflush stdout)
-          (coco_out_fresh stderr)
-          (fprintf stderr "ERROR: %s\n" msg)
-          (coco_out_note stderr "\n" 1)
-          (if away (coco_out_report_away 0))))
+        (let ((int away . #'(coco_report_begin)))
+          (fprintf (coco_report_to) "ERROR: %s\n" msg)
+          (coco_report_end away)))
 
   ;;; `$lf_say'(Ball): one file of a list that would not load, reported as
   ;;; SWI reports it, and the list goes on with the next.
@@ -2161,8 +2158,8 @@
   ;;; the load to throw (the machine's `lball'), ERR says what it was, and
   ;;; the answer is -2.
   (static)
-  (func lb_goal_hook ((coco_store * st) (coco_machine * m) (size_t goal) (int kind)
-                      (char * err) (size_t errlen)) (out int)
+  (func lb_goal_run ((coco_store * st) (coco_machine * m) (size_t goal) (int kind)
+                     (char * err) (size_t errlen)) (out int)
         (let ((coco_engine e) (int rc . 0) (int halted . 0) (int code . 0)
               (int dgc . #'(-> m dgc)) (int gc . 0) (size_t gsaved . 0) (int ends . 0)
               ;; b_setval/2's clock where the goal begins, and the clock of
@@ -2265,6 +2262,14 @@
           (if (== rc 0) (return 0))
           (if ends (return -2))
           (return -1)))
+
+  ;;; A green task's load lets the world go while the goal runs (4.4.0,
+  ;;; `with-load-paused')
+  (static)
+  (func lb_goal_hook ((coco_store * st) (coco_machine * m) (size_t goal) (int kind)
+                      (char * err) (size_t errlen)) (out int)
+        (with-load-paused st
+          (return (lb_goal_run st m goal kind err errlen))))
 
   (static) (coco-emit-module-dispatch lb_dispatch *library-predicates*)
 

@@ -213,6 +213,9 @@
   ;;; what a green task's own calls of procedures wrote, as the task ends:
   ;;; committed where OK, else rolled back; 0 with WHY where it could not be
   (decl) (func coco_zg_task_ended ((coco_store * st) (int ok) (char * why) (size_t cap)) (out int))
+  ;;; where a report goes that is said in the middle of a file that a green task
+  ;;; consults, nil where none is (4.4.0)
+  (decl) (func coco_zg_load_report () (out FILE *))
   ;;; whether the machine Z's turn runs stands in the knowledge base as it was
   ;;; loaded, and is WORKER's
   (decl) (func coco_zg_machine_same ((coco_zg * z) (const char * worker)) (out int))
@@ -262,6 +265,22 @@
   (static) (var int coco_zg_old . 0)
   (static) (var int coco_zg_asked . 0)
 
+  ;; what the file a green task consults had sent is rolled back
+  (static) (decl) (func coco_zg_spoil ((coco_zg * z)))
+
+  ;;; A GREEN TASK'S TRANSACTION IS GIVEN UP, a write of it refused: rolled
+  ;;; back, down a new connection where the server ended the one there was
+  ;;; (asked twice, as it says once of a commit that nobody can say was made).
+  ;;; WHAT THE TASK'S OWN CALLS HAD WRITTEN WENT WITH IT, and its end says so
+  ;;; (4.4.0, `zg_bar'): through 4.3.0 a letter that a task had put before a
+  ;;; retract/1 that it caught was gone, and its awaiter told that all was well
+  (static)
+  (func coco_zg_give_up ((coco_zg * z))
+        (let ((int owed . #'(zg_owed (-> z db))))
+          (coco_zg_spoil z)
+          (if (not (zg_renew (-> z db))) (zg_renew (-> z db)))
+          (if owed (block (zg_owe (-> z db)) (zg_bar (-> z db) (-> z err))))))
+
   (static)
   (func coco_zg_fail ((coco_zg * z) (const char * what)) (out int)
         (snprintf (-> z err) 256 "%s: %s" what
@@ -273,12 +292,7 @@
         ;; `ce_commit'), so the next write on this worker, another task's,
         ;; would be refused for this one. The owner's is the run's, which the
         ;; host commits or rolls back at its end.
-        ;; where the server ended the worker's connection with the refusal,
-        ;; the next write has a new one (4.3.0); asked twice, as it says once
-        ;; of a commit that nobody can say was made, and the reason above
-        ;; says it already
-        (if (and (!= (-> z db) nil) (not (zg_owns (-> z db))))
-            (if (not (zg_renew (-> z db))) (zg_renew (-> z db))))
+        (if (and (!= (-> z db) nil) (not (zg_owns (-> z db)))) (coco_zg_give_up z))
         (return 0))
 
   ;;; Reads a call to its end, keeping nothing. Used after a call whose answer
@@ -692,6 +706,119 @@
           (set (-> z tpacks) (cast u64 (-> st ncompacts)))
           (set (-> z twrite) no)))
 
+  ;;; ---- a file that a green task consults (4.4.0) -----------------------
+  ;;;
+  ;;; IT IS WRITTEN AS ONE, or where it runs goals a stretch between two of them
+  ;;; at a time. A task has no turn: each change of a goal's is a transaction,
+  ;;; and through 4.3.0 so was each clause of a file, taken and given again.
+  ;;; Another session that took one meanwhile was refused though the file said
+  ;;; nothing new, whoever read the predicate then found half a file, and forty
+  ;;; thousand clauses were forty thousand commits.
+  ;;;
+  ;;; THE WORLD STANDS STILL FOR A STRETCH (`coco_g_write_begin'): what else
+  ;;; changes a predicate -- the host, another task, another load -- is before
+  ;;; it or after it, and what is this file's to write is all that has changed
+  ;;; since it began. What the host had changed by then and not written stays
+  ;;; the host's (`coco_zg_theirs'), kept here a predicate, as a file has many.
+  ;;; For a goal of the file's -- a directive's, an expansion hook's, one that
+  ;;; initialization/1 put off -- the stretch is written and the world let go
+  ;;; (`with-load-paused'), as it may wait for another task. A report may wait
+  ;;; too, for whoever reads stderr, and is no reason to write half a file: it
+  ;;; is kept (REP) and said once the world is let go (`coco_zg_load_said_all').
+  ;;;
+  ;;; WHAT COULD NOT BE WRITTEN IS THE HOST'S TO WRITE, with its next commit, as
+  ;;; what a load of its own changed is after a rollback; and the consult says
+  ;;; why it was not.
+  ;;;
+  ;;; ZG_LOAD is the thread's, the innermost: a task run inside another's wait
+  ;;; has its loads over before that one's goes on
+  (struct coco_zg_touched
+    (member size_t   pi)
+    ;; `turn's 16 for its declaration's row, 64 for the name's: told in this
+    ;; stretch, to be told again where it is not committed
+    (member int      said)
+    (member int      theirs)
+    (member i64 *    tid)
+    (member size_t   ntid)
+    (member size_t * tcell)
+    (member size_t   ntcell)
+    (member u32      tver))
+  (decl) (struct coco_zg_stretch)
+  (struct coco_zg_stretch
+    (member coco_zg * z)
+    (member int      on)               ;; a stretch is under way
+    (member int      began)            ;; ...whose barrier is this one's
+    (member int      depth)            ;; loads inside it that are part of it
+    (member int      wrote)            ;; a row was sent already, not committed
+    (member int      spoiled)          ;; ...and what was sent is rolled back
+    (member int      failed)
+    (member char     why [256])
+    (member coco_zg_touched * t)
+    (member size_t   n)
+    (member size_t   cap)
+    (member FILE *   rep)              ;; what the load had to report, kept
+    (member char *   text)
+    (member size_t   ntext)
+    (member coco_zg_stretch * outer))
+  (thread-local) (var coco_zg_stretch * zg_load . nil)
+  ;; loads there was no memory for: each has an end to come
+  (thread-local) (var int zg_load_lost . 0)
+
+  ;; the stretch that this thread is in, over Z, or nil
+  (static)
+  (func coco_zg_held ((coco_zg * z)) (out coco_zg_stretch *)
+        (return (? (and (!= zg_load nil) (and (== (-> zg_load z) z) (-> zg_load on))) zg_load nil)))
+
+  (static)
+  (func coco_zg_spoil ((coco_zg * z))
+        (let ((coco_zg_stretch * l . #'(coco_zg_held z)))
+          (if (!= l nil) (set (-> l spoiled) (-> l wrote)))))
+
+  ;;; L IS CHANGING PI, or has just put CLAUSE into it ((size_t) -1 for none):
+  ;;; its entry, or nil for no memory, with the machine told
+  (static)
+  (func coco_zg_touch ((coco_zg * z) (coco_zg_stretch * l) (size_t pi) (size_t clause)) (out coco_zg_touched *)
+        (for ((size_t i . #'(-> l n))) (> i 0) ((-- i))
+          (if (== ($ (nth (- i 1) (-> l t)) pi) pi) (return (aof (nth (- i 1) (-> l t))))))
+        (if (>= (-> l n) (-> l cap))
+            (let ((size_t cap . #'(+ (* (-> l cap) 2) 16))
+                  (coco_zg_touched * grown . #'(cast (coco_zg_touched *)
+                                                     (realloc (cast (void *) (-> l t)) (* cap (sizeof coco_zg_touched))))))
+              (if (== grown nil) (block (coco_oom (coco_zg_machine z)) (return nil)))
+              (set (-> l t) grown)
+              (set (-> l cap) cap)))
+        (let ((coco_zg_touched * t . #'(aof (nth (-> l n) (-> l t)))))
+          (memset (cast (void *) t) 0 (sizeof coco_zg_touched))
+          (set (-> t pi) pi)
+          (coco_zg_theirs z pi)
+          (if (== (-> z theirs) (+ pi 1))
+              (block
+                (set (-> t theirs) 1)
+                (set (-> t tid) (-> z tid)) (set (-> t ntid) (-> z ntid))
+                (set (-> t tcell) (-> z tcell)) (set (-> t ntcell) (-> z ntcell))
+                (set (-> z tid) nil) (set (-> z tcell) nil)
+                (coco_zg_theirs_end z)
+                ;; the clause that brought it here is the file's
+                (let ((size_t k . 0))
+                  (for ((size_t j . 0)) (< j (-> t ntcell)) ((++ j))
+                    (if (!= (nth j (-> t tcell)) clause)
+                        (block (set (nth k (-> t tcell)) (nth j (-> t tcell))) (set k (+ k 1)))))
+                  (set (-> t ntcell) k))))
+          (set (-> t tver) ($ (coco-pred-at (-> (-> z st) predp) pi) tver))
+          (set (-> l n) (+ (-> l n) 1))
+          (return t)))
+
+  ;;; ROW BIT of PI's declarations is about to be sent in L's stretch
+  ;;; (`turn'): 1, or 0 for no memory
+  (static)
+  (func coco_zg_load_said ((coco_zg * z) (coco_zg_stretch * l) (size_t pi) (int bit)) (out int)
+        (set (-> l wrote) 1)
+        (if (>= pi ($ (cof (-> z st)) npreds)) (return 1))
+        (let ((coco_zg_touched * t . #'(coco_zg_touch z l pi (cast size_t -1))))
+          (if (== t nil) (return (coco_zg_memory z)))
+          (set (-> t said) (bitor (-> t said) bit))
+          (return 1)))
+
   ;;; A GOAL IS ABOUT TO CHANGE PI (`on_change', lib/kb.cicili). Kept, unless
   ;;; it is a load's change, or a green worker's: another thread's write is
   ;;; committed where it is made, one that was refused is taken back by the
@@ -742,6 +869,13 @@
                           (set (-> d hashed) (coco_zg_clause_hash z (-> d cell) (-> d origin) (aof (-> d h1)) (aof (-> d h2))))))))))))) 
 
   (static)
+  (func coco_zg_cells_moved ((coco_moved * mv) (size_t * cells) (size_t n))
+        (for ((size_t x . 0)) (< x (-> mv n)) ((++ x))
+          (for ((size_t j . 0)) (< j n) ((++ j))
+            (if (== (nth j cells) (nth x (-> mv was))) (set (nth j cells) (nth x (-> mv to))))))
+        (qsort (cast (void *) cells) n (sizeof size_t) coco_zg_size_cmp))
+
+  (static)
   (func coco_zg_on_change ((coco_store * st) (void * ctx) (size_t pi) (int what) (size_t i)) (out void)
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx)) (coco_wrows * r . nil))
           (if (== what 4) (block (if (not coco_zg_old) (coco_zg_say_gone z)) (return)))
@@ -753,19 +887,21 @@
                           (if (not (coco_zg_say_again_of z k)) (coco_oom (coco_zg_machine z))))))
                 (return)))
           (if (== what 5)
-              (let ((coco_moved * mv . #'(cast (coco_moved *) i)))
-                (if (!= (-> z theirs) (+ pi 1)) (return))
-                (for ((size_t x . 0)) (< x (-> mv n)) ((++ x))
-                  (for ((size_t j . 0)) (< j (-> z ntcell)) ((++ j))
-                    (if (== (nth j (-> z tcell)) (nth x (-> mv was))) (set (nth j (-> z tcell)) (nth x (-> mv to))))))
-                (qsort (cast (void *) (-> z tcell)) (-> z ntcell) (sizeof size_t) coco_zg_size_cmp)
+              (let ((coco_moved * mv . #'(cast (coco_moved *) i)) (coco_zg_stretch * l . #'(coco_zg_held z)))
+                (if (== (-> z theirs) (+ pi 1)) (coco_zg_cells_moved mv (-> z tcell) (-> z ntcell)))
+                (if (!= l nil)
+                    (for ((size_t k . 0)) (< k (-> l n)) ((++ k))
+                      (if (== ($ (nth k (-> l t)) pi) pi)
+                          (coco_zg_cells_moved mv ($ (nth k (-> l t)) tcell) ($ (nth k (-> l t)) ntcell)))))
                 (return)))
           (if (or (not (-> z write_through)) (>= pi (-> st npreds))) (return))
           (if (and (== what 3) (zg_owns (-> z db)))
               (block (if (and (!= i 0) (not coco_zg_old)) (coco_zg_by_file z pi (cast u64 i))) (return)))
           (if (not (zg_owns (-> z db)))
-              (block
-                (coco_zg_theirs z pi)
+              (let ((coco_zg_stretch * l . #'(coco_zg_held z)))
+                (if (== l nil) (coco_zg_theirs z pi)
+                  (if (!= (coco_zg_touch z l pi (cast size_t -1)) nil)
+                      (if (and (== what 3) (and (!= i 0) (not coco_zg_old))) (coco_zg_by_file z pi (cast u64 i)))))
                 (if (!= (-> st nundo) 0)
                     (block
                       (if (and (== what 3) (!= i 0)) (coco_undo_forget st pi (cast u64 i) 0))
@@ -2577,7 +2713,7 @@
                 (if (== took -1)
                     (block
                       (snprintf (-> z err) 256 "another session changed %s/%u since it was read" nm ar)
-                      (if (not (zg_owns (-> z db))) (zg_rollback (-> z db)))))
+                      (if (not (zg_owns (-> z db))) (coco_zg_give_up z))))
                 ;; and so did one that has a row of these and waits for one
                 ;; of this transaction's (the engine's words)
                 (let ((int circle . #'(!= (strstr (-> z err) "roll back and try again") nil)))
@@ -2734,18 +2870,135 @@
         (zg_bar (-> z db) (-> z err))
         (return 0))
 
+  ;;; L'S STRETCH IS WRITTEN, all of it or nothing: 1, or 0 with why on L
+  (static)
+  (func coco_zg_load_write ((coco_zg * z) (coco_zg_stretch * l)) (out int)
+        (if (and (== (-> l n) 0) (not (-> l wrote))) (return 1))
+        (let ((int ok . #'(not (-> l spoiled))) (size_t begun . 0) (coco_store * st . #'(-> z st)))
+          (set (nth 0 (-> z err)) (cast char 0))
+          (for ((size_t i . 0)) (< i (-> l n)) ((++ i))
+            (let ((coco_zg_touched * t . #'(aof (nth i (-> l t)))))
+              (coco_zg_theirs_end z)
+              (if (-> t theirs)
+                  (block (set (-> z theirs) (+ (-> t pi) 1))
+                         (set (-> z tid) (-> t tid)) (set (-> z ntid) (-> t ntid))
+                         (set (-> z tcell) (-> t tcell)) (set (-> z ntcell) (-> t ntcell))
+                         (set (-> z tver) (-> t tver))))
+              ;; no one assertz's: the whole of it is gone through
+              (set (-> z tlast) (cast size_t -1))
+              (if ok
+                  (block
+                    (set ok (coco_zg_begins z (-> t pi)))
+                    (if (not ok) (coco_zg_memory z)
+                      (block (set begun (+ i 1))
+                             (set ok (coco_zg_sync_rows z (-> t pi)))))))))
+          (coco_zg_theirs_end z)
+          (if ok (if (not (zg_commit (-> z db))) (set ok (coco_zg_fail z "commit")))
+            (coco_zg_give_up z))
+          (for ((size_t i . 0)) (< i (-> l n)) ((++ i))
+            (let ((coco_zg_touched * t . #'(aof (nth i (-> l t)))) (coco_wrows * r . #'(coco_zg_row_of z (-> t pi))))
+              (if (!= r nil)
+                  (block
+                    (if (< i begun) (if (not (coco_rows_ended r ok)) (coco_oom (coco_zg_machine z))))
+                    (set (-> r reread) 0)
+                    (if (not ok)
+                        (block
+                          (set (-> r ok) 0)
+                          (set (-> r turn) (bitor (bitor (-> r turn) 2) (-> t said)))
+                          (if (!= (-> t said) 0) (set (-> z again) 1))
+                          (set (-> z turned) 1)
+                          (if (not (coco_zg_mark_dirty z (-> t pi))) (coco_oom (coco_zg_machine z)))))))))
+          (if (not ok)
+              (block
+                (if (not (-> l failed))
+                    (snprintf (-> l why) 256 "%s"
+                              (? (== (nth 0 (-> z err)) (cast char 0)) "the knowledge base refused the write" (-> z err))))
+                (set (-> l failed) 1)))
+          (set (-> l n) 0)
+          (set (-> l wrote) 0)
+          (set (-> l spoiled) 0)
+          (cast void st)
+          (return ok)))
+
+  ;;; what L's load had to report, once the world is let go
+  (decl) (func open_memstream ((char ** bufp) (size_t * sizep)) (out FILE *))
+  (static)
+  (func coco_zg_load_said_all ((coco_zg * z) (coco_zg_stretch * l))
+        (if (== (-> l rep) nil) (return))
+        (let ((int cut . #'(ferror (-> l rep))) (char * text . nil))
+          (if (!= 0 (fclose (-> l rep))) (set cut 1))
+          (set text (-> l text))
+          (set (-> l rep) nil) (set (-> l text) nil) (set (-> l ntext) 0)
+          (if cut (coco_oom (coco_zg_machine z)))
+          (if (and (!= text nil) (!= (nth 0 text) (cast char 0))) (coco_report_said text))
+          (free text)))
+
+  (static)
+  (func coco_zg_task_load ((coco_zg * z) (int what)) (out int)
+        (let ((coco_zg_stretch * l . #'(coco_zg_held z)))
+          (cond
+            ((== what 1)
+             (block
+               (if (!= l nil) (block (set (-> l depth) (+ (-> l depth) 1)) (return 1)))
+               (set l (cast (coco_zg_stretch *) (calloc 1 (sizeof coco_zg_stretch))))
+               (if (== l nil)
+                   (block (set zg_load_lost (+ zg_load_lost 1)) (coco_oom (coco_zg_machine z)) (return 1)))
+               (set (-> l z) z)
+               (set (-> l outer) zg_load)
+               (set zg_load l)
+               (set (-> l began) (coco_g_write_begin nil))
+               (set (-> l on) 1)
+               (return 1)))
+            ((== what 2)
+             (block
+               (if (== l nil) (return 0))
+               (cast void (coco_zg_load_write z l))
+               (set (-> l on) 0)
+               (if (-> l began) (coco_g_write_end))
+               (coco_zg_load_said_all z l)
+               (return 1)))
+            ((== what 3)
+             (block
+               (set l zg_load)
+               (if (or (== l nil) (or (!= (-> l z) z) (-> l on))) (return 1))
+               (set (-> l began) (coco_g_write_begin nil))
+               (set (-> l on) 1)
+               (return 1))))
+          ;; it is over
+          (if (> zg_load_lost 0) (block (set zg_load_lost (- zg_load_lost 1)) (return 1)))
+          (if (== l nil) (return 1))
+          (if (> (-> l depth) 0) (block (set (-> l depth) (- (-> l depth) 1)) (return 1)))
+          (cast void (coco_zg_load_write z l))
+          (if (-> l began) (coco_g_write_end))
+          (set (-> l on) 0)
+          (coco_zg_load_said_all z l)
+          (let ((int ok . #'(not (-> l failed))))
+            (if (not ok) (snprintf ($ (cof (-> z st)) write_err) 256 "%s" (-> l why)))
+            (set zg_load (-> l outer))
+            (free (cast (void *) (-> l t)))
+            (free (cast (void *) l))
+            (return ok))))
+
+  (func coco_zg_load_report () (out FILE *)
+        (let ((coco_zg_stretch * l . zg_load))
+          (if (or (== l nil) (not (-> l on))) (return nil))
+          (if (== (-> l rep) nil) (set (-> l rep) (open_memstream (aof (-> l text)) (aof (-> l ntext)))))
+          (return (-> l rep))))
+
   ;;; A PROGRAM FILE'S READ BEGINS, or is over (4.3.0, `on_load'). A connection
   ;;; whose writes are each made where the program makes them -- a thread's, an
   ;;; isolated run's -- holds a file's till the file is read: a consult takes
   ;;; every clause of the file's and gives each again, and written one by one
   ;;; each clause that the text says as before had another row afterwards, which
-  ;;; refused whoever had retracted it by then. Not a green task's worker, whose
-  ;;; every write is a transaction. 1, or 0 where they could not be written, the
+  ;;; refused whoever had retracted it by then. A green task's is
+  ;;; `coco_zg_task_load''s. 1, or 0 where they could not be written, the
   ;;; reason on the store
   (static)
   (func coco_zg_on_load ((coco_store * st) (void * ctx) (int begin)) (out int)
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx)))
-          (if (or (not (-> z write_through)) (not (zg_owns (-> z db)))) (return 1))
+          (if (not (-> z write_through)) (return (< begin 2)))
+          (if (not (zg_owns (-> z db))) (return (coco_zg_task_load z begin)))
+          (if (> begin 1) (return 0))
           (if begin
               (block
                 (set (-> z loads) (+ (-> z loads) 1))
@@ -2776,7 +3029,7 @@
 
   (func coco_zg_on_assert ((coco_store * st) (void * ctx) (size_t clause)) (out int)
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx))
-              (coco_machine * m))
+              (coco_machine * m) (coco_zg_stretch * l . #'(coco_zg_held (cast (coco_zg *) ctx))))
           (if (not (-> z write_through)) (return 1))
           (set m (-> z m))
           (set (-> z tlast) clause)
@@ -2806,11 +3059,16 @@
                       ;; would be flushed on its thread and never committed
                       ;; -- the row it wrote stayed uncommitted and a second
                       ;; process could not see it.
-                      (if (and (-> z batch) (zg_owns (-> z db)))
-                          (set rc (coco_zg_mark_dirty z pi))
-                        (set rc (coco_zg_sync_pred z pi))))))
+                      ;; -- but in a file that a task consults (4.4.0,
+                      ;; `coco_zg_task_load')
+                      (cond
+                        ((!= l nil)
+                         (set rc (? (!= (coco_zg_touch z l pi clause) nil) 1 (coco_zg_memory z))))
+                        ((and (-> z batch) (zg_owns (-> z db)))
+                         (set rc (coco_zg_mark_dirty z pi)))
+                        (#t (set rc (coco_zg_sync_pred z pi)))))))
             (set (-> m heap_len) mark)
-            (if (not (zg_owns (-> z db)))
+            (if (and (== l nil) (not (zg_owns (-> z db))))
                 (block
                   (if (== rc 1)
                       (if (not (zg_commit (-> z db))) (set rc (coco_zg_fail z "commit"))))
@@ -2871,12 +3129,28 @@
         (if (zg_owns (-> z db)) (set (-> z ndirty) 0)))
 
   (func coco_zg_task_ended ((coco_store * st) (int ok) (char * why) (size_t cap)) (out int)
-        (let ((coco_zg * z . #'(coco_zg_of st)))
-          (if (or (== z nil) (or (zg_owns (-> z db)) (not (zg_owed (-> z db))))) (return 1))
-          (if (and ok (zg_commit (-> z db))) (return 1))
-          (snprintf why cap "%s" (zg_error (-> z db)))
-          (if (not (zg_renew (-> z db))) (zg_renew (-> z db)))
-          (return (not ok))))
+        (let ((coco_zg * z . #'(coco_zg_of st)) (int rc . 1))
+          (if (or (== z nil) (zg_owns (-> z db))) (return 1))
+          (if (zg_owed (-> z db))
+              (if (not (and ok (zg_commit (-> z db))))
+                  (block
+                    (snprintf why cap "%s" (zg_error (-> z db)))
+                    (if (not (zg_renew (-> z db))) (zg_renew (-> z db)))
+                    (set rc (not ok)))))
+          ;; ...and its session is another task's to have (4.4.0)
+          (cast void (zg_guest_done (-> z db) 1))
+          (return rc)))
+
+  ;;; A TENSOR'S PIECE THAT A GREEN TASK WRITES, or takes away, is one of the
+  ;;; task's own calls (4.4.0): it stands or falls with the task, the pieces of
+  ;;; a model all of them or none. ON 1 before the call, 0 once it was made.
+  ;;; Through 4.3.0 nobody committed it: a model that a task saved was in the
+  ;;; knowledge base if its worker happened to assert something after it, and
+  ;;; else was gone
+  (static)
+  (func coco_zg_task_call ((coco_zg * z) (int on))
+        (if (zg_owns (-> z db)) (return))
+        (if on (coco_g_calls 1) (zg_owe (-> z db))))
 
   (func coco_zg_of ((coco_store * st)) (out coco_zg *)
         (if (== st nil) (return nil))
@@ -3012,6 +3286,8 @@
                 (if (not ($ (coco-pred-at (-> st predp) pi) dynamic)) (coco_zg_turn_note z pi))
                 (coco_zg_turn_said z pi 8)))
           (if (zg_owns (-> z db)) (return (coco_zg_say_dynamic z pi)))
+          (let ((coco_zg_stretch * l . #'(coco_zg_held z)))
+            (if (!= l nil) (return (and (coco_zg_load_said z l pi 16) (coco_zg_say_dynamic z pi)))))
           ;; A THREAD THAT IS NOT THE STORE'S COMMITS ITS OWN WRITE: its
           ;; session has a transaction of its own (a green worker's), and
           ;; the load's commit runs on the owner's.
@@ -3107,6 +3383,10 @@
           (if (> (strlen name) 240) (return 1))
           (snprintf nm (sizeof nm) "$own:%s" name)
           (if (not on) (block (set proc "cocolog::forget") (set what "forget")))
+          (if (!= (coco_zg_held z) nil)
+              (if (not (coco_zg_load_said z (coco_zg_held z)
+                                          (coco_pred_find st (coco_intern (-> z m) name) arity) 64))
+                  (return (coco_zg_dynamic_fail st z what))))
           (if (not (zg_call (-> z db) proc)) (return (coco_zg_dynamic_fail st z what)))
           (if (not (zg_write_string (-> z db) (-> z kb))) (return (coco_zg_dynamic_fail st z "kb")))
           (if (not (zg_write_string (-> z db) nm)) (return (coco_zg_dynamic_fail st z "name")))
@@ -3114,7 +3394,7 @@
           (if (not (coco_zg_finish z (aof wrote))) (return (coco_zg_dynamic_fail st z what)))
           ;; a thread that is not the store's commits its own write, as a
           ;; declaration's (`coco_zg_on_dynamic')
-          (if (not (zg_owns (-> z db)))
+          (if (and (not (zg_owns (-> z db))) (== (coco_zg_held z) nil))
               (if (not (zg_commit (-> z db))) (return (coco_zg_dynamic_fail st z "commit"))))
           (if on (coco_zg_own_keep name arity))
           ;; a rollback takes the row (4.2.1, `coco_zg_say_again')
@@ -3176,11 +3456,14 @@
               (zg_result_t r) (char cols [256]) (i64 got . 0))
           (cast void st)
           (if (== (-> z db) nil) (return (coco_zg_fail z "vacuum")))
-          ;; and before the reclaim pass, so that a predicate written during
-          ;; this turn has left its dead rows behind for the pass to find --
-          ;; flushing after it would put fresh garbage into a store that had
-          ;; just been told it was clean.
-          (coco_zg_flush z)
+          ;; WHAT THE TURN HAS CHANGED IS NOT WRITTEN FIRST (4.4.0): rows this
+          ;; transaction deletes are nobody's garbage until it is committed,
+          ;; and the pass takes none of them. Through 4.3.0 it was, "so that
+          ;; a predicate written during this turn has left its dead rows
+          ;; behind for the pass to find", which it never did; and the rows
+          ;; stayed in the open transaction's hands, so that a green task that
+          ;; changed one of those predicates waited ten seconds for them and
+          ;; was refused
           (if (not (zg_call (-> z db) "cocolog::vacuum"))
               (return (coco_zg_fail z "vacuum")))
           (while 1
@@ -3197,7 +3480,9 @@
               ((== r ZG_CURSOR_FETCH) break)
               (#t (block))))
           (if (!= live nil) (set (cof live) got))
-          (return 1)))
+          ;; a green task's is committed where it is made, as its asserts are
+          (if (or (zg_owns (-> z db)) (zg_commit (-> z db))) (return 1))
+          (return (coco_zg_fail z "vacuum"))))
 
   ;;; ---- tensors: model parameters as rows of one vector field -----------
   ;;;
@@ -3211,6 +3496,7 @@
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx)) (i64 ignored . 0))
           (cast void st)
           (if (== (-> z db) nil) (return 0))
+          (coco_zg_task_call z 1)
           (if (not (zg_call (-> z db) "cocolog::tensor_put"))
               (return (coco_zg_fail z "tensor_put")))
           (if (not (zg_write_string (-> z db) (-> z kb))) (return 0))
@@ -3219,6 +3505,7 @@
           (if (not (zg_write_dvector (-> z db) v n)) (return 0))
           (if (not (coco_zg_finish z (aof ignored)))
               (return (coco_zg_fail z "tensor_put")))
+          (coco_zg_task_call z 0)
           (return 1)))
 
   (func coco_zg_tensor_row ((coco_store * st) (void * ctx) (const char * name)
@@ -3253,12 +3540,14 @@
         (let ((coco_zg * z . #'(cast (coco_zg *) ctx)) (i64 ignored . 0))
           (cast void st)
           (if (== (-> z db) nil) (return 0))
+          (coco_zg_task_call z 1)
           (if (not (zg_call (-> z db) "cocolog::tensors_forget"))
               (return (coco_zg_fail z "tensors_forget")))
           (if (not (zg_write_string (-> z db) (-> z kb))) (return 0))
           (if (not (zg_write_string (-> z db) name)) (return 0))
           (if (not (coco_zg_finish z (aof ignored)))
               (return (coco_zg_fail z "tensors_forget")))
+          (coco_zg_task_call z 0)
           (return 1)))
 
   ;;; A clause has just left a predicate, and its row leaves the knowledge base
@@ -3277,6 +3566,9 @@
           (if (and (-> z batch) (zg_owns (-> z db)))
               (return (coco_zg_mark_dirty z pi)))
           (set (nth 0 (-> z err)) (cast char 0))
+          ;; a file's that a task consults waits for the rest of it (4.4.0)
+          (if (!= (coco_zg_held z) nil)
+              (return (? (!= (coco_zg_touch z (coco_zg_held z) pi (cast size_t -1)) nil) 1 (coco_zg_memory z))))
           (let ((int rc . #'(coco_zg_sync_pred z pi)))
             (if (not (zg_owns (-> z db)))
                 (block

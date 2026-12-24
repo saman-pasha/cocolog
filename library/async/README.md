@@ -764,11 +764,14 @@ host state to leave.
   Each clause a task writes is committed as it is written; what it does by
   zigurat_call/2,3 or outbox_put/2,3 is committed as the task ends, and
   rolled back where it failed or raised. None of it is its host's, and what
-  the host has changed and not committed is none of the task's. BUT THE
-  TASKS OF WORKER 0 ARE THE HOST'S: they run on its thread, over its
-  connection, so what the N-th child and every N-th after it write is in the
-  host's transaction, to commit or to roll back, and a clause that another
-  session took first refuses the host's commit.
+  the host has changed and not committed is none of the task's, whichever
+  worker runs it (4.4.0; through 4.3.0 the tasks of worker 0 wrote in the
+  host's transaction, and those of one worker in one another's). A task that
+  has called has a session of its own from then to its end, over a server a
+  connection. Where one of its writes is refused, what it had called is
+  rolled back with it, and `await/2` raises that it was. A FILE THAT A TASK
+  CONSULTS is one write: the world stands still while it is read, but for the
+  goals in it.
 * SHORT OF MEMORY (3.62.3) a program sees its answer,
   `resource_error(memory)` or the end of its run, in what the sweeps reach:
   the world's own builtins, and the engine's puts, copies, unifications,

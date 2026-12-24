@@ -131,8 +131,11 @@ struct zg_conn {
   /* the thread that opened it: its session is the STORE's, the one whose
    * transaction a load's batching commits. Another thread's writes commit
    * theirs where they are made (zg_owns, lib/zigurat-kb.cicili), in a
-   * session of its own, or down a socket of its own (peer_of). */
+   * session of its own, or down a socket of its own (peer_of). SO DOES A
+   * GREEN TASK that runs on that thread (4.4.0, zg_guest): OWNER_GUEST is
+   * whom the thread worked for when it opened this. */
   pthread_t owner;
+  long long owner_guest;
   /* a socket's other threads each dial one of their own (zg_each_thread) */
   int  apart;
   /* where a socket was dialled to, for the same thing again (zg_renew) and
@@ -211,17 +214,41 @@ static int say(zg_conn *c, const char *what)
  * could read until it stopped, and that a crash took -- and one refused
  * commit then took them all. Under zg_serialise the threads share still: a
  * second transaction of the process would wait for the first one's turn. */
+/* FOR WHOM (4.4.0): GUEST is the green task the session is of, 0 for the
+ * thread's own work, -1 for one that is free for the next task that wants one
+ * (zg_guest_done); OWNS says it is the connection's own, which no task's end
+ * takes; USED that something was called down it since its last commit or
+ * rollback, OWED that a program's own call was, BARRED that what one wrote is
+ * rolled back and its task not told yet (zg_bar), and LEVELLED that zigurat_isolation/1 was said of it, whose
+ * session no other task gets. */
 struct ce_slot {
   const zg_conn *c;
+  long long guest;
+  int owns, used, owed, levelled, barred;
   void *ce;
   zg_conn *peer;
   struct ce_slot *next;
 };
 static __thread struct ce_slot *ce_slots;
 
-/* the connection down which this thread, which is not its owner, holds what a
- * program's own call wrote and nobody has committed */
-static __thread const zg_conn *owed;
+/* EVERY GREEN TASK HAS A TRANSACTION OF ITS OWN (4.4.0). A task is no thread:
+ * a world's tasks share its workers, and worker 0 is the program's own
+ * thread. Through 4.3.0 the session was the thread's and no more, so what the
+ * tasks of worker 0 wrote, each N-th of them, went into the program's open
+ * transaction and stood or fell with it, where any other task's was committed
+ * as it was made -- which of the two a task got depended on how many cores
+ * the machine had; and a call that a task made before it waited was committed
+ * by whichever task of its worker wrote next. The scheduler says whom the
+ * thread works for as it runs a task (lib/green.cicili, `coco_g_run'), and
+ * the session is that one's. 0 is the thread itself. */
+static __thread long long guest;
+
+long long zg_guest(long long g)
+{
+  long long was = guest;
+  guest = g;
+  return was;
+}
 static pthread_key_t ce_key;
 static pthread_once_t ce_key_once = PTHREAD_ONCE_INIT;
 
@@ -229,6 +256,7 @@ static void ce_thread_slots_free(void *p)
 {
   struct ce_slot *s = (struct ce_slot *)p, *n;
   int engine = 0;
+  ce_slots = NULL;             /* zg_close looks through them (ce_forget) */
   for (; s != NULL; s = n) {
     n = s->next;
     if (s->peer) zg_close(s->peer);
@@ -243,24 +271,44 @@ static void ce_key_make(void)
   pthread_key_create(&ce_key, ce_thread_slots_free);
 }
 
-/* this thread's session for C, made on first use; NULL when the engine
- * refused one (out of memory, or a transaction it would not begin) */
-static void *ce_of(zg_conn *c)
+/* the slot this thread has for C where it works for whom it works for now;
+ * with TAKE, a free one of C's where it has none (zg_guest_done) */
+static struct ce_slot *slot_of(const zg_conn *c, int take)
 {
-  struct ce_slot *s;
+  struct ce_slot *s, *idle = NULL;
   for (s = ce_slots; s != NULL; s = s->next)
-    if (s->c == c) return s->ce;
-  if (!ce_session_new) return NULL;
-  s = (struct ce_slot *)malloc(sizeof *s);
-  if (!s) return NULL;
-  s->ce = ce_session_new();
-  if (!s->ce) { free(s); return NULL; }
+    if (s->c == c) {
+      if (s->guest == guest) return s;
+      if (s->guest == -1) idle = s;
+    }
+  if (!take || !idle) return NULL;
+  idle->guest = guest;
+  return idle;
+}
+
+static void slot_put(struct ce_slot *s, const zg_conn *c)
+{
   s->c = c;
-  s->peer = NULL;
+  s->guest = guest;
+  s->owns = zg_owns((zg_conn *)c);
   s->next = ce_slots;
   ce_slots = s;
   pthread_once(&ce_key_once, ce_key_make);
   pthread_setspecific(ce_key, ce_slots);
+}
+
+/* this thread's session for C, made on first use; NULL when the engine
+ * refused one (out of memory, or a transaction it would not begin) */
+static void *ce_of(zg_conn *c)
+{
+  struct ce_slot *s = slot_of(c, 1);
+  if (s) return s->ce;
+  if (!ce_session_new) return NULL;
+  s = (struct ce_slot *)calloc(1, sizeof *s);
+  if (!s) return NULL;
+  s->ce = ce_session_new();
+  if (!s->ce) { free(s); return NULL; }
+  slot_put(s, c);
   return s->ce;
 }
 
@@ -270,10 +318,8 @@ static int dial(zg_conn *c, const char *host, const char *service,
 /* this thread's peer of C where there is one */
 static zg_conn *peer_have(const zg_conn *c)
 {
-  struct ce_slot *s;
-  for (s = ce_slots; s != NULL; s = s->next)
-    if (s->c == c) return s->peer;
-  return NULL;
+  struct ce_slot *s = slot_of(c, 0);
+  return s ? s->peer : NULL;
 }
 
 /* THE SOCKET THIS THREAD TALKS DOWN FOR C: C itself on the thread that opened
@@ -284,10 +330,11 @@ static zg_conn *peer_of(zg_conn *c)
   zg_conn *p;
   struct ce_slot *s;
   if (!c || zg_owns(c)) return c;
-  p = peer_have(c);
+  s = slot_of(c, 1);
+  p = s ? s->peer : NULL;
   if (!p) {
     p = (zg_conn *)calloc(1, sizeof *p);
-    s = (struct ce_slot *)malloc(sizeof *s);
+    s = (struct ce_slot *)calloc(1, sizeof *s);
     if (p) {
       p->host = c->host ? strdup(c->host) : NULL;
       p->service = c->service ? strdup(c->service) : NULL;
@@ -303,13 +350,8 @@ static zg_conn *peer_of(zg_conn *c)
     p->owner = pthread_self();
     p->timeout = c->timeout;
     p->fresh = 1;
-    s->c = c;
-    s->ce = NULL;
     s->peer = p;
-    s->next = ce_slots;
-    ce_slots = s;
-    pthread_once(&ce_key_once, ce_key_make);
-    pthread_setspecific(ce_key, ce_slots);
+    slot_put(s, c);
   }
   if (p->fd < 0 && p->fresh && !dial(p, NULL, NULL, p->timeout)) return NULL;
   return p;
@@ -318,24 +360,61 @@ static zg_conn *peer_of(zg_conn *c)
 /* a verb down a socket goes down this thread's */
 #define HERE(c) do { if (!(c)->embed && !((c) = peer_of(c))) return 0; } while (0)
 
-/* this thread's session for C is going away with the connection */
-static void ce_forget(zg_conn *c)
+/* THIS THREAD'S SESSIONS FOR C GO AWAY, with the connection; for no C, the
+ * ones that tasks had from LO on (zg_guests_end) */
+static void ce_forget(const zg_conn *c, long long lo)
 {
   struct ce_slot **pp = &ce_slots, *s;
+  int engine = 0;
   while ((s = *pp) != NULL) {
-    if (s->c == c) {
+    if (c ? s->c == c : !s->owns && (s->guest == -1 || s->guest >= lo)) {
       *pp = s->next;
-      if (ce_session_free) ce_session_free(s->ce);
+      if (s->peer) zg_close(s->peer);
+      else { engine = 1; if (ce_session_free) ce_session_free(s->ce); }
       free(s);
-      pthread_setspecific(ce_key, ce_slots);
-      /* a thread that has none left may be about to end, and the key's
-       * destructor is not run for it: what the engine keeps for it goes
-       * now, and is made again where it opens another */
-      if (ce_slots == NULL && ce_thread_end) ce_thread_end();
-      return;
-    }
-    pp = &s->next;
+    } else pp = &s->next;
   }
+  if (ce_slots || engine) pthread_setspecific(ce_key, ce_slots);
+  /* a thread that has none left may be about to end, and the key's
+   * destructor is not run for it: what the engine keeps for it goes now,
+   * and is made again where it opens another */
+  if (engine && ce_slots == NULL && ce_thread_end) ce_thread_end();
+}
+
+/* THE TASK THAT RUNS IS DONE WITH ITS SESSION FOR C, its transaction over: the
+ * next that wants one has it, down the same socket, where a pool of tasks that
+ * each made one call dialled once each else. One whose isolation level was
+ * said is nobody else's: with ENDED, the task's own end, it is closed, and
+ * else it stays the task's (0). */
+int zg_guest_done(zg_conn *c, int ended)
+{
+  struct ce_slot *s = c && !zg_owns(c) ? slot_of(c, 0) : NULL;
+  if (!s) return 1;
+  if (s->levelled && !ended) return 0;
+  /* a call of its that failed, and was caught, left something behind */
+  if (s->used && !s->levelled && !zg_renew(c)) zg_renew(c);
+  s->owed = s->used = 0;
+  if (s->levelled) {
+    struct ce_slot **pp = &ce_slots;
+    while (*pp != s) pp = &(*pp)->next;
+    *pp = s->next;
+    pthread_setspecific(ce_key, ce_slots);
+    if (s->peer) zg_close(s->peer);
+    else if (ce_session_free) ce_session_free(s->ce);
+    free(s);
+    return 1;
+  }
+  s->guest = -1;
+  if (s->peer && s->peer->fd < 0) s->peer->fresh = 1;
+  return 1;
+}
+
+/* A WORLD IS OVER, and what is left of the sessions its tasks had on this
+ * thread goes, LO the least number it gave one of them: a transaction that
+ * nobody ends keeps the rows it has in hand from everybody */
+void zg_guests_end(long long lo)
+{
+  ce_forget(NULL, lo);
 }
 
 static const char *ce_no_session = "cannot begin an embedded session";
@@ -364,7 +443,12 @@ int zg_is_open(const zg_conn *c)
   return (c->embed || c->fd >= 0 || c->fresh) ? 1 : 0;
 }
 
-uint64_t zg_transaction_id(const zg_conn *c) { return c ? mine(c)->transaction_id : 0; }
+/* the calling thread's own, and a green task's (4.4.0) */
+uint64_t zg_transaction_id(zg_conn *c)
+{
+  if (c && !c->embed) c = peer_of(c);
+  return c ? c->transaction_id : 0;
+}
 
 /* ------------------------------------------------------------------ */
 /* taking turns                                                       */
@@ -422,14 +506,15 @@ void zg_each_thread(zg_conn *c)
   if (c) c->apart = 1;
 }
 
-/* Is this thread the one the store's connection belongs to? Another has a
- * transaction of its own, embedded or down a socket of its own
- * (zg_each_thread), but where processes take turns (zg_serialise): there every
+/* Is this thread the one the store's connection belongs to, and at work for
+ * whom it was when it opened it? Another has a transaction of its own, embedded
+ * or down a socket of its own (zg_each_thread), and so has a green task on this
+ * one (zg_guest), but where processes take turns (zg_serialise): there every
  * thread is it. */
 int zg_owns(zg_conn *c)
 {
   if (!c || (!c->embed && (!c->apart || c->lockfd >= 0))) return 1;
-  return pthread_equal(c->owner, pthread_self()) ? 1 : 0;
+  return c->owner_guest == guest && pthread_equal(c->owner, pthread_self()) ? 1 : 0;
 }
 
 /* THE PAGE A ROW HAS TO FIT INSIDE, or 0 when this end cannot know.
@@ -878,6 +963,7 @@ zg_conn *zg_open(const char *host, const char *service, int timeout_seconds,
   c->tls    = NULL;
   c->lockfd = -1;              /* 0 from calloc would be standard input */
   c->owner  = pthread_self();
+  c->owner_guest = guest;
 
   if (!dial(c, host, service, timeout_seconds)) {
     if (err) snprintf(err, errcap, "%s", c->err);
@@ -912,6 +998,7 @@ zg_conn *zg_open_embed(const char *dir, char *err, size_t errcap)
   }
   c->embed = 1;
   c->owner = pthread_self();
+  c->owner_guest = guest;
   if (!ce_of(c)) {
     if (err) snprintf(err, errcap, "cannot begin an embedded session");
     ce_engine_close();
@@ -971,15 +1058,13 @@ int zg_renew(zg_conn *c)
 void zg_close(zg_conn *c)
 {
   if (!c) return;
+  ce_forget(c, 0);
   if (c->embed) {
-    if (owed == c) owed = NULL;
-    ce_forget(c);
     ce_engine_close();
     free(c);
     return;
   }
   give_turn(c);
-  if (owed == c) owed = NULL;
   if (c->lockfd >= 0) close(c->lockfd);
   if (c->tls) { if (coco_client_tls_close) coco_client_tls_close(c->tls); c->tls = NULL; }
   if (c->fd >= 0) close(c->fd);
@@ -1072,13 +1157,18 @@ int zg_compile(zg_conn *c, const char *suite)
 int zg_call(zg_conn *c, const char *procedure)
 {
   zg_result_t r = ZG_SUCCESSFUL_DONE;
-  HERE(c);
-  if (strlen(procedure) > ZG_MAX_STRING) return say(c, "a String is limited to 255 bytes");
+  struct ce_slot *s;
   if (c->embed) {
     void *sess = ce_of(c);
     if (!sess) return say(c, ce_no_session);
+    if ((s = slot_of(c, 0)) != NULL) s->used = 1;
+    if (strlen(procedure) > ZG_MAX_STRING) return say(c, "a String is limited to 255 bytes");
     return emb(c, ce_call(sess, procedure));
   }
+  s = zg_owns(c) || !peer_of(c) ? NULL : slot_of(c, 0);
+  HERE(c);
+  if (s) s->used = 1;
+  if (strlen(procedure) > ZG_MAX_STRING) return say(c, "a String is limited to 255 bytes");
   if (!verb(c, "call")) return 0;
   if (!wr_std_string(c, procedure)) return 0;
   if (!zg_result(c, &r)) return 0;
@@ -1103,8 +1193,11 @@ int zg_call(zg_conn *c, const char *procedure)
  * the arguments already sent behind it would be read as the next verb. */
 int zg_call_send(zg_conn *c, const char *procedure)
 {
+  struct ce_slot *s;
   if (c->embed) return zg_call(c, procedure);
+  s = zg_owns(c) || !peer_of(c) ? NULL : slot_of(c, 0);
   HERE(c);
+  if (s) s->used = 1;
   if (strlen(procedure) > ZG_MAX_STRING) return say(c, "a String is limited to 255 bytes");
   c->err[0] = '\0';
   if (!take_turn(c)) return 0;
@@ -1147,6 +1240,13 @@ int zg_commit_each(zg_conn *c)
   return c ? __atomic_load_n(&c->each, __ATOMIC_ACQUIRE) : 0;
 }
 
+/* a task's session, and no other task's from here on (zg_guest_done) */
+static void levelled(zg_conn *c)
+{
+  struct ce_slot *s = zg_owns(c) || (!c->embed && !peer_of(c)) ? NULL : slot_of(c, 0);
+  if (s) s->levelled = 1;
+}
+
 int zg_isolate(zg_conn *c, zg_isolation_t level)
 {
   zg_result_t r = ZG_SUCCESSFUL_DONE;
@@ -1154,8 +1254,10 @@ int zg_isolate(zg_conn *c, zg_isolation_t level)
   if (c->embed) {
     void *sess = ce_of(c);
     if (!sess) return say(c, ce_no_session);
+    levelled(c);
     return emb(c, ce_isolate(sess, (int)level));
   }
+  levelled(c);
   HERE(c);
   if (!verb(c, "isolate")) return 0;
   ok = wr_u8(c, (uint8_t)level) && zg_result(c, &r) && r == ZG_SUCCESSFUL_DONE;
@@ -1189,12 +1291,23 @@ static int simple_verb(zg_conn *c, const char *name)
 
 void zg_owe(zg_conn *c)
 {
-  if (c && !zg_owns(c)) owed = c;
+  struct ce_slot *s = c && !zg_owns(c) ? slot_of(c, 0) : NULL;
+  if (s) s->owed = 1;
 }
 
 int zg_owed(zg_conn *c)
 {
-  return c && owed == c;
+  struct ce_slot *s = c && !zg_owns(c) ? slot_of(c, 0) : NULL;
+  return s && s->owed;
+}
+
+/* what was owed is settled, by a commit or a rollback, that was made (OK) */
+static void settled(zg_conn *c, int ok)
+{
+  struct ce_slot *s = c && !zg_owns(c) ? slot_of(c, 0) : NULL;
+  if (!s) return;
+  s->owed = 0;
+  if (ok) s->used = s->barred = 0;
 }
 
 uint32_t zg_unsure(zg_conn *c)
@@ -1210,6 +1323,11 @@ void zg_unsettle(zg_conn *c)
 void zg_bar(zg_conn *c, const char *why)
 {
   if (!c) return;
+  if (!zg_owns(c)) {
+    struct ce_slot *s = slot_of(c, 0);
+    if (s) s->barred = 1;
+    return;
+  }
   /* the first reason is the reason */
   if (!c->barred[0])
     snprintf(c->barred, sizeof c->barred, "%s", why && why[0] ? why : "the transaction was given up");
@@ -1219,7 +1337,10 @@ void zg_bar(zg_conn *c, const char *why)
 int zg_commit(zg_conn *c)
 {
   int ok;
-  if (owed == c) owed = NULL;
+  struct ce_slot *s = c && !zg_owns(c) ? slot_of(c, 0) : NULL;
+  if (s && s->barred)
+    return say(c->embed ? c : peer_have(c),
+               "a write of this task's was refused, and what it had called was rolled back with it");
   if (c && c->barred[0] && zg_owns(c)) { zg_unsettle(c); return say(c, c->barred); }
   if (c && c->embed) {
     void *sess = ce_of(c);
@@ -1234,13 +1355,15 @@ int zg_commit(zg_conn *c)
     if (!ok && live && p->fd < 0 && strncmp(p->err, "the server refused it", 21) != 0
         && strncmp(p->err, "write failed", 12) != 0) p->doubt = 1;
   }
+  settled(c, ok);
   if (!ok) zg_unsettle(c);
   return ok;
 }
+
 int zg_rollback(zg_conn *c)
 {
   zg_unsettle(c);
-  if (owed == c) owed = NULL;
+  settled(c, 1);
   if (c && c->barred[0] && zg_owns(c)) c->barred[0] = '\0';
   if (c && c->embed) {
     void *sess = ce_of(c);

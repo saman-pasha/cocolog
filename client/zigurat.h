@@ -207,15 +207,29 @@ int zg_embedded(zg_conn *c);
  * whatever is said. */
 void zg_each_thread(zg_conn *c);
 
-/* Is the calling thread the one that opened this connection? Every other
+/* THE CALLING THREAD WORKS FOR GREEN TASK G from here on, 0 for itself (4.4.0):
+ * each task has a session of C's, or a socket, and a transaction of its own,
+ * as a thread has, on the connection's own thread too. Answers whom it worked
+ * for. zg_guest_done says that the task is done with its session for C, whose
+ * transaction is over: the next task that wants one has it, but where
+ * zg_isolate was called, which keeps it the task's till it has ENDED (0: it is
+ * the task's still). zg_guests_end frees what is left of the sessions of the
+ * tasks from LO on. */
+long long zg_guest(long long g);
+int  zg_guest_done(zg_conn *c, int ended);
+void zg_guests_end(long long lo);
+
+/* Is the calling thread the one that opened this connection, and at work for
+ * whom it was then (zg_guest)? Every other
  * thread has a session (or, after zg_each_thread, a socket) and a transaction
  * of its own, which IT commits; where the threads share the one, or processes
  * take turns (zg_serialise), it is true of each. */
 int zg_owns(zg_conn *c);
 
-/* A thread that is not C's owner has made a call of a program's own down it,
- * and nothing has committed it: zg_owed says so until its next commit or
- * rollback (4.3.0). Nobody else will, and the thread's end rolls it back. */
+/* A green task, or a thread that is not C's owner, has made a call of a
+ * program's own down it, and nothing has committed it: zg_owed says so until
+ * its next commit or rollback (4.3.0). Nobody else will, and the session's end
+ * rolls it back. */
 void zg_owe(zg_conn *c);
 int zg_owed(zg_conn *c);
 
@@ -232,7 +246,7 @@ const char *zg_error(const zg_conn *c);
 /* The transaction the server opened when this connection was made. With the
  * shipped NON-AUTOCOMMIT setting the transaction IS the connection: everything
  * done down it is one transaction until commit or rollback. */
-uint64_t zg_transaction_id(const zg_conn *c);
+uint64_t zg_transaction_id(zg_conn *c);
 
 /* ---- verbs ---- */
 

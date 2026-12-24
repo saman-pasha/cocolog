@@ -1410,6 +1410,7 @@
   (func coco_g_write_end_cleanup ((int * began)) (return))
   (func coco_g_here () (out int) (return 0))
   (func coco_g_write_no () (out u64) (return 0))
+  (func coco_g_calls ((int on)) (return))
   (func coco_g_frame_still ((coco_machine * m) (coco_store * st) (size_t pi)) (out int) (return 0))
   (@endif)
 

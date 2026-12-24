@@ -88,15 +88,17 @@
   ;;; A DECLARED FOREIGN CALL WHERE IT MAY WAIT (3.92.4, `coco_out_away'):
   ;;; the text is made before the write, which touches no store. A warm's
   ;;; and a tensor row's line are said outside any write's barrier and are
-  ;;; declared where stderr may wait; a fetch's is said under the fetch's
-  ;;; barrier, where the question answers 0 and the line stays a plain
-  ;;; fprintf(3) (NOTDONE.md).
+  ;;; declared where stderr may wait; a fetch's is said once the fetch's
+  ;;; barrier is gone (4.4.0, `coco_zt_ask').
+  (func coco_zt_say ((coco_zt * z) (const char * text))
+        (let ((int away . #'(coco_out_away stderr 1)))
+          (fprintf stderr "cocolog: Zeytun at %s:%s -- %s\n" (-> z host) (-> z port) text)
+          (if away (coco_out_away stderr 0))))
+
+  (static)
   (func coco_zt_fail ((coco_zt * z) (const char * what) (const char * detail)) (out int)
         (snprintf (-> z err) 256 "%s: %s" what (? (== detail nil) "" detail))
-        (let ((int away . #'(coco_out_away stderr 1)))
-          (fprintf stderr "cocolog: Zeytun at %s:%s -- %s\n"
-                   (-> z host) (-> z port) (-> z err))
-          (if away (coco_out_away stderr 0)))
+        (coco_zt_say z (-> z err))
         (return 0))
 
   ;;; Green's question (`coco_g_away'), which cocolog.cicili installs; null
@@ -114,10 +116,10 @@
   ;;; write's barrier -- a warm, a tensor row -- the worker is left out of
   ;;; every write's count while it waits, as library(curl)'s transfer is.
   ;;; Through 3.92.3 such a request held every store write in the world
-  ;;; until its answer came. A predicate's fetch asks under its barrier
-  ;;; (`coco_pred_ensure'), where the question answers 0: that request
-  ;;; still holds the world (NOTDONE.md). The path is made before it, and
-  ;;; nothing between the pair reads or writes a store.
+  ;;; until its answer came. So did a predicate's fetch through 4.3.0, which
+  ;;; asked under its barrier, where the question answers 0: it is asked before
+  ;;; that now (`coco_zt_ask'). The path is made before it, and nothing between
+  ;;; the pair reads or writes a store.
   (static)
   (func coco_zt_get ((coco_zt * z) (const char * path) (char ** body)
                      (char * err) (size_t errcap)) (out int)
@@ -165,6 +167,8 @@
 
   (static) (decl) (func coco_zt_fetch ((coco_store * st) (void * ctx)
                                      (u64 name) (u32 arity)) (out int))
+  (static) (decl) (func coco_zt_ask ((coco_store * st) (void * ctx)
+                                   (u64 name) (u32 arity)) (out int))
   (static) (decl) (func coco_zt_warm ((coco_store * st) (void * ctx)) (out int))
   (static) (decl) (func coco_zt_owned ((coco_store * st) (void * ctx)) (out int))
   (static) (decl) (func coco_zt_tensor_row ((coco_store * st) (void * ctx)
@@ -183,6 +187,7 @@
         (set (-> z st) st)
         (set (-> st ctx) (cast (void *) z))
         (set (-> st fetch) coco_zt_fetch)
+        (set (-> st ask) coco_zt_ask)
         ;; Warming is a READ, so this backend can do it. What it cannot do is
         ;; write, so `on_dynamic' is null with the rest of them.
         (set (-> st warm) coco_zt_warm)
@@ -268,11 +273,53 @@
   ;;; which `coco_pred_ensure' turns into a read that never happened and the
   ;;; caller into resource_error -- where through 2.11.0 the engine read it
   ;;; as a predicate with no clauses.
+  ;;;
+  ;;; THE REQUEST OF A FETCH IN A GREEN WORLD IS MADE BEFORE IT (4.4.0,
+  ;;; `coco_pred_ensure'), with the other workers running: ZT_ASKED 1 where
+  ;;; ZT_BODY is the answer for ZT_NAME, 2 where the request failed and ZT_WHY
+  ;;; says why. And what a fetch has to say is said after it (ZT_UNSAID).
+  ;;; Through 4.3.0 every other task of the world stood still until the server
+  ;;; answered, as long as the timeout for one that did not
+  (thread-local) (var int zt_asked . 0)
+  (thread-local) (var u64 zt_name . 0)
+  (thread-local) (var char * zt_body . nil)
+  (thread-local) (var int zt_unsaid . 0)
+  (thread-local) (var char zt_why [256])
+
+  (static)
+  (func coco_zt_ask ((coco_store * st) (void * ctx) (u64 name) (u32 arity)) (out int)
+        (let ((coco_zt * z . #'(cast (coco_zt *) ctx)) (char path [512]) (char err [256]) (int ok . 0))
+          (cast void arity)
+          (if (== name 0)
+              (block
+                (if zt_unsaid (coco_zt_say z zt_why))
+                (free zt_body)
+                (set zt_body nil)
+                (set zt_unsaid 0)
+                (set zt_asked 0)
+                (return 0)))
+          (if (or (not (coco_tbl_any)) (!= zt_asked 0)) (return 0))
+          (if (not (coco_zt_path path (sizeof path) "kb" "kb" (-> z kb)
+                               "name" (coco_atom_name (-> z m) name)))
+              (return 0))
+          (set ok (coco_zt_get z path (aof zt_body) err (sizeof err)))
+          (set zt_name name)
+          (set zt_asked (? ok 1 2))
+          (if (not ok) (snprintf zt_why 256 "%s: %s" "fetching clauses" err))
+          (cast void st)
+          (return 1)))
+
   (static)
   (func coco_zt_fetch_fail ((coco_store * st) (coco_zt * z) (const char * what)
                             (const char * detail) (int oom)) (out int)
-        (coco_zt_fail z what detail)
-        (snprintf (-> st fetch_err) 256 "%s" (-> z err))
+        (if (!= zt_asked 0)
+            (block
+              (snprintf zt_why 256 "%s: %s" what (? (== detail nil) "" detail))
+              (set zt_unsaid 1)
+              (snprintf (-> st fetch_err) 256 "%s" zt_why))
+          (block
+            (coco_zt_fail z what detail)
+            (snprintf (-> st fetch_err) 256 "%s" (-> z err))))
         (if oom (set (-> st fetch_oom) 1))
         (return 0))
 
@@ -332,8 +379,14 @@
               (return (coco_zt_fetch_fail st z "the request path is too long"
                                           (coco_atom_name m name) 0)))
 
-          (if (not (coco_zt_get z path (aof body) err (sizeof err)))
-              (return (coco_zt_fetch_fail st z "fetching clauses" err 0)))
+          (if (and (!= zt_asked 0) (== zt_name name))
+              (block
+                (if (== zt_asked 2)
+                    (block (snprintf (-> st fetch_err) 256 "%s" zt_why) (set zt_unsaid 1) (return 0)))
+                (set body zt_body)
+                (set zt_body nil))
+            (if (not (coco_zt_get z path (aof body) err (sizeof err)))
+                (return (coco_zt_fetch_fail st z "fetching clauses" err 0))))
 
           ;; Walk the body a line at a time, in place: each line's terminator
           ;; is replaced by a NUL and put back afterwards, so nothing is copied

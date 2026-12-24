@@ -64,6 +64,9 @@
   (include <fcntl.h>)
   (include <sys/file.h>)
   (include <cerrno>)
+  (@ifdef (code "__APPLE__"))
+  (include <libproc.h>)                  ;; who made a process (`ce_parent_of')
+  (@endif)
   (include "Core/zexception.hpp")
   (include "Core/utility.hpp")
   (include "StreamIO/binarystream.hpp")
@@ -3429,6 +3432,68 @@
                     dir (cast llong datalen)))
       (return 0)))
 
+  ;;; N bytes at AT of FD into BUF, fewer where the file ends before; -1 when
+  ;;; they cannot be read
+  (func ce_read_at ((int fd) (int64_t at) (uint8_t * buf) (int64_t n)) (out int64_t)
+    (let ((int64_t had . 0) (ssize_t got . 0))
+      (if (< (lseek fd at SEEK_SET) 0) (return -1))
+      (while (< had n)
+        (set got (read fd (+ buf had) (cast size_t (- n had))))
+        (if (and (< got 0) (== errno EINTR)) continue)
+        (if (< got 0) (return -1))
+        (if (== got 0) break)
+        (set had (+ had got)))
+      (return had)))
+
+  ;;; 1 when N bytes of B hold anything but zero
+  (func ce_any ((const uint8_t * b) (int64_t n)) (out int)
+    (for ((int64_t i . 0)) (< i n) ((++ i))
+      (if (!= (nth i b) 0) (return 1)))
+    (return 0))
+
+  ;;; WHAT A KILL CANNOT LEAVE. BARE: pages the hexmap covers whose marks do
+  ;;; not begin with a page's own (allocate_page writes those first and
+  ;;; nothing takes them away). BLANK: pages it says hold records whose key
+  ;;; is gone. BEYOND: pages past what it covers that hold more than a key.
+  ;;; 1, or 0: one of the files could not be read, which is the engine's to say
+  (func ce_pages_lost ((const char * hexpath) (const char * datapath) (int64_t page) (int64_t pages)
+                       (int64_t covered) (int64_t * bare) (int64_t * blank) (int64_t * beyond)) (out int)
+    (let ((int hfd . #'(open hexpath (bitor O_RDONLY O_CLOEXEC))) (int dfd . -1)
+          (uint8_t b [4096]) (int64_t share . #'(/ page 16)) (int64_t got . 0) (int ok . 1))
+      (set (cof bare) 0)
+      (set (cof blank) 0)
+      (set (cof beyond) 0)
+      (if (< hfd 0) (return 0))
+      (set dfd (open datapath (bitor O_RDONLY O_CLOEXEC)))
+      (if (< dfd 0) (block (close hfd) (return 0)))
+      (for ((int64_t p . 0)) (and (== ok 1) (< p pages)) ((++ p))
+        (if (< p covered)
+            (block
+              (if (!= (ce_read_at hfd (* p share) b 3) 3) (set ok 0)
+                (if (== (bitand (cast int (nth 0 b)) 128) 0) (set (cof bare) (+ (cof bare) 1))))
+              (set got (ce_read_at dfd (* p page) b 20))
+              (if (< got 0) (set ok 0)
+                (if (and (== got 20) (== (ce_any b 20) 0))
+                    (block
+                      ;; a page is keyed before it is marked: marks of records
+                      ;; over no key are a page that was lost
+                      (set got (ce_read_at hfd (* p share) b share))
+                      (for ((int64_t i . 3)) (< i got) ((++ i))
+                        (if (!= (bitand (cast int (nth i b)) 128) 0)
+                            (block (set (cof blank) (+ (cof blank) 1)) break)))))))
+          (block
+            ;; the page that was being made when a process was killed has its
+            ;; key and zeros; one with anything else in it was in the hexmap
+            (for ((int64_t at . 0)) (< at page) ((set at (+ at 4096)))
+              (set got (ce_read_at dfd (+ (* p page) at) b 4096))
+              (if (<= got 0) (block (if (< got 0) (set ok 0)) break))
+              (if (== at 0) (memset (cast (void *) b) 0 20))
+              (if (!= (ce_any b got) 0)
+                  (block (set (cof beyond) (+ (cof beyond) 1)) break))))))
+      (close hfd)
+      (close dfd)
+      (return ok)))
+
   ;;; THE TWO FILES AGREE, or the store in DIR is refused before a byte of
   ;;; it is parsed: 1 they do, 0 not, ERR saying how. The hexmap describes
   ;;; the data file a byte to each 16-byte chunk, so its written length over
@@ -3442,14 +3507,25 @@
   ;;; killed; one emptied opened with every predicate gone and no word. A
   ;;; data file whose hexmap is gone is damaged too, and opened the same
   ;;; way: a fresh store makes its hexmap before its data file.
+  ;;;
+  ;;; AND A HEXMAP THAT SAYS LESS THAN ANY KILL LEAVES (4.4.0, `ce_pages_lost').
+  ;;; One that was emptied, or zeroed, or cut short, by a copy that broke off or
+  ;;; a disk, opened as a store with fewer rows or none, and that open wrote the
+  ;;; pages it took for free over with zeros: of 324 KB of rows one read left
+  ;;; one. "That state cannot be told apart from a first commit that was
+  ;;; killed", said NOTDONE.md. It can, since ZiguratIP 1.0.6 writes a page's key
+  ;;; and its marks before any row of it: a kill leaves at most one page past
+  ;;; the hexmap's end, with its key and nothing in it. COCOLOG_STORE_CHECK=0
+  ;;; opens such a store as before, to be dumped, from a copy
   (func ce_store_shape ((const char * dir) (int64_t page) (char * err) (size_t errcap)) (out int)
     (let ((char hexpath [600]) (char datapath [600])
           (int64_t datalen . 0) (int64_t hexlen . 0) (int64_t written . 0)
-          (int64_t pages . 0) (int64_t covered . 0))
+          (int64_t pages . 0) (int64_t covered . 0)
+          (int64_t bare . 0) (int64_t blank . 0) (int64_t beyond . 0)
+          (const char * asked . #'(getenv "COCOLOG_STORE_CHECK")))
       (snprintf datapath 600 "%s/data.bin" dir)
       (snprintf hexpath 600 "%s/hexmap.bin" dir)
       (set datalen (ce_file_length datapath))
-      ;; a data file that cannot be read is the engine's to report
       (if (< datalen 0) (return 1))
       (set hexlen (ce_file_length hexpath))
       (if (< hexlen 0) (return 1))
@@ -3463,7 +3539,31 @@
                 (snprintf err errcap "the store in %s is damaged: its hexmap describes %lld pages of %lld bytes and its data file holds %lld bytes, %lld pages"
                           dir (cast llong covered) (cast llong page) (cast llong datalen) (cast llong pages)))
             (return 0)))
-      (return 1)))
+      (if (and (!= asked nil) (== 0 (strcmp asked "0"))) (return 1))
+      (if (or (== 0 (ce_pages_lost hexpath datapath page pages covered (aof bare) (aof blank) (aof beyond)))
+              (== (+ bare (+ blank beyond)) 0))
+          (return 1))
+      (if (and (!= err nil) (> errcap 0))
+          (let ((int64_t other . #'(? (== page 8192) 65536 8192))
+                (int64_t x . 0) (int64_t y . 0) (int64_t z . 0) (char what [200]))
+            ;; read by a page it was not written on, every store looks so
+            (if (and (== 1 (ce_pages_lost hexpath datapath other (/ (+ datalen (- other 1)) other)
+                                          (/ written (/ other 16)) (aof x) (aof y) (aof z)))
+                     (== (+ x (+ y z)) 0))
+                (snprintf err errcap "the store in %s was not written on pages of %lld bytes, which its mark '%s/pagesize' says and a store without one is read by: it is one of %lld. Write %lld into the mark"
+                          dir (cast llong page) dir (cast llong other) (cast llong other))
+              (block
+                (cond ((> beyond 0)
+                       (snprintf what 200 "its hexmap ends after %lld pages, and its data file holds rows in %lld more"
+                                 (cast llong covered) (cast llong beyond)))
+                      ((> bare 0)
+                       (snprintf what 200 "its hexmap has lost the marks of %lld of its %lld pages"
+                                 (cast llong bare) (cast llong covered)))
+                      (#t (snprintf what 200 "its data file has lost %lld of the pages its hexmap finds rows in"
+                                    (cast llong blank))))
+                (snprintf err errcap "the store in %s is damaged: %s. It is not opened, which would free them: put its files back from one copy, or restore a dump into a new store"
+                          dir what)))))
+      (return 0)))
 
   ;;; ONE OF THE STORE'S TWO FILES, OPENED AND MAPPED: the stream, and into
   ;;; ERRNO_OUT the errno of a refusal, 0 where it was mapped. FRESH empties
@@ -3570,6 +3670,44 @@
   ;;; clocks are (mvccs_wall_micros): no binding here declares the struct.
   (code "long long ce_now_ms() { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; }")
 
+  ;;; the process that made PID, 0 when nobody says
+  (func ce_parent_of ((long pid)) (out long)
+    (let ((long parent . 0))
+      (@ifdef (code "__APPLE__"))
+      (code "struct proc_bsdinfo is; if (proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &is, (int)sizeof is) == (int)sizeof is) parent = (long)is.pbi_ppid")
+      (@else)
+      (let ((char path [64]) (char b [512]) (int fd . -1) (ssize_t n . 0) (char * after . nil))
+        (snprintf path 64 "/proc/%ld/stat" pid)
+        (set fd (open path (bitor O_RDONLY O_CLOEXEC)))
+        (if (< fd 0) (return 0))
+        (set n (read fd b 511))
+        (close fd)
+        (if (<= n 0) (return 0))
+        (set (nth n b) (cast char 0))
+        ;; its name stands in brackets and may hold any character, a bracket too
+        (set after (strrchr b 41))
+        (if (!= after nil) (sscanf (+ after 1) " %*c %ld" (aof parent))))
+      (@endif)
+      (return parent)))
+
+  ;;; whether HOLDER is this process's parent, or its parent's, and so on up
+  (func ce_descends_from ((long holder)) (out int)
+    (let ((long at . #'(cast long (getppid))))
+      (for ((int up . 0)) (and (< up 64) (> at 1)) ((++ up))
+        (if (== at holder) (return 1))
+        (set at (ce_parent_of at)))
+      (return 0)))
+
+  ;;; whether HOLDER said, to a process it waits for, that it does
+  ;;; (COCOLOG_WAITING, the ids of those that wait, a colon between two)
+  (func ce_said_waiting ((long holder)) (out int)
+    (let ((const char * s . #'(getenv "COCOLOG_WAITING")) (char * end . nil))
+      (while (and (!= s nil) (!= (nth 0 s) (cast char 0)))
+        (if (== (strtol s (aof end) 10) holder) (return 1))
+        (if (or (== end nil) (== (cast (const char *) end) s)) (return 0))
+        (set s (? (== (nth 0 end) (cast char 58)) (+ end 1) end)))
+      (return 0)))
+
   ;;; takes DIR's lock (`ce_lock_fd'), waiting as COCOLOG_STORE_WAIT says --
   ;;; unset or empty, for as long as it takes; S, S seconds at most; 0, not
   ;;; at all, the seconds the clock's (`ce_now_ms'). 1 held, 0 refused with
@@ -3577,7 +3715,7 @@
   (func ce_store_lock ((const char * dir) (char * err) (size_t errcap)) (out int)
     (let ((char path [512]) (int fd . -1) (int rc . 0)
           (llong start . #'(ce_now_ms)) (llong waited . 0) (llong limit . -1)
-          (int said . 0)
+          (int said . 0) (llong ours . -1)
           (const char * w . #'(getenv "COCOLOG_STORE_WAIT")))
       (if (and (!= w nil) (!= (nth 0 w) (cast char 0)))
           (set limit (* (strtol w nil 10) 1000)))
@@ -3606,11 +3744,27 @@
                       (snprintf err errcap "the store is in use by another process")))
               (close fd)
               (return 0)))
+        ;; A STORE THAT ONE OF THIS PROCESS'S OWN HOLDS, AND WAITS FOR IT, is
+        ;; never to be had: refused, once the two have been so for half a
+        ;; second (a shell that leaves its child behind is gone by then)
+        (if (< limit 0)
+            (let ((long holder . #'(ce_lock_holder fd)))
+              (if (not (and (ce_said_waiting holder) (ce_descends_from holder)))
+                  (set ours -1)
+                (block
+                  (if (< ours 0) (set ours waited))
+                  (if (>= (- waited ours) 500)
+                      (block
+                        (if (and (!= err nil) (> errcap 0))
+                            (snprintf err errcap "the store is in use by process %ld, which started this one and waits for it to end: do this in that process, or over a copy of the store" holder))
+                        (close fd)
+                        (return 0)))))))
         (if (and (not said) (>= waited 2000))
             (let ((long holder . #'(ce_lock_holder fd)))
               (set said 1)
               (if (> holder 0)
-                  (fprintf stderr "cocolog: the store in %s is in use by process %ld; waiting for it\n" dir holder)
+                  (fprintf stderr "cocolog: the store in %s is in use by process %ld%s; waiting for it\n" dir holder
+                           (? (ce_descends_from holder) ", which started this one" ""))
                   (fprintf stderr "cocolog: the store in %s is in use by another process; waiting for it\n" dir))))
         (usleep 10000))
       ;; the holder's name, for whoever waits next

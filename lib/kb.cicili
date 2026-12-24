@@ -55,6 +55,15 @@
          (int began . #'(coco_g_write_begin ,e)))
      ,@body))
 
+;;; WHAT MAY WAIT, OR RUNS THE PROGRAM, IN THE MIDDLE OF A FILE'S LOAD
+;;; (4.4.0): a green task's load holds the world while it reads
+;;; (`coco_zg_on_load'), and lets it go for the BODY -- a directive's goal, an
+;;; expansion hook's
+(DEFMACRO with-load-paused (st &REST body)
+  `(let ((defer () coco_load_resume)
+         (coco_store * paused . #'(coco_load_pause ,st)))
+     ,@body))
+
 ;;; PREDICATE I OF A STORE (3.64.0), TAB its table (`predp'): a pointer a
 ;;; predicate, each predicate in a chunk of 256 that never moves, so a
 ;;; `coco_pred *' held across a green barrier still names its predicate
@@ -1925,8 +1934,21 @@
     (member int wfront)
     ;; A PROGRAM FILE'S READ BEGINS (1), the outermost, or has ended (0): 0
     ;; where what it wrote could not be (`write_err' says so). Appended (4.3.0,
-    ;; `coco_zg_on_load')
-    (member func on_load ((coco_store * st) (void * ctx) (int begin)) (out int)))
+    ;; `coco_zg_on_load'). And a goal of a load's is about to run (2), which
+    ;; answers 1 where a green task's load let the world go for it, and has run
+    ;; (3, after such a 1): `with-load-paused' (4.4.0)
+    (member func on_load ((coco_store * st) (void * ctx) (int begin)) (out int))
+    ;; WHAT A FETCH WILL READ, ASKED FOR BEFORE IT (4.4.0): `fetch' runs with
+    ;; every other worker of a green world stopped, and a request that waits
+    ;; for its answer there keeps them all waiting. 1 where the answer, or why
+    ;; there is none, is kept for this thread's fetch of NAME/ARITY; asked again
+    ;; with NAME 0 once the fetch is over. Null where a fetch asks for itself.
+    ;; Appended
+    (member func ask ((coco_store * st) (void * ctx) (u64 name) (u32 arity)) (out int)))
+
+  ;; (`with-load-paused')
+  (decl) (func coco_load_pause ((coco_store * st)) (out coco_store *))
+  (decl) (func coco_load_resume ((coco_store ** paused)))
 
   (decl) (func coco_store_init ((coco_store * st)))
   (decl) (func coco_store_free ((coco_store * st)))
@@ -1971,6 +1993,7 @@
   (decl) (func coco_g_write_end_cleanup ((int * began)) (out void))
   (decl) (func coco_g_here () (out int))
   (decl) (func coco_g_write_no () (out u64))
+  (decl) (func coco_g_calls ((int on)))
   (decl) (func coco_store_get ((coco_machine * m) (coco_store * st) (size_t t)) (out size_t))
   ;;; WHAT A PROGRAM PUT, READ BACK (1.10.19): `coco_store_get', and -- once
   ;;; a cyclic term has been put as its factors (`cyc_puts' on the machine)
@@ -3376,35 +3399,33 @@
   (static)
   (func coco_load_message ((const char * tag) (const char * origin) (int line)
                            (const char * what))
-        (let ((int away . #'(coco_out_report_away 1))
+        (let ((int away . #'(coco_report_begin))
+              (FILE * to . #'(coco_report_to))
               (const char * p . what))
-          (fflush nil)
-          (coco_out_fresh stderr)
           (if (!= origin nil)
-              (fprintf stderr "%s: %s:%d:\n" tag origin line))
+              (fprintf to "%s: %s:%d:\n" tag origin line))
           (while 1
             (let ((const char * nl . #'(strchr p 10)))
               (if (== nl nil)
-                  (block (fprintf stderr "%s:    %s\n" tag p) break))
-              (fprintf stderr "%s:    %.*s\n" tag (cast int (- nl p)) p)
+                  (block (fprintf to "%s:    %s\n" tag p) break))
+              (fprintf to "%s:    %.*s\n" tag (cast int (- nl p)) p)
               (set p (+ nl 1))))
-          (coco_out_note stderr "\n" 1)
-          (if away (coco_out_report_away 0))))
+          (coco_report_end away)))
 
   ;;; A REPORT OF SEVERAL LINES ON STDERR, as swipl's print_message/2 puts
   ;;; one (3.3.0: an unknown procedure's text ends on what its name is
   ;;; near): `TAG: LEAD' before the first line, `TAG: ' before each after.
   (func coco_say_lines ((const char * tag) (const char * lead) (const char * what))
-        (let ((const char * p . what) (int first . 1))
+        (let ((const char * p . what) (int first . 1) (FILE * to . #'(coco_report_to)))
           (while 1
             (let ((const char * nl . #'(strchr p 10)))
               (if first
-                  (fprintf stderr "%s: %s" tag lead)
-                (fprintf stderr "%s: " tag))
+                  (fprintf to "%s: %s" tag lead)
+                (fprintf to "%s: " tag))
               (set first 0)
               (if (== nl nil)
-                  (block (fprintf stderr "%s\n" p) break))
-              (fprintf stderr "%.*s\n" (cast int (- nl p)) p)
+                  (block (fprintf to "%s\n" p) break))
+              (fprintf to "%.*s\n" (cast int (- nl p)) p)
               (set p (+ nl 1))))))
 
   ;;; The one-line form, which is the one SWI uses for an initialization goal
@@ -3415,20 +3436,17 @@
   (static)
   (func coco_load_note ((const char * tag) (const char * origin) (int line)
                         (const char * what))
-        (let ((int away . #'(coco_out_report_away 1)))
-          (fflush nil)
-          (coco_out_fresh stderr)
+        (let ((int away . #'(coco_report_begin)))
           (if (!= origin nil)
               (let ((char lead [4200]))
                 (snprintf lead (sizeof lead) "%s:%d: " origin line)
                 (coco_say_lines tag lead what))
             (coco_say_lines tag "" what))
-          (coco_out_note stderr "\n" 1)
-          (if away (coco_out_report_away 0))))
+          (coco_report_end away)))
 
   (func coco_bt_say ((coco_machine * m) (int say))
         (if (== (-> m bt) nil) (return))
-        (if say (coco_out_puts stderr (-> m bt)))
+        (if say (coco_report_said (-> m bt)))
         (free (-> m bt))
         (set (-> m bt) nil))
 
@@ -3699,6 +3717,13 @@
              (set (-> st mark) 0)
              (set (-> st dead) 0))))
 
+  (func coco_load_pause ((coco_store * st)) (out coco_store *)
+        (if (or (== st nil) (== (-> st on_load) nil)) (return nil))
+        (return (? ((-> st on_load) st (-> st ctx) 2) st nil)))
+  (func coco_load_resume ((coco_store ** paused))
+        (let ((coco_store * st . #'(nth 0 paused)))
+          (if (!= st nil) (cast void ((-> st on_load) st (-> st ctx) 3)))))
+
   (func coco_store_mute ((coco_store * st))   (set (-> st muted) (+ (-> st muted) 1)))
   (func coco_store_unmute ((coco_store * st)) (if (> (-> st muted) 0)
                                               (set (-> st muted) (- (-> st muted) 1))))
@@ -3733,6 +3758,8 @@
                       . #'(-> st on_change))
                 (func keep_load ((coco_store * s) (void * c) (int begin)) (out int)
                       . #'(-> st on_load))
+                (func keep_ask ((coco_store * s) (void * c) (u64 n) (u32 a)) (out int)
+                      . #'(-> st ask))
                 (func keep_own ((coco_store * s) (void * c) (const char * nm) (u32 a) (int on)) (out int)
                       . #'(-> st own))
                 (func keep_owned ((coco_store * s) (void * c)) (out int)
@@ -3747,6 +3774,7 @@
             (set (-> st on_dynamic) keep_dynamic)
             (set (-> st on_change) keep_change)
             (set (-> st on_load) keep_load)
+            (set (-> st ask) keep_ask)
             (set (-> st tensor_put) keep_tput)
             (set (-> st tensor_row) keep_trow)
             (set (-> st tensor_forget) keep_tforget)

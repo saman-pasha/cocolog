@@ -239,9 +239,11 @@
 
   (static)
   (func coco_p_start ((char * cmd) (int * outfd) (int session)) (out pid_t)
-        (let ((int fds [2]) (pid_t pid . 0) (int err . 0) (char * argv [4]))
+        (let ((int fds [2]) (pid_t pid . 0) (int err . 0) (char * argv [4])
+              ;; proc_run/4's caller waits for it, and it is told (4.4.0)
+              (char ** env . #'(? outfd (coco_child_env nil) nil)))
           (if outfd
-              (if (< (pipe fds) 0) (block (set coco_p_spawn_errno errno) (return -1))))
+              (if (< (pipe fds) 0) (block (set coco_p_spawn_errno errno) (free env) (return -1))))
           (set (nth 0 argv) "sh")
           (set (nth 1 argv) "-c")
           (set (nth 2 argv) cmd)
@@ -268,7 +270,8 @@
                 (code "posix_spawn_file_actions_addclose(&fa, fds[0])")
                 (code "posix_spawn_file_actions_adddup2(&fa, fds[1], 1)")
                 (code "posix_spawn_file_actions_addclose(&fa, fds[1])")))
-          (set err (code "posix_spawn(&pid, \"/bin/sh\", &fa, &at, argv, coco_p_environ)"))
+          (set err (code "posix_spawn(&pid, \"/bin/sh\", &fa, &at, argv, env ? env : coco_p_environ)"))
+          (free env)
           (code "posix_spawn_file_actions_destroy(&fa)")
           (code "posix_spawnattr_destroy(&at)")
           (if (!= err 0)

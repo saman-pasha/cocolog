@@ -144,6 +144,16 @@
 
   ;;; ---- the transaction verbs -------------------------------------------
 
+  ;;; A GREEN TASK'S OWN CALLS, AND WHAT IT SAYS OF ITS TRANSACTION, ARE MADE IN
+  ;;; A SESSION THAT NO OTHER TASK HAS (4.4.0, `coco_g_guest_of'), from the
+  ;;; first of them until it is settled: by a commit or a rollback of the
+  ;;; task's (OVER 1), or as the task ends (`coco_zg_task_ended')
+  (static)
+  (func zm_turn ((zg_conn * db) (int over))
+        (if (or (== db nil) (zg_owns db)) (return))
+        (if (not over) (coco_g_calls 1)
+          (if (zg_guest_done db 0) (coco_g_calls 0))))
+
   (func zm_begin ((coco_engine * e) (size_t g)) (out int)
         (cast void g)
         (let ((zg_conn * db . #'(zm_conn e))
@@ -151,6 +161,7 @@
           (if (== db nil) (return (zm_refuse e)))
           ;; embedded: the engine is in this process and stages a
           ;; transaction at the first touch; there is no liveness to prove
+          (zm_turn db 0)
           (if (zg_embedded db) (return 1))
           (if (not (zg_echo db "begin" back 32)) (return (zm_wire e db)))
           (return 1)))
@@ -211,8 +222,10 @@
                 (if (zg_owns db) (return (zm_wire e db)))
                 (snprintf why 512 "%s" (zg_error db))
                 (if (not (zg_renew db)) (zg_renew db))
+                (zm_turn db 1)
                 (return (coco_m_error e "zigurat" why))))
           (if (!= z nil) (coco_zg_committed z))
+          (zm_turn db 1)
           (return 1)))
 
   (func zm_commit ((coco_engine * e) (size_t g)) (out int)
@@ -240,6 +253,7 @@
               (set ok (zg_renew db))
               (if (and ok (!= z nil)) (coco_zg_take_back z)))
             (if (not ok) (return (zm_wire e db))))
+          (zm_turn db 1)
           (if (== z nil) (return 1))
           (coco_zg_give_way z)
           ;; A WORKER'S CLAIM WENT WITH IT (4.3.0), as it rides the turn's
@@ -267,6 +281,7 @@
               (if (< code 0) (return (coco_m_domain_error e "isolation_level" lvl)))
               (let ((zg_conn * db . #'(zm_conn e)))
                 (if (== db nil) (return (zm_refuse e)))
+                (zm_turn db 0)
                 (if (not (zg_isolate db (cast zg_isolation_t code)))
                     (return (zm_wire e db)))
                 (return 1))))))
@@ -298,6 +313,7 @@
         (coco-mod-args e g ((t0 0))
           (let ((zg_conn * db . #'(zm_conn e)))
             (if (== db nil) (return (zm_refuse e)))
+            (zm_turn db 0)
             (return (? (coco_m_unify_int e t0 (cast i64 (zg_transaction_id db))) 1 0)))))
 
   ;;; ---- DDL: the server's compiler --------------------------------------
@@ -453,6 +469,7 @@
                               (if (coco_is_compound1 (-> e m) a "int") (set a (coco_arg (-> e m) a 0)))
                               (if (not (coco_m_int e a (aof ar))) (set ar -1))))
                         (if (!= z nil) (coco_zg_called z pname (? hk kb nil) (? hn nm nil) ar))))
+                  (zm_turn db 0)
                   (if (not (zg_call db pname))
                       (block (free items) (free tbuf) (return (zm_wire e db))))
                   (for ((size_t i . 0)) (< i nargs) ((++ i))
@@ -517,13 +534,12 @@
                     (free acc)
                     (return 1))))))))
 
-  ;;; A TASK'S CALL IS THE TASK'S TO KEEP (4.3.0): on a worker that is not the
-  ;;; connection's owner no host ever commits it (`coco_g_settle')
+  ;;; A TASK'S CALL IS THE TASK'S TO KEEP (4.3.0): no host ever commits it
+  ;;; (`coco_g_settle')
   (static)
   (func zm_call_noted ((coco_engine * e))
         (let ((zg_conn * db . #'(zm_conn e)))
-          (if (and (!= db nil) (not (zg_owns db)))
-              (block (zg_owe db) (coco_g_note_call)))))
+          (if (and (!= db nil) (not (zg_owns db))) (zg_owe db))))
 
   ;;; the call's own commit, where the program asked for one: 1, or the
   ;;; raise's answer

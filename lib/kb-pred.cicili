@@ -710,9 +710,23 @@
   ;;; own test of the index is what refuses it.
   (static) (decl) (func coco_pred_cut_back ((coco_store * st) (size_t pi) (size_t keep)))
 
+  (static) (decl) (func coco_pred_read ((coco_store * st) (size_t pi)) (out int))
+
   (func coco_pred_ensure ((coco_store * st) (size_t pi)) (out int)
         (if (>= pi (-> st npreds)) (return 1))
         (if ($ (coco-pred-at (-> st predp) pi) loaded) (return 1))
+        ;; what may wait for its answer is asked for with the world running
+        ;; (4.4.0, the store's `ask')
+        (if (or (== (-> st ask) nil)
+                (not ((-> st ask) st (-> st ctx) ($ (coco-pred-at (-> st predp) pi) name)
+                                  ($ (coco-pred-at (-> st predp) pi) arity))))
+            (return (coco_pred_read st pi)))
+        (let ((int rc . #'(coco_pred_read st pi)))
+          (cast void ((-> st ask) st (-> st ctx) 0 0))
+          (return rc)))
+
+  (static)
+  (func coco_pred_read ((coco_store * st) (size_t pi)) (out int)
         (with-green-write nil
           (if ($ (coco-pred-at (-> st predp) pi) loaded) (return 1))
           ;; loaded BEFORE the hook runs: the clauses it asserts find the
