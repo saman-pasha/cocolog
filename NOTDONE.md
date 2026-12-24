@@ -1,6 +1,6 @@
 # What is not done
 
-As of cocolog 5.3.1, 2026-12-24.
+As of cocolog 5.4.0, 2026-12-24.
 
 This file lists what STATUS.md's entries left NOT DONE and is still open.
 Each item was checked against the entries after it and, where there was
@@ -78,14 +78,14 @@ that entry has the detail.
 
 ## cocolog's own limits
 
-- **A library that a program's file loads is not loaded for the next process** (5.3.1).
-  A program consulted into a knowledge base that says `:- use_module(library(json))`
-  calls `json_parse/2` there, and a second process's `query` of the same clause says it is
-  an unknown procedure, unless the name is one a first call loads (library(stream)'s, thread's,
-  signal's, sort's, random's, option's, dif's, when's and a few more) or the goal says
-  `use_module(library(json))` itself. A suspended machine does carry its libraries' names.
-  The knowledge base would have to keep what each file imported, and all three of its
-  arrangements to ask.
+- **What a knowledge base keeps of what a program's file loads** (5.4.0) is its name: a library's, or
+  the path of a module file of the program's own. A process reads them at its first call that
+  nothing defines, so their operators are not there for the text of a `query`; a library has to be
+  on that process's path, and a file where it was. Over a green world, which loads nothing,
+  the call is unknown as before. A name stays when the file no longer loads what it says, as
+  nothing says which file it came from: a process then reads one more, once.
+- **autoload/1,2** (5.4.0) read every file that is due at the first call that nothing defines, where
+  swipl reads the one that has the name, and find a name that autoload/2's list does not say.
 - **What the knowledge base keeps of a program's files** (4.0.0):
   - A store written before 4.0.0 holds no record of which predicates each
     file defined, so the first consult of a file that has dropped one leaves
@@ -325,6 +325,9 @@ named, and most have a row in COMPAT.md.
 
 These were NOT DONE in an earlier entry and have been done since. They are
 listed so that nobody looks for them again.
+
+- What a program's file loads, a library or a module file of its own, is there for the next
+  process over the knowledge base; `autoload/1,2` load (5.4.0).
 
 - What a review of 5.2.0 and 5.3.0 found, of attributed variables, constraints, captures of the
   output, operators, single-sided rules and suspended queries (5.3.1).

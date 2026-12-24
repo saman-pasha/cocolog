@@ -54,7 +54,10 @@
     ;; absolute_file_name/3's library path, lb_find's (3.1.0)
     ("$library_dirs"       1 lb_library_dirs)
     ;; what exists_source/1,2 ask of library(Name) (4.5.0)
-    ("$lf_source"          2 lb_source)))
+    ("$lf_source"          2 lb_source)
+    ;; swipl's (5.4.0): the file left for the first call that nothing defines
+    ("autoload"            1 lb_autoload_file)
+    ("autoload"            2 lb_autoload_file)))
 
 ;;; CONSULT/1, LOAD_FILES/2 AND `[File]' AS GOALS (2.13.0), SWI's, which
 ;;; through 2.12 were not there: a program that loaded a file at run time
@@ -149,6 +152,7 @@
            "use_module(Files) :- '$lf_mods'(Files)."
            "use_module(Files, _) :- '$lf_mods'(Files)."
            "ensure_loaded(Files) :- '$lf_mods'(Files)."
+           "'$lf_mods'(M:Fs) :- atom(M), !, '$lf_mods'(Fs)."
            "'$lf_mods'(Fs) :- '$lf_tail'(Fs), '$lf_mod_each'(Fs)."
            "'$lf_mod_each'([])."
            "'$lf_mod_each'([F|Fs]) :- catch(use_module(F), E, '$lf_failed'(E)), '$lf_mod_each'(Fs).")))
@@ -1613,6 +1617,9 @@
         (if (== 0 (strcmp name "readutil")) (return "stream"))
         (return nil))
 
+  ;;; how many modules every process has as it starts (`coco_library_base')
+  (static) (var size_t lb_base . 0)
+
   (static) (decl) (func lb_goal_run ((coco_store * st) (coco_machine * m) (size_t goal) (int kind)
                                      (char * err) (size_t errlen)) (out int))
   (static) (decl) (func lb_is_carried ((coco_machine * m) (size_t spec)) (out int))
@@ -1663,6 +1670,16 @@
           (coco_undo_to m tl)
           (return got)))
 
+  ;;; a load's spec under its module's name, `user:library(json)' (5.4.0),
+  ;;; which swipl loads and which here was no such file: one namespace
+  (static)
+  (func lb_unqualified ((coco_machine * m) (size_t spec)) (out size_t)
+        (set spec (coco_deref m spec))
+        (while (and (coco_is_compound2 m spec ":")
+                    (coco-tag-is ATOM (nth (coco_deref m (coco_arg m spec 0)) (-> m heap))))
+          (set spec (coco_deref m (coco_arg m spec 1))))
+        (return spec))
+
   ;;; THE ANSWERS: 1 loaded; -1 not there -- a library not on the path, a
   ;;; file in neither place, a term that names no file --; -2 a spec that
   ;;; is a variable, swipl's instantiation_error; -3 a number where a file
@@ -1676,7 +1693,7 @@
   (func coco_library_load ((coco_store * st) (coco_machine * m)
                            (coco_engine * e) (size_t spec)
                            (char * err) (size_t errlen)) (out int)
-        (set spec (coco_deref m spec))
+        (set spec (lb_unqualified m spec))
         (let ((char name [4096]) (char path [4096]) (int kind . 0)
               (u64 c . #'(nth spec (-> m heap))))
           ;; a file: its text, or a path of segments, where it is
@@ -1904,6 +1921,9 @@
 
   (static) (decl) (func lb_is_carried ((coco_machine * m) (size_t spec)) (out int))
   (static) (decl) (func lb_import_note ((coco_store * st) (coco_machine * m) (size_t g)))
+  (static) (decl) (func lb_use_name ((coco_store * st) (coco_machine * m) (size_t spec)
+                                     (char * name) (size_t cap)))
+  (static) (decl) (func lb_use_said ((coco_store * st) (coco_machine * m) (const char * name)))
 
   ;;; WHAT A LOAD A GOAL MADE LEAVES DUE (4.0.0), its answer RC handed on:
   ;;; a clause of a library it read may call a name the program defined, and
@@ -1922,7 +1942,8 @@
   (func lb_use ((coco_engine * e) (size_t g) (int * found)) (out int)
         (coco-mod-args e g ((spec 0))
           (let ((char err [4096]) (coco_machine * m . #'(-> e m)) (int was . #'(-> m dgc))
-                (int r . 0))
+                (int r . 0) (char lib [4096]))
+            (set spec (lb_unqualified m spec))
             ;; A LIST OF FILES (3.4.0), swipl's: each loaded by the Coco
             ;; half's `'$lf_mods'/1', a file's error printed and the next one
             ;; loaded. Through 3.3.0 `use_module wants library(Name) or a
@@ -1932,8 +1953,10 @@
             ;; what it imports, noted before the load (3.42.0)
             (lb_import_note (-> e st) m g)
             (set (-> m dgc) (? (-> e gc) 1 0))
+            (lb_use_name (-> e st) m spec lib (sizeof lib))
             (set r (coco_library_load (-> e st) m e spec err (sizeof err)))
             (set (-> m dgc) was)
+            (if (== r 1) (lb_use_said (-> e st) m lib))
             ;; SWI'S NAMES FOR WHAT THIS BUILD CARRIES ELSEWHERE load as a
             ;; goal too (3.42.0), as at a directive: through 3.41.0
             ;; `use_module(library(error))' was existence_error as a goal
@@ -2329,7 +2352,13 @@
             (return 1))))
 
   (func lb_lf_file ((coco_engine * e) (size_t g)) (out int)
-        (return (lb_settled e (lb_load_file e g))))
+        ;; and the library it is, or the file it loaded as a module, for the next
+        ;; process over the knowledge base (5.4.0, `lb_use_said')
+        (let ((char lib [4096]) (int r . 0))
+          (lb_use_name (-> e st) (-> e m) (coco_arg (-> e m) (coco_deref (-> e m) g) 0) lib (sizeof lib))
+          (set r (lb_load_file e g))
+          (if (== r 1) (lb_use_said (-> e st) (-> e m) lib))
+          (return (lb_settled e r))))
 
   ;;; SWI'S NAMES FOR WHAT THIS BUILD CARRIES UNDER ANOTHER ARRANGEMENT,
   ;;; answered as loaded when a directive names them. SWI files dcg_basics
@@ -2380,7 +2409,7 @@
                 ((and (== n 2) (== 0 (strcmp nm "autoload"))) (set kind 2))
                 (#t (block)))
           (if (< kind 0) (return))
-          (set spec (coco_deref m (coco_arg m g 0)))
+          (set spec (lb_unqualified m (coco_arg m g 0)))
           (if (lb_files_list m spec)
               (while (coco_is_cons m spec)
                 (coco_imp_note st m (coco_arg m spec 0) 0 0)
@@ -2414,13 +2443,144 @@
   ;;; 0, after which kb.cicili says the directive failed and the file goes
   ;;; on; any other ball ends this file's load too, -5, the ball kept on the
   ;;; machine (`lball') for whoever asked for the outer load, ERR its text.
+  ;;; WHAT A PROGRAM'S FILES LOAD IS THE KNOWLEDGE BASE'S TO SAY (5.4.0). A
+  ;;; file consulted into one that says `:- use_module(library(json))' leaves its
+  ;;; clauses there and nothing of the library, which each process reads for
+  ;;; itself, and through 5.3.1 the next one's json_parse/2 was an unknown
+  ;;; procedure; so was what a module file of the program's own defines. The name
+  ;;; stands beside the names the program took, as the declaration
+  ;;; `$own:$use:json'/0, a file's by its absolute path, so it goes where those
+  ;;; go: over the wire, over HTTP with the first answer, into a dump and a
+  ;;; standby, back with a rollback.
+  ;;;
+  ;;; WHAT SPEC NAMES, into NAME, as `coco_library_load' finds it: a library's
+  ;;; name, or the path of a file, one the program's search paths find too, or
+  ;;; nothing
+  (static)
+  (func lb_use_what ((coco_store * st) (coco_machine * m) (size_t spec) (char * name) (size_t cap))
+        (let ((char text [4096]) (int kind . 0) (int at . 0))
+          (set (nth 0 name) (cast char 0))
+          (set spec (lb_unqualified m spec))
+          (if (coco-tag-is REF (nth spec (-> m heap))) (return))
+          (if (coco_is_compound1 m spec "library")
+              (block
+                (set at (lb_library_at m spec name cap text (sizeof text) (aof kind)))
+                ;; none, or swipl's name for what cocolog holds elsewhere
+                (if (or (< at 0) (and (== at 0) (lb_is_carried m spec))) (set (nth 0 name) (cast char 0)))
+                (if (or (!= at 0) (== (nth 0 name) (cast char 0))) (return))
+                (if (lb_search st m spec text (sizeof text)) (snprintf name cap "%s" text))
+                (return)))
+          (if (not (lb_spec_text m spec text (sizeof text)))
+              (block (if (not (lb_search st m spec name cap)) (set (nth 0 name) (cast char 0)))
+                     (return)))
+          (if (not (lb_resolve m text name cap)) (set (nth 0 name) (cast char 0)))))
+
+  ;;; ...asked before the load, which may move SPEC, where the load is a read's
+  ;;; of a file whose clauses go into a knowledge base
+  (static)
+  (func lb_use_name ((coco_store * st) (coco_machine * m) (size_t spec) (char * name) (size_t cap))
+        (set (nth 0 name) (cast char 0))
+        (if (or (== (-> m lreads) 0) (or (coco_store_is_muted st) (== (-> st on_dynamic) nil))) (return))
+        (lb_use_what st m spec name cap))
+
+  ;;; ...THE DECLARATION OF NAME, 0 where there is none to make: every process
+  ;;; has it as it starts. A path longer than a row's column is this store's alone
+  (static)
+  (func lb_use_declare ((coco_store * st) (coco_machine * m) (const char * name)) (out int)
+        (let ((char nm [4200]))
+          (if (== (nth 0 name) (cast char 0)) (return 0))
+          (for ((size_t i . 0)) (< i lb_base) ((++ i))
+            (let ((const coco_module * mod . #'(coco_module_at i)))
+              (if (and (!= mod nil) (== 0 (strcmp (-> mod name) name))) (return 0))))
+          (snprintf nm (sizeof nm) "$own:$use:%s" name)
+          (if (> (strlen nm) 250)
+              (coco_pred_make st (coco_intern m nm) 0)
+            (coco_pred_dynamic st (coco_intern m nm) 0))
+          (return 1)))
+
+  ;;; ...said once it is loaded, as a module: what is consulted is there itself
+  (static)
+  (func lb_use_said ((coco_store * st) (coco_machine * m) (const char * name))
+        (let ((char full [4096]))
+          (if (== (nth 0 name) (cast char 0)) (return))
+          (if (or (!= (coco_module_find name) nil)
+                  ;; a file that was loaded by another name of its
+                  (and (== (nth 0 name) (cast char 47))
+                       (and (!= nil (realpath name full)) (!= (lb_module_of full) nil))))
+              (lb_use_declare st m name))))
+
+  ;;; AUTOLOAD/1,2 (5.4.0), swipl's, as directives and as goals: G's file is
+  ;;; read at the first call that nothing defines, as the ones a knowledge base
+  ;;; says are, whether or not there is one; what swipl refuses of the file
+  ;;; and of autoload/2's list is refused first. Through 5.3.1 a directive of
+  ;;; either was taken and loaded nothing, and a goal was an unknown procedure
+  (static)
+  (func lb_autoload_file ((coco_engine * e) (size_t g)) (out int)
+        (let ((char name [4096]) (coco_machine * m . #'(-> e m)) (coco_store * st . #'(-> e st))
+              (size_t spec . 0) (size_t t . 0) (size_t p . 0) (size_t left . 0) (u64 c . 0))
+          (set g (coco_deref m g))
+          (set spec (lb_unqualified m (coco_arg m g 0)))
+          (set c (nth spec (-> m heap)))
+          (if (coco-tag-is REF c) (return (coco_m_instantiation_error e)))
+          (if (not (or (or (coco-tag-is ATOM c) (coco-tag-is STR c))
+                       (or (and (coco_is_callable m spec) (== (coco_arity m spec) 1))
+                           (and (coco_is_cons m spec)
+                                (coco-is-int (nth (coco_deref m (coco_arg m spec 0)) (-> m heap)))))))
+              (return (coco_m_type_error e "filespec" spec)))
+          (if (== (coco_arity m g) 2)
+              (block
+                ;; a list to its end first, then what is in it
+                (set t (coco_deref m (coco_arg m g 1)))
+                (set left (-> m heap_len))
+                (while (and (coco_is_cons m t) (> left 0))
+                  (set t (coco_deref m (coco_arg m t 1))) (set left (- left 1)))
+                (if (coco-tag-is REF (nth t (-> m heap))) (return (coco_m_instantiation_error e)))
+                (if (not (coco_is_nil m t)) (return (coco_m_type_error e "list" t)))
+                (set t (coco_deref m (coco_arg m g 1)))
+                (while (coco_is_cons m t)
+                  (set p (lb_unqualified m (coco_arg m t 0)))
+                  (if (coco-tag-is REF (nth p (-> m heap))) (return (coco_m_instantiation_error e)))
+                  (if (not (or (coco_is_compound2 m p "/") (coco_is_compound2 m p "//")))
+                      (return (coco_m_type_error e "predicate_indicator" p)))
+                  (set t (coco_deref m (coco_arg m t 1))))))
+          (lb_import_note st m g)
+          (lb_defined m)
+          (lb_use_what st m spec name (sizeof name))
+          (if (lb_use_declare st m name) (set (-> st usedue) 1))
+          (return 1)))
+
+  ;;; ...AND THE FIRST CALL THAT NOTHING DEFINES READS THEM, once a store
+  ;;; (`lb_autoload'): 1 where one was read, and the call is made again. Not a
+  ;;; file whose clauses the knowledge base has, which somebody consulted: each
+  ;;; of them would answer twice
+  (static)
+  (func lb_use_due ((coco_engine * e)) (out int)
+        (let ((coco_store * st . #'(-> e st)) (coco_machine * m . #'(-> e m)) (int got . 0)
+              (char name [4096]) (char err [4096]) (char full [4096]) (size_t spec . 0))
+          (set (-> st usedue) 0)
+          (for ((size_t i . 0)) (< i (-> st npreds)) ((++ i))
+            (let ((const char * nm . #'(coco_atom_name m ($ (coco-pred-at (-> st predp) i) name)))
+                  (size_t had . #'(-> st libs)))
+              (if (!= 0 (strncmp nm "$own:$use:" 10)) continue)
+              (snprintf name (sizeof name) "%s" (+ nm 10))
+              (set spec (coco_new_atom m name))
+              (if (!= (nth 0 name) (cast char 47))
+                  (set spec (coco_make1 m "library" spec))
+                (if (and (!= nil (realpath name full)) (coco_file_consulted st m full)) continue))
+              (coco_library_load st m e spec err (sizeof err))
+              (coco_load_ball_drop st m)
+              (if (!= had (-> st libs)) (set got 1))))
+          (return got)))
+
   (static)
   (func lb_directive_one ((coco_store * st) (coco_machine * m) (size_t spec)
                           (char * err) (size_t errlen)) (out int)
-        (let ((coco_engine e) (int r . 0))
+        (let ((coco_engine e) (int r . 0) (char lib [4096]))
+          (lb_use_name st m spec lib (sizeof lib))
           (coco_engine_init (aof e) m st)
           (set r (coco_library_load st m (aof e) spec err errlen))
           (coco_engine_free (aof e))
+          (if (== r 1) (lb_use_said st m lib))
           (if (and (== r 0) (!= (-> m lball) 0))
               (let ((size_t mark . #'(-> m heap_len))
                     (size_t ball . #'(coco_store_read m st (- (-> m lball) 1))))
@@ -2742,8 +2902,9 @@
         (let ((coco_machine * m . #'(-> e m))
               (const char * mod . #'(coco_autoload_module (coco_atom_name m nid) n))
               (char err [4096]) (int r . 0))
-          (if (== mod nil) (return 0))
+          (if (and (== mod nil) (not ($ (cof (-> e st)) usedue))) (return 0))
           (if (coco_tbl_any) (return 3))
+          (if (== mod nil) (return (? (lb_use_due e) (lb_settled e 1) 0)))
           (set r (coco_library_load (-> e st) m e (coco_make1 m "library" (coco_new_atom m mod))
                                     err (sizeof err)))
           ;; a ball that ended the load is no ball of this call's: left on the
@@ -2757,7 +2918,6 @@
   ;;; those a load of library(Name) registered since the process began --
   ;;; every start has the ones before -- that ST has read. A file of the
   ;;; program's own is no library, and is named to each process as ever
-  (static) (var size_t lb_base . 0)
   (func coco_library_base () (set lb_base (coco_modules_now)))
 
   (func coco_library_frozen ((int what) (coco_store * st) (coco_strbuf * b) (const char * name)) (out int)

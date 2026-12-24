@@ -2260,6 +2260,15 @@
         ;; read before a goal runs (`coco_tabled_sync')
         (if (and (== n 2) (== 0 (strcmp (coco_atom_name m nid) "$tabled")))
             (block (set (-> st tabdue) 1) (return)))
+        ;; and `$use:NAME' none either (5.4.0): a library that a file of the
+        ;; program's loads, kept by its own name for the first call that nothing
+        ;; defines (`lb_use_due')
+        (if (and (== n 0) (== 0 (strncmp (coco_atom_name m nid) "$use:" 5)))
+            (let ((char nm [1100]))
+              (snprintf nm (sizeof nm) "$own:%s" (coco_atom_name m nid))
+              (coco_pred_make st (coco_intern m nm) 0)
+              (set (-> st usedue) 1)
+              (return)))
         (let ((int claim . #'(coco_claim_kind m nid n)) (size_t pi . 0)
               (const char * home . nil) (int imp . 0))
           (if (== claim 2) (return))
@@ -4329,6 +4338,14 @@
             (set h (* (xor h (cast u64 (cast u8 (nth i p)))) 1099511628211)))
           (snprintf nm (sizeof nm) "$defs:%016llx" (cast ullong h))
           (return (coco_pred_intern st (coco_intern m nm) 2))))
+
+  ;;; whether the clauses of the file whose real path is FULL are in the
+  ;;; knowledge base (5.4.0): what it says of the file, whoever consulted it
+  (func coco_file_consulted ((coco_store * st) (coco_machine * m) (const char * full)) (out int)
+        (let ((size_t dp . #'(coco_defs_pred st m (+ (coco_intern m full) 1))))
+          (if (>= dp (-> st npreds)) (return 0))
+          (if (not (coco_pred_ensure st dp)) (return 1))
+          (return (> (coco_pred_live (aof (coco-pred-at (-> st predp) dp))) 0))))
 
   ;;; WHAT THE READ OF THE FILE OID DEFINED, KEPT, and what the file defined
   ;;; before and no more, fetched. COMPLETE a read that reached the text's
@@ -7192,6 +7209,14 @@
                         (coco_strbuf gtext))
                     ;; fetched, the goal's cells are orphans
                     (set (-> st dead) (+ (-> st dead) span))
+                    ;; `:- initialization(main).' IS THE PROGRAM TOO (5.4.0),
+                    ;; which a thread's store reads the file without: through
+                    ;; 5.3.1 a script so begun whose main started a thread began
+                    ;; again in it, and that one's in the next, to the last slot
+                    (if (and (== (-> st isolated) 1)
+                             (and (coco-tag-is ATOM (nth goal (-> m heap)))
+                                  (== 0 (strcmp (coco_atom_name m (coco_name_of m goal)) "main"))))
+                        (block (set (-> m heap_len) back) continue))
                     ;; A `main' GOAL IS NAMED IN ITS REPORT, `user:main', as
                     ;; swipl names it (3.1.0): written now, before it runs
                     ;; and collects, and as it was asked

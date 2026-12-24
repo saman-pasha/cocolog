@@ -1968,6 +1968,15 @@ a session must keep:
   step given back (`steps` one less, so it keeps its number and counts one
   inference) and its Call port, printed already, not printed twice (`tskip`,
   `coco_trace_call`).
+- **WHAT A PROGRAM'S FILES LOAD THE KNOWLEDGE BASE SAYS** (5.4.0, test/reconsult.pl's `used`): a
+  file consulted into one declares `$own:$use:NAME`/0 for each library, or PATH for each module file of
+  the program's, that it loads and that not every process has (`lb_use_name` before the load, `lb_use_said`
+  after it; `lb_base`), so the name goes wherever the `$own:` names go and is taken back
+  with them; `coco_own_learn` sets `usedue`, and `lb_autoload` reads them at a store's first call that
+  nothing defines (`lb_use_due`). autoload/1,2 leave a name there too, whether or not it is found (`lb_autoload_file`),
+  but in a `noexp` text. **A new road that loads for a program's file calls the two around its load**
+  (use_module/1,2's, a directive's and `'$lf_file'/2`'s do), and one that takes a spec goes
+  through `lb_unqualified`.
 - **No load while a green world runs** (the hook's 3, `coco_tbl_any`): its tasks
   share one store, which a load mutes. Such a call is the unknown procedure it
   was, and sets no 2048, so a later call asks again. Through 4.7.1 no load while
@@ -2331,9 +2340,9 @@ a session must keep:
     `coco_cont_kind`, or a continuation carries a height of a choice stack that is
     gone; a machine with a table being filled gives nothing to a split
     (`coco_split_find`).
-  - **A store that is not the program's drops `initialization(G, main)`**
-    (`isolated` 1: a thread's, run_isolated/2's); libcocolog's is `isolated` 2 and
-    runs it. Through 5.0.0 a `-s` program's main ran again in every thread.
+  - **A store that is not the program's drops `initialization(G, main)`**, and since
+    5.4.0 `initialization(main)` (`isolated` 1: a thread's, run_isolated/2's); libcocolog's is
+    `isolated` 2 and runs it. Through 5.0.0 a `-s` program's main ran again in every thread.
 * **An attributed variable is the first argument of a compound `'$att'(V, Atts)`** (5.2.0; the
   section of lib/term-walk.cicili, `coco_att_settle` in lib/solve-loop.cicili,
   lib/builtins-attv.cicili, library/attvar.pl; test/attvar.pl, test/files/attvar.pl, clpfd.pl):

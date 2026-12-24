@@ -334,6 +334,9 @@ flow_mode(use_module, 2, ['+', '+'], det).
 flow_mode(consult, 1, ['+'], det).
 flow_mode(load_files, 2, ['+', '+'], det).
 flow_mode('$lf_file', 2, ['+', '+'], det).
+%% autoload/1,2's file, left for the first call that nothing defines (5.4.0)
+flow_mode(autoload, 1, ['+'], det).
+flow_mode(autoload, 2, ['+', '+'], det).
 flow_mode('$lf_say', 1, ['+'], det).
 flow_mode('$lf_source', 2, ['+', '-'], semidet).
 flow_mode(prewarm, 1, ['+'], det).

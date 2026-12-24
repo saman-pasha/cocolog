@@ -41,7 +41,7 @@ main :-
     twice(D, F), survives(D, F), edited(D, F), two_spellings(D, F),
     a_librarys_clauses(D), own_names(D), dropped(D), strings(D),
     abolished(D), rules_emptied(D), rules_read_on(D), listed(D), as_a_goal(D), loaded_once(D), when_changed(D), reports(D),
-    module_reread(D), muted_read(D), asks_the_base(D), over_the_wire(F), own_over_the_wire(D),
+    module_reread(D), muted_read(D), asks_the_base(D), used(D), over_the_wire(F), own_over_the_wire(D),
     shl(['rm -rf ', D]),
     checks_done.
 
@@ -801,6 +801,91 @@ over_the_wire(F) :-
     ;   format("     (skipped: no Zigurat server at ~w:~w -- the wire half not run)~n", [Host, Port])
     ).
 
+%% ---- the libraries a program's files load (5.4.0) -------------------------------------------
+%%
+%% A file consulted into a knowledge base leaves its clauses there and nothing of the libraries
+%% it loads, which each process reads for itself. The knowledge base says which they are, and a
+%% process reads them at its first call that nothing defines: through 5.3.1 that call was an
+%% unknown procedure, whose cure was a use_module/1 in the goal.
+used(D) :-
+    section('the libraries that a program''s files load, in the next process'),
+    sh_join(['--embed ', D, '/used'], E),
+    used_rounds(E, D, embedded),
+    %% and with the knowledge base wherever it goes
+    cocolog(C),
+    sh_join([C, ' ', E, ' dump ', D, '/used.dump > /dev/null 2>&1 && ', C, ' --embed ', D, '/used2 restore ', D, '/used.dump > /dev/null 2>&1'], Carry),
+    sh_exit(Carry, _),
+    sh_join(['--embed ', D, '/used2'], E2),
+    used_answer(E2, 'jp(T)', 'T', G), check('a dump restored: the same', G, answer([1,2])),
+    used_roads(D), used_modules(D).
+
+%% every way a file may load one, autoload/1,2 among them, which read nothing before a call does
+used_roads(D) :-
+    forall(( nth1(N, [ 'use_module(library(json), [json_parse/2])', 'use_module(user:library(json))', 'use_module(library(''json.pl''))',
+                       'ensure_loaded([library(json)])', 'load_files(library(json), [])', 'load_files(library(json), [if(not_loaded)])',
+                       'consult(library(json))', '[library(json)]', 'autoload(library(json))', 'autoload(library(json), [json_parse/2])',
+                       'initialization(use_module(library(json)))', '(true, use_module(library(json)))' ], R) ),
+           used_road(D, N, R)).
+
+used_road(D, N, R) :-
+    atomic_list_concat([D, '/road', N, '.pl'], F), sh_join([':- ', R, '.'], L),
+    fixture(F, [ L, 'jp(T) :- json_parse(''[1, 2]'', T).' ]),
+    atomic_list_concat(['--embed ', D, '/road', N], E),
+    sh_join([E, ' run ', F, ' true'], W), cocolog_out(W, Said), used_answer(E, 'jp(T)', 'T', G), check(R, Said-G, []-answer([1,2])).
+
+%% a module file of the program's own is read from where it was, one that it autoloads too; a file
+%% consulted is in the knowledge base and is read by nobody again
+used_modules(D) :-
+    sh_join(['mkdir -p ', D, '/um'], Mk), sh_exit(Mk, _),
+    atom_concat(D, '/um/helper.pl', H),
+    fixture(H, [':- module(helper, [help/1]).', ':- write(user_error, reading_helper), nl(user_error).', 'help(helped).']),
+    atom_concat(D, '/um/lazy.pl', Z), fixture(Z, [':- module(lazy, [lazy/1]).', 'lazy(read).']),
+    atom_concat(D, '/um/plain.pl', P), fixture(P, [':- write(user_error, reading_plain), nl(user_error).', 'plain(1).']),
+    atom_concat(D, '/um/main.pl', M),
+    fixture(M, [ ':- use_module(helper).', ':- autoload(lazy).', ':- consult(plain).',
+                 'go(X, Y, Z) :- plain(Z), help(X), lazy(Y).', 'far(X) :- plain(X).' ]),
+    sh_join(['--embed ', D, '/umkb'], E),
+    sh_join([E, ' run ', M, ' true'], W), cocolog_out(W, _),
+    sh_join([E, ' query "go(X, Y, Z), write(answer(X-Y-Z)), nl" 2>&1 | grep -v "^ \\|answer(s)"'], Q1), cocolog_out(Q1, C1), atom_codes(O1, C1),
+    check('a program''s own module file, where a call wants it', O1, 'reading_helper\nanswer(helped-read-1)\n'),
+    sh_join([E, ' query "far(X), write(answer(X)), nl" 2>&1 | grep -v "^ \\|answer(s)"'], Q2), cocolog_out(Q2, C2), atom_codes(O2, C2),
+    check('...and not before', O2, 'answer(1)\n'),
+    %% ...one that somebody consults as well is in the knowledge base, and is not read beside it
+    sh_join(['--embed ', D, '/umkb2'], E2),
+    sh_join([E2, ' run ', M, ' true'], W2), cocolog_out(W2, _), sh_join([E2, ' run ', H, ' true'], W3), cocolog_out(W3, _),
+    used_answer(E2, 'lazy(_), findall(X, help(X), L)', 'L', G2), check('one that is consulted as well answers once', G2, answer([helped])),
+    sh_join(['rm ', H], Rm), sh_exit(Rm, _),
+    used_answer(E, 'catch(go(_, _, _), error(Er, _), true)', 'Er', G3),
+    check('a file that has gone: the call''s own error', G3, answer(existence_error(procedure, help/1))).
+
+used_rounds(E, D, Says) :-
+    atom_concat(D, '/used.pl', F),
+    fixture(F, [ ':- use_module(library(json)).', ':- use_module(library(lists)).', ':- use_module([library(text)]).',
+                 'jp(T) :- json_parse(''[1, 2]'', T).', 'first(A) :- re_first("b+", "abbc", M), atom_codes(A, M).',
+                 'none :- nothing_defines_this(1).' ]),
+    sh_join([E, ' run ', F, ' true'], W), cocolog_out(W, _),
+    used_answer(E, 'jp(T)', 'T', G1), sh_join([Says, ': one of clauses'], S1), check(S1, G1, answer([1,2])),
+    used_answer(E, 'first(A)', 'A', G2), sh_join([Says, ': one that is an object, named in a list'], S2), check(S2, G2, answer(bb)),
+    used_answer(E, 'catch(none, error(Er, _), true), jp(T), first(A)', 'Er-T-A', G3), sh_join([Says, ': what nothing defines is unknown still'], S3),
+    check(S3, G3, answer(existence_error(procedure, nothing_defines_this/1)-[1,2]-bb)),
+    used_answer(E, 'findall(N/A, ( current_predicate(N/A), member(N, [jp, first, none]) ), L0), msort(L0, L), findall(N, ( current_predicate(N/0), sub_atom(N, _, _, _, use) ), U)', 'L-U', G4),
+    sh_join([Says, ': no predicate of the program''s'], S4), check(S4, G4, answer([first/1,jp/1,none/0]-[])),
+    %% the names are of what the files load, not of what a process has as it starts
+    sh_join([E, ' list 2>&1 | grep -c "use:" || true'], L), cocolog(C), shl_atom([C, ' ', L], N), sh_join([Says, ': nor in `cocolog list'''], S5), check(S5, N, '0').
+
+used_answer(E, Goal, Var, Got) :-
+    sh_join([E, ' query "', Goal, ', write(answer(', Var, ')), nl"'], Q), cocolog_answer(Q, Got).
+
+%% over HTTP the names come with the first answer
+used_over_http(_, _, Host) :-
+    ( getenv('ZEYTUN_PORT', Z) -> true ; Z = 2190 ),
+    sh_join(['curl -s -o /dev/null -m 10 --noproxy ''*'' http://', Host, ':', Z, '/cocolog/kb.zt?kb=reconsult_own'], Probe),
+    (   sh_exit(Probe, 0)
+    ->  sh_join(['--host ', Host, ' --http ', Z, ' --timeout 60 --kb reconsult_own'], H),
+        used_answer(H, 'jp(T), first(A)', 'T-A', G), check('http: both', G, answer([1,2]-bb))
+    ;   format("     (skipped: no Zeytun at ~w:~w, or no curl)~n", [Host, Z])
+    ).
+
 %% the program's own names, what a file drops and the strings, over the wire
 own_over_the_wire(D) :-
     section('own names, dropped predicates and strings over the wire, when a server answers'),
@@ -815,6 +900,7 @@ own_over_the_wire(D) :-
         sh_exit(Forget, _), own_rounds(E, D, wire),
         sh_exit(Forget, _), drop_rounds(E, D, wire),
         sh_exit(Forget, _), str_rounds(E, D, wire),
+        sh_exit(Forget, _), used_rounds(E, D, wire), used_over_http(E, D, Host),
         sh_exit(Forget, _)
     ;   format("     (skipped: no Zigurat server at ~w:~w -- the wire half not run)~n", [Host, Port])
     ).

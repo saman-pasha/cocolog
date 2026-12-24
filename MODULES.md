@@ -73,11 +73,16 @@ and `ensure_loaded/1` is the same act.
 
 What loading means, honestly: a library loads **into this process**,
 exactly as in SWI. Its clauses are muted — they belong to the library,
-not to the knowledge base — so a second process on the same database
-does not see them unless it, too, says use_module. A program that wants
-clauses shared across processes consults them into the knowledge base;
-the two are different acts and stay so, and `test/library.pl` proves
-the difference across processes.
+not to the knowledge base. What a file consulted into a knowledge base
+loads, a library or a module file of the program's own, the knowledge base
+keeps by NAME (5.4.0): a second process on it reads the library, or the
+file where it was, for itself, at its first call that nothing defines.
+A library that a goal loads, or a file run by `-s`, is this process's alone.
+A program that wants the clauses themselves shared across processes
+consults them into the knowledge base; the two are different acts and
+stay so, and `test/library.pl` and `test/reconsult.pl` prove the
+difference across processes. `autoload/1,2` are swipl's (5.4.0): the file
+is read at the first call that nothing defines.
 
 **`consult/1`, `load_files/2` and `[File]` are the other act, as goals**
 (2.13.0, SWI's; through 2.12 none of them existed). The file is consulted

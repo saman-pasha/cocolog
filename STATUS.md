@@ -28633,6 +28633,42 @@ promoted, and that stops the old primary. One that does not answer stops the com
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
 
+## What a program's files load, in the next process, and autoload/1,2 (5.4.0)
+
+`cocolog --kb main run prog.pl` leaves the program's clauses in the knowledge base. A second process that consulted nothing
+could run them, but for what they call of a library that the file named: `:- use_module(library(json))` was read by the
+first process alone, and `json_parse/2` was an unknown procedure in the second, unless its goal said `use_module/1` too.
+The same held of a module file of the program's own.
+
+**THE KNOWLEDGE BASE SAYS WHAT THEY ARE**, a library by its name and a file by its path, and a process reads them at its first
+call that nothing defines, once. A program that needs none of them pays nothing for them. It is so under all three arrangements,
+for a suspended query and a pool's workers, in a copy, after a dump and its restore, and on a standby. A file that is not
+there on another machine leaves the call unknown, as before, and one that somebody consulted is in the knowledge base and is not
+read beside it. Nothing of the server's changes: the name stands with the names a program took from a library, `$own:$use:json`,
+which every reader of the knowledge base knew how to carry (`make schema` is not needed). A knowledge base written by an
+older cocolog says none until its files are consulted once more.
+
+**AUTOLOAD/1,2 LOAD SOMETHING.** `:- autoload(library(json))` was taken and loaded nothing, in the first process too, so that a program
+written for swipl met an unknown procedure at the call; as goals the two were unknown themselves. The file is read now at the first call
+that nothing defines, as swipl's, whatever the arrangement, and what swipl refuses of their arguments is refused in its words.
+And a load takes a module's name on its file: `use_module(user:library(json))` said the file did not exist.
+
+**A SCRIPT THAT BEGINS BY `:- initialization(main).`** and is run by `-s` began again in every thread that its main started, and in
+those that thread started, to the last of 512 slots: a thread's store reads the file for its clauses, and 5.1.0 had left out
+`initialization(G, main)` alone.
+
+HOW (lib/library.cicili). `lb_use_said` declares the name once a directive, or a directive's goal, of a file being consulted has
+loaded it as a module (`lb_use_name` finds what the spec names as the loader does), unless every process has that library as it
+starts. `coco_own_learn` meets the name with the others and notes that some are due; so do autoload/1,2. `lb_autoload`, asked of
+a call that nothing defines and no module of cocolog's holds, reads them and has the call made again (`lb_use_due`). A path past a
+row's 255 characters is the process's own.
+
+CHECKED. test/files/autoload_directive.pl, by both systems, byte for byte. test/reconsult.pl's section `used`: a library of clauses and a
+compiled one named in a list, in an embedded store, after a dump and its restore, over the wire and over HTTP; twelve ways a file may
+load one; a module file of the program's own, one that it autoloads, and one that has gone; what nothing defines is unknown still; and neither
+current_predicate/1 nor `cocolog list` shows the name. test/library.pl: a goal of autoload/1, a call that failed before it, a green
+world, and a script with threads. The untraced engine: naive reverse, queens and lookup within 0.003 % of 5.3.1; a start 0.1 % more.
+
 ## What a review of 5.2.0 and 5.3.0 found (5.3.1)
 
 Four independent readings of the two releases, each with swipl 9.0.4 beside it. What they found is corrected here; what is
@@ -28683,6 +28719,9 @@ store.
 CHECKED. Eleven new cases in test/files, by both systems, byte for byte. test/attvar.pl freezes three queries at every 7, 23 and 97
 inferences, each turn a process that has loaded nothing. test/cyclic.pl, test/tabling.pl, test/serialize.pl and test/stream.pl have a
 section or a check for each of the rest. The untraced engine: naive reverse -0.15 %, queens and lookup +0.003 %; a start 0.26 % more.
+
+The full suite on it, with a server up, 58 minutes: 85 lines, 77 green, none red, and 8 skipped for a library this box has not
+(tensors, the three torch cases, tensorflow, ray, numpy, opencv).
 
 ## The recorded database, JSON as dicts, how a text is read, and what crosses as text (5.3.0)
 

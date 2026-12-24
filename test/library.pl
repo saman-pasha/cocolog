@@ -43,9 +43,35 @@ main :-
     scratch(D),
     registered, from_the_path(D), held_store(D), keeps_builtins(D), joins_library(D), lends_ops(D), errors(D), includes(D),
     nested_loads(D), shared_object(D), across_processes(D),
-    always_present, still_answers, expansions(D), module_names(D), first_calls(D),
+    always_present, still_answers, expansions(D), module_names(D), first_calls(D), autoloads(D),
     shl(['rm -rf ', D]),
     checks_done.
+
+%% AUTOLOAD/1,2 (5.4.0; lib/library.cicili, `lb_use_due'), what test/files/autoload_directive.pl has
+%% no swipl answer for: a goal of one with no file being read, a call that failed before the
+%% file was named, a script loaded as a module by -s and a thread of it, a green world, which
+%% loads nothing, and a file that is not there. The script begins by `:- initialization(main).' and
+%% then by -s, two mains and a thread of each: through 5.3.1 each thread ran main again, to the last slot.
+autoloads(D) :-
+    section('autoload/1,2 name a file for the first call that nothing defines'),
+    atom_concat(D, '/al_mod.pl', M),
+    fixture(M, [':- module(al_mod, [al/1]).', ':- write(reading), nl.', 'al(1).']),
+    atom_concat(D, '/al.pl', F),
+    fixture(F, [ 'q(G) :- catch(( G -> R = yes ; R = no ), error(R, _), true), print(R), nl.',
+                 't_late :- q(al(_)), autoload(al_mod), write(named), nl, q(al(1)), q(al(2)).',
+                 't_none :- autoload(no_file_of_the_name), autoload(library(no_library_of_the_name)), q(al(_)).',
+                 't_green :- autoload(al_mod), async_run(( go(q(al(1)), T), await(T, _) )), q(al(1)).' ]),
+    atom_concat(D, '/al_s.pl', S),
+    fixture(S, [ ':- autoload(al_mod, [al/1]).', ':- initialization(main).',
+                 'main :- write(main), nl, al(X), print(X), nl, thread_create(( al(Y), print(thread(Y)), nl ), Id), thread_join(Id, _).' ]),
+    sh_join(['cd ', D, ' && '], Cd), cocolog(C),
+    al_run([Cd, C, ' --local run ', F, ' t_late 2>&1'], 'existence_error(procedure,al/1)\nnamed\nreading\nyes\nno', 'a goal of one, and a call that failed before it'),
+    al_run([Cd, C, ' --local run ', F, ' t_none 2>&1'], 'existence_error(procedure,al/1)', 'a file that is not there'),
+    al_run([Cd, C, ' --local run ', F, ' t_green 2>&1'], 'existence_error(procedure,al/1)\nreading\nyes', 'a green world loads nothing'),
+    al_run([Cd, C, ' --local -s ', S, ' 2>&1 | sort | uniq -c | tr -s \' \''], ' 2 1\n 2 main\n 3 reading\n 2 thread(1)',
+           'a script loaded by -s, and its threads, which run no initialization(main)').
+
+al_run(Parts, Want, Label) :- sh_join(Parts, Cmd), shell(Cmd, Got, _), check(Label, Got, Want).
 
 %% A CALL OF A NAME ONE OF COCOLOG'S MODULES HOLDS LOADS THAT MODULE
 %% (3.66.0, swipl's autoloader; lib/library.cicili, `lb_autoload'). What

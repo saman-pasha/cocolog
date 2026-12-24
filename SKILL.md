@@ -163,6 +163,9 @@ rows a port trips on most.
 - `:- use_module(library(json)).` loads a tier-2 library (§4). **Tier 1 is
   always there**: a `use_module` for it does nothing, and cocolint says so
   (T1). Keep one only in a file swipl also runs.
+- What a file consulted into a knowledge base loads, a library or a module file
+  of the program's, the next process over it reads for itself at its first call
+  that nothing defines (5.4.0); so does `autoload/1,2`, in any arrangement.
 - `consult/1`, `[File]`, `ensure_loaded/1`, `load_files/2` and `:- include/1`
   are swipl's. A relative name is looked for beside the loading file first,
   then in the working directory, with `.pl` added.

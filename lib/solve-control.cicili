@@ -4251,7 +4251,8 @@
         (let ((coco_store * st . #'(-> e st)) (coco_pred * p . nil) (int r . 0))
           (if (or (== coco_autoload_hook nil) (>= pi (-> st npreds))) (return 0))
           (set p (aof (coco-pred-at (-> st predp) pi)))
-          (if (or (!= (bitand (-> p pattrs) 2048) 0) (not (-> p loaded))
+          ;; asked once, and again where a file named one to load since (5.4.0)
+          (if (or (and (!= (bitand (-> p pattrs) 2048) 0) (not (-> st usedue))) (not (-> p loaded))
                   (-> p dynamic) (-> p declared) (> (coco_pred_live p) 0))
               (return 0))
           ;; A CALL THAT FOUND NOTHING IS NO FIRST CALL (5.1.0, `pattrs' 128): a

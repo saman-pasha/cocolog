@@ -1978,7 +1978,10 @@
     ;; took (5.3.1, `coco_sys_library'). Appended
     (member size_t *  syspi)
     (member size_t    nsyspi)
-    (member size_t    syspicap))
+    (member size_t    syspicap)
+    ;; the knowledge base says which libraries its program's files load (5.4.0,
+    ;; `$own:$use:NAME'/0), and this store has not read them. Appended
+    (member int       usedue))
 
   ;; (`with-load-paused')
   (decl) (func coco_load_pause ((coco_store * st)) (out coco_store *))
@@ -2437,9 +2440,11 @@
   ;;; program's definition of the name is gone, else PI itself
   (decl) (func coco_pred_meant ((coco_store * st) (coco_machine * m) (size_t pi)) (out size_t))
   ;;; and whether NAME is one a knowledge base holds for cocolog alone
-  ;;; (4.0.0): `$own:NAME' a name the program took, `$defs:HASH' what a file
+  ;;; (4.0.0): `$own:NAME' a name the program took -- `$own:$use:NAME' a library
+  ;;; its files load (5.4.0) --, `$defs:HASH' what a file
   ;;; defined -- no predicate of the program's to list or to name
   (decl) (func coco_kb_private ((const char * name)) (out int))
+  (decl) (func coco_file_consulted ((coco_store * st) (coco_machine * m) (const char * full)) (out int))
   ;;; and the predicate a library's declaration of PI is for: PI, or the
   ;;; kept one where the program defines the name (4.0.0)
   (decl) (func coco_lib_decl ((coco_store * st) (coco_machine * m) (size_t pi) (int shares)) (out size_t))
