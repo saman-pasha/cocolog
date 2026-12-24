@@ -507,6 +507,71 @@ through 3.64.3 a green task in any of them held every write in the world.
 `coco-mod-args` binds arguments by position and is sugar for the `let` of
 `coco_m_arg` calls that every predicate starts with.
 
+## cocolog in a C program
+
+The other way round (4.9.0): a C or C++ program that holds cocolog, as swipl's
+`libswipl` and `SWI-Prolog.h` are used.
+
+```sh
+make lib      # ./libcocolog.so (.dylib on a Mac) and ./libcocolog.a
+cc -I/path/to/cocolog/client mine.c -L/path/to/cocolog -lcocolog -Wl,-rpath,/path/to/cocolog
+```
+
+```c
+#include <cocolog.h>
+char err[512];
+cocolog *c = cocolog_open(NULL, err, sizeof err);          /* NULL: err says why */
+cocolog_consult_text(c, "p(1). p(two).", "mine", NULL);
+cocolog_query *q = cocolog_query_open(c, "p(X)");
+while (cocolog_next(q, 0) == COCOLOG_YES) {
+  char *x = cocolog_value(q, "X");  puts(x);  cocolog_free(x);
+}
+cocolog_query_close(q);
+cocolog_close(c);
+```
+
+`client/cocolog.h` is the whole surface, each call with its line. The interpreter's
+own names stay inside: the library shows the header's and a loadable module's
+(`coco_m_*`), so a program may have a `usage()` of its own. What to know:
+
+* **An engine is a machine, its program and one search at a time.** A process may
+  open as many as it likes, on as many threads. An engine is in one call at a time:
+  a second one, from another thread or from inside a predicate, answers
+  `COCOLOG_MISUSE`, and so does a program read while a search is under way.
+* **An answer a call.** `cocolog_next` computes one answer and stops there.
+  `cocolog_last` says that nothing is left to try. With a number of inferences it
+  stops after that many with `COCOLOG_MORE`, and the next call goes on from there:
+  the answers and `cocolog_inferences` are those of one run.
+* **A search is a text when you want it to be.** `cocolog_freeze` writes the search
+  down, and `cocolog_thaw` goes on from it in another engine, process or day. Over a
+  knowledge base the program is there already; over none, consult it again first.
+* **The process is yours.** `halt/0,1` ends the search, or the file being read, and
+  answers `COCOLOG_HALT` with `cocolog_halt_status`; no at_halt/1 goal runs for it.
+  The program's locale stays as it is, and cocolog reads and writes 1.5 as 1.5
+  whatever it says.
+* **A knowledge base is the process's**: `store` (an embedded store's directory), or
+  `kb`, `host` and `port` (a server's), in the options of the first engine opened, and
+  the same for each one after. An engine over one belongs to the thread that opened
+  it. Nothing is kept until `cocolog_commit`; a commit that another session's change
+  came before answers `COCOLOG_ERROR`: roll back, and make the turn again.
+* **A C function is a predicate** after `cocolog_register("name", arity, fn, data)`,
+  for every engine of the process, the ones open already too. It reads its arguments
+  and answers with the functions below, declared in the header, and may call no
+  engine.
+* **Where the libraries are.** `library/` and `lib/swipl/` are looked for beside the
+  library's own file, then where `COCOLOG_LIBRARY` says; `options.library` names
+  another place. Without them the open is refused and says so. The working directory
+  is never asked.
+* **The archive** (`libcocolog.a`) carries the interpreter alone. Link the program
+  with clang++ (or `-lstdc++`), `-rdynamic` where a goal loads a module's object, and
+  what the binary's own link has: `-lssl -lcrypto -lm -lpthread -ldl`, and ZiguratIP's
+  `-lCore -lStreamIO` unless it was built with `EMBED=0`.
+
+`COCOLOG_MEMORY` is the end of an engine: only `cocolog_close` may follow. A search
+past the stack's limit is an ordinary error, and the engine goes on.
+`test/libcocolog.c` is a program that does each of these, and
+`cocolog -s test/libcocolog.pl` runs it over both libraries.
+
 ## What a module cannot do
 
 * **Define an operator.** The reader's table is fixed at build time. This is a

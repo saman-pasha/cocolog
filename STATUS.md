@@ -5,8 +5,8 @@ again rather than to look finished.
 
 ## Done and tested
 
-`make test` ends `red: 0` over **81 case lines** — seven `.cicili` binaries
-and seventy-four Prolog scripts, each line with its seconds. The database
+`make test` ends `red: 0` over **82 case lines** — seven `.cicili` binaries
+and seventy-five Prolog scripts, each line with its seconds. The database
 suites **skip** rather than fail when there is no server, because "no server
 here" and "the backend is wrong" are different findings, so **count the
 SKIPs**: `red: 0` is printed over a run where nothing happened just as
@@ -28630,6 +28630,47 @@ promoted, and that stops the old primary. One that does not answer stops the com
 
 CHECKED. test/standby.pl, 235 checks, 72 of them new, in six sections. zigurat-tls, tls, httpd-tls and curl
 over the client's TLS.
+
+## cocolog in a C program: libcocolog and cocolog.h (4.9.0)
+
+**A C OR C++ PROGRAM HOLDS COCOLOG** (the owner's ask of 2026-11-29). `make lib` links the objects the binary is
+linked from as `libcocolog.so` (`.dylib` on a Mac) and `libcocolog.a`, and `client/cocolog.h` is the whole surface:
+open an engine, read a program from text or a file, ask a goal and take its answers one a call, stop after so many
+inferences and go on, write a search down and go on with it in another process, commit and roll back, and C
+functions as predicates. MODULES.md, "cocolog in a C program", is the guide.
+
+What a program that is not cocolog's asked of the interpreter:
+
+- **Its process is not the interpreter's to end.** A `halt/0` in a file being read ended the process, whoever had
+  asked for the file. In a library it goes out as the ball that ends the read, which no catch/3 takes, and the call
+  answers `COCOLOG_HALT` with the status.
+- **Its locale is not "C".** A program in a German one wrote 1.5 as `1,5` and read `2.5` as 2. Each call puts its
+  thread in the C locale and back, and so does each thread a goal starts.
+- **Its working directory is anybody's**, so `./library` is not looked in.
+- **Its names are its own.** The library shows the header's 24 functions and a loadable module's, of some three
+  thousand names; a program with a `usage` and an `opts` of its own links both ways.
+
+**A STOP AND A RESUME IN PLACE GIVE ONE RUN'S ANSWERS.** Two notes in the source said that going on after "inference
+limit reached" restarts the clause. It does not: sixteen goals, over cuts, catch/3, findall/3, retract/1, cleanups and
+collections, stopped after every budget from 1 to 60 inferences, give the answers and the inference counts of one
+run, and thirteen of them do from their text in another engine at every stop.
+
+**A REPORT OF A TERM WHOSE TREE IS PAST COUNTING ENDS.** Found here. `l(X) :- l([X|X]).` makes a term of N cells that
+is written in 2^N parts. The stack limit stopped it as it should, and the backtrace then wrote the goal whole before it
+cut it to 240 characters: `cocolog run F "l(a)"` never ended, in every release. A text that is cut is written to a
+hundred thousand terms and ten thousand levels now (`coco_write_some`): 0.14 s, where it ran until it was killed.
+
+**A MAC BUILDS THE EMBEDDED STORE AGAIN** (the owner's report). `ce_parent_of`'s Mac part wanted a `;` from 4.4.0 on, so
+no Mac built 4.4.0 to 4.8.1. It is the second fault of its kind, after 3.70.0's getrlimit(2), and nothing here
+compiled those parts: `tools/cc/mac-parts.sh` reads them now, in what the build emitted, over stand-ins for the Mac's
+headers, in 2 s, and the lint case runs it.
+
+Not there: a predicate in C that gives several answers, a term handed in without being text, two knowledge bases in
+one process, and a test on a Mac (NOTDONE.md).
+
+CHECKED. test/libcocolog.pl (new) over test/libcocolog.c: 33 checks over both libraries, 200 files loaded by three
+engines on three threads at once among them. test/errors.pl's `a report of a term ...`, red on 4.8.1. The untraced
+engine runs 4.8.1's instructions (`tools/flow/zero.sh`), and a start 26 000 fewer of 39.4 million.
 
 ## A suspended call goes on where it stood, whoever has written since (4.8.1)
 

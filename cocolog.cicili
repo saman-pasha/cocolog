@@ -190,6 +190,14 @@
   (@endif)
   (include <zigurat.h>)
   (include <zeytun.h>)
+  ;; what a program that links cocolog is told of it, and what lib/host.cicili
+  ;; defines (4.9.0): the compiler holds the one to the other
+  (@define (code "COCOLOG_BUILD"))
+  (include <cocolog.h>)
+  (include <locale.h>)
+  (@ifdef (code "__APPLE__"))
+  (include <xlocale.h>)
+  (@endif)
 
   ;;; What the client is told about TLS, once, before the first fetch.
   ;;; `zt_tls_options' is a C struct in `client/zeytun.h' and Cicili needs
@@ -215,6 +223,7 @@
 
   (import "./lib/zigurat.cicili" :zg)
   (import "./lib/zeytun.cicili" :zt)
+  (import "./lib/cocolog-h.cicili")
   ;; sig_atomic_t, for the engine's halted cell and the signal library
   (include <signal.h>)
   ;; shell/2's child (3.70.0): posix_spawn(3), and the wait for it
@@ -264,6 +273,7 @@
   (import "./lib/zigurat-kb.cicili")
   (import "./lib/zigurat-mod.cicili")
   (import "./lib/zeytun-kb.cicili")
+  (import "./lib/host.cicili")
 
   (decl-term)   (impl-term) (impl-term-walk)
   (decl-syntax) (impl-syntax)
@@ -492,7 +502,7 @@
   ;;;
   ;;; NOTHING PARSES IT. `--version' prints it and the suite checks the
   ;;; SHAPE, never the number, so a bump is one line and not two.
-  (func coco_version_text () (out const char *) (return "4.8.1"))
+  (func coco_version_text () (out const char *) (return "4.9.0"))
 
   (func usage ()
         (fprintf stderr "cocolog %s -- a Prolog interpreter with its knowledge base in Zigurat\n\n"
@@ -6682,4 +6692,7 @@
 
           (if (!= db nil) (zg_close db))
           (return rc)))
+
+  ;; cocolog in another program, client/cocolog.h's (4.9.0)
+  (impl-host)
   )

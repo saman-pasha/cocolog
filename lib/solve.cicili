@@ -1302,8 +1302,8 @@
     ;; THE GREEN QUANTUM (2.8.0): GREENQ marks an engine a green
     ;; scheduler runs; at MAX_STEPS `coco_limit_go' stops it cleanly with
     ;; GSTOP set, the continuation flushed as a yield flushes it, and the
-    ;; scheduler resumes the task. NOT the inference-limit path: a direct
-    ;; resume after that one restarts the clause. Appended.
+    ;; scheduler resumes the task. (A stop at a limit of inferences is gone on
+    ;; with in place too: `cocolog_next', 4.9.0.) Appended.
     (member int         greenq)
     (member int         gstop)
 

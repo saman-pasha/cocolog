@@ -1374,7 +1374,16 @@
     (member int        lrun)
     ;; THE READS UNDER WAY, the innermost first (4.5.0, `coco_rdframe',
     ;; lib/kb.cicili). Appended.
-    (member void *     rdf))
+    (member void *     rdf)
+    ;; THE BALL THAT ENDED A LOAD IS A HALT (4.9.0, `lball'), LHALT_CODE its
+    ;; status, where cocolog is a library in another program, whose process no
+    ;; load ends (`coco_halt_load'). Appended.
+    (member int        lhalt)
+    (member int        lhalt_code)
+    ;; WHAT A WRITE WITH A BUDGET MAY STILL WRITE (4.9.0, in terms, 0 none):
+    ;; counted down where a depth limit is asked, WMAX 0 once it is out
+    ;; (`coco_write_some'). Appended.
+    (member size_t     wleft))
 
   ;;; A growable character buffer. The writer builds text in one, the state
   ;;; serialiser builds an encoded machine in one, and the Zigurat backends
@@ -2054,6 +2063,13 @@
   ;;; loaded no module while there was one; nothing asks it since, and the
   ;;; modules go on counting (it is the SDK's).
   (static) (var int coco_threads_live . 0)
+
+  ;;; ...AND WHAT EACH THREAD THAT cocolog STARTS DOES FIRST (4.9.0), nil but where it
+  ;;; is a library in another program (lib/host.cicili): the thread is given the C
+  ;;; locale, which the program's own threads may not be in
+  (static) (var func coco_thread_begin () (out void) . nil)
+  (func coco_thread_begin_install ((func f () (out void))) (set coco_thread_begin f))
+  (func coco_thread_begins () (if (!= coco_thread_begin nil) (coco_thread_begin)))
 
   (func coco_threads_count ((int by)) (out int)
         (return (code "__atomic_add_fetch(&coco_threads_live, by, __ATOMIC_SEQ_CST)")))

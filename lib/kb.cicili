@@ -3116,6 +3116,10 @@
   ;;; that threw is. The at_halt/1 hooks no halt ran run first, over the
   ;;; load's machine M (3.71.0, `coco_exit_install'). Never returns.
   (decl) (func coco_halt_load ((coco_store * st) (coco_machine * m) (int code) (int keep)))
+  (decl) (func coco_noexit_set ((int on)))
+  ;;; Whether a load ended on a halt that is not this process's end (4.9.0): 1, with
+  ;;; the status in CODE and the machine's word taken; 0 for none
+  (decl) (func coco_load_halted ((coco_store * st) (coco_machine * m) (int * code)) (out int))
 
   ;;; THE BACKTRACE OF THE ERROR JUST REPORTED (1.10.17): the machine's
   ;;; `bt', put on stderr after the message when SAY -- the run the message
@@ -3432,7 +3436,21 @@
   (func coco_reread_install ((func h ((coco_machine * m) (const char * file) (int end))))
         (set coco_reread_hook h))
 
+  ;;; ...BUT NOT THE PROCESS OF A PROGRAM THAT cocolog IS A LIBRARY IN (4.9.0): the
+  ;;; halt goes out as the ball that ends a load does, `'$halt'(CODE)' on the
+  ;;; machine (`lball') and LHALT set, and no catch/3 takes it: whoever would
+  ;;; throw the ball stops its engine as halt/1 does (`coco_load_halted')
+  (static) (var int coco_noexit . 0)
+  (func coco_noexit_set ((int on)) (set coco_noexit on))
+
   (func coco_halt_load ((coco_store * st) (coco_machine * m) (int code) (int keep))
+        (if coco_noexit
+            (let ((size_t c . #'(coco_store_put st m (coco_make1 m "$halt" (coco_new_int m (cast i64 code))))))
+              (set (-> m lball) (+ c 1))
+              (set (-> m lball_size) (- (-> st len) c))
+              (set (-> m lhalt) 1)
+              (set (-> m lhalt_code) code)
+              (return)))
         (if (!= coco_exit_hook nil) (coco_exit_hook st m code))
         ;; the program's output first: a failed commit says so on stderr
         (fflush nil)

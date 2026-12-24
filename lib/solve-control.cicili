@@ -2725,7 +2725,7 @@
   (func coco_bt_text ((coco_machine * m) (coco_strbuf * b) (size_t g))
         (let ((coco_strbuf tb) (size_t n . 0))
           (coco_sb_init (aof tb))
-          (coco_write_term m (aof tb) (coco_kept_shown m g) 1 0)
+          (coco_write_some m (aof tb) (coco_kept_shown m g) 1)
           (if (== ($ tb s) nil)
               (coco_sb_put b "?")
             (block
@@ -3197,7 +3197,7 @@
           (let ((coco_strbuf b)
                 (coco_store * rst . #'(cast (coco_store *) (-> e ball_st))))
             (coco_sb_init (aof b))
-            (coco_write_term m (aof b) (coco_store_read m rst cell) 1 0)
+            (coco_write_some m (aof b) (coco_store_read m rst cell) 1)
             (snprintf (-> e err) 512 "uncaught exception: %s"
                       (? (== ($ b s) nil) "?" ($ b s)))
             (coco_sb_free (aof b)))
@@ -3213,7 +3213,7 @@
   (func coco_err_say ((coco_machine * m) (size_t t) (char * out) (size_t len))
         (let ((coco_strbuf b))
           (coco_sb_init (aof b))
-          (coco_write_term m (aof b) t 1 0)
+          (coco_write_some m (aof b) t 1)
           (snprintf out len "%s" (? (== ($ b s) nil) "?" ($ b s)))
           (coco_sb_free (aof b))))
 
@@ -3224,7 +3224,7 @@
   (func coco_err_say_w ((coco_machine * m) (size_t t) (char * out) (size_t len))
         (let ((coco_strbuf b))
           (coco_sb_init (aof b))
-          (coco_write_term m (aof b) t 0 0)
+          (coco_write_some m (aof b) t 0)
           (snprintf out len "%s" (? (== ($ b s) nil) "?" ($ b s)))
           (coco_sb_free (aof b))))
 
@@ -3259,7 +3259,7 @@
                                                   (nth 0 a) (nth 1 a) (-> m double_quotes) out len)
                             (return)))))))
           (coco_sb_init (aof b))
-          (coco_write_term m (aof b) d 0 0)
+          (coco_write_some m (aof b) d 0)
           (snprintf out len "%s" (? (== ($ b s) nil) "?" ($ b s)))
           (coco_sb_free (aof b))))
 
@@ -3373,7 +3373,7 @@
                            (coco_sb_put b ")")
                            (return)))))
           (coco_sb_put b " (")
-          (coco_write_term m b w 0 0)
+          (coco_write_some m b w 0)
           (coco_sb_put b ")")))
 
   ;; whether P is `_/_' or `_:(_/_)', the shapes swipl's message reads an

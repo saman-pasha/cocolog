@@ -1656,6 +1656,7 @@
 
   (static)
   (func coco_g_worker_body ((void * arg)) (out void *)
+        (coco_thread_begins)
         (coco_g_worker_loop (cast (green_worker *) arg))
         ;; this thread holds the world's names no more: the process counts
         ;; the threads that do (`coco_tbl_live'), and a count left behind

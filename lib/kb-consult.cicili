@@ -3811,8 +3811,15 @@
   (func coco_load_ball_drop ((coco_store * st) (coco_machine * m))
         (if (== (-> m lball) 0) (return))
         (set (-> st dead) (+ (-> st dead) (-> m lball_size)))
+        (set (-> m lhalt) 0)
         (set (-> m lball) 0)
         (set (-> m lball_size) 0))
+
+  (func coco_load_halted ((coco_store * st) (coco_machine * m) (int * code)) (out int)
+        (if (not (-> m lhalt)) (return 0))
+        (set (cof code) (-> m lhalt_code))
+        (coco_load_ball_drop st m)
+        (return 1))
 
   ;;; a module's text read again is a file read again (`lb_reread'), and
   ;;; its first read places nothing
@@ -5106,6 +5113,8 @@
             (if vheld (coco_heap_root_pop m))
             (if pushed (coco_heap_root_pop m)))
           (if (or (== r 1) (== r 0)) (return r))
+          ;; a halt that is a library's host's to hear of (`coco_halt_load')
+          (if (== r -2) (return -2))
           (coco_load_message "ERROR" file line err)
           (coco_bt_say m 1)
           (set (nth 0 err) (cast char 0))
@@ -6654,6 +6663,8 @@
                       (set (-> m dgc) 0)
                       (if pushed (coco_heap_root_pop m))
                       (set (-> st muted) was))
+                    (if (-> m lhalt)
+                        (block (coco_sb_free (aof gtext)) (coco_inits_free (aof inits)) (return -1)))
                     ;; SWI'S TWO VOICES, measured: an `after_load' goal that
                     ;; fails is a Warning and the program carries on, while a
                     ;; `main' one that fails is an ERROR and the exit status
@@ -6715,7 +6726,9 @@
             ;; the run wrote is finished as the CLI finishes its own goal's:
             ;; committed when G proved or failed, rolled back when it threw.
             (if halt_after
-                (coco_halt_load st m halt_code (? (== halt_code 2) 0 1))))
+                (block (coco_halt_load st m halt_code (? (== halt_code 2) 0 1))
+                       (snprintf err errlen "halt(%d)" halt_code)
+                       (return -1))))
           (return n)))
 
   ;;; CLAUSE I OF PI TAKEN OUT, its cells SPAN long in the store: retract/1's

@@ -1,0 +1,602 @@
+;;;; cocolog -- a library in another program (4.9.0)
+;;;
+;;; WHAT client/cocolog.h SAYS, DONE. The composition root (cocolog.cicili) is the
+;;; one translation unit there is, and everything an engine needs is set up by it --
+;;; the modules, the libraries, the connection -- so this file is emitted at its end
+;;; and one object is linked two ways: with its main() as the command, and as
+;;; libcocolog, whose map (client/libcocolog.map) shows the header's names and a
+;;; module's, and nothing else.
+;;;
+;;; WHAT IS DIFFERENT IN A PROGRAM THAT IS NOT COCOLOG'S:
+;;;   - its process is not ours to end: a halt/0,1 in a file being read goes out as
+;;;     the ball that ends a load (`coco_noexit_set', lib/kb.cicili), and one in a
+;;;     goal stops that engine, as it always did;
+;;;   - its locale is not "C", and a float is written and read by printf and strtod:
+;;;     each call here puts the thread in the C locale and back (`host_enter'), and
+;;;     so does each thread an engine starts (`coco_thread_begin');
+;;;   - its working directory is anybody's: `./library' is no library of ours
+;;;     (`coco_library_home');
+;;;   - it may have opened us for itself alone (RTLD_LOCAL), and a module's object
+;;;     looks for coco_m_arg in what is global: we open ourselves so.
+(DEFPACKAGE :cocolog
+  (:USE :COMMON-LISP)
+  (:IMPORT-FROM :COMMON-LISP-USER "import" "generic" "cicili"))
+
+(IN-PACKAGE :cocolog)
+
+(generic impl-host
+  ()
+
+  (decl) (struct cocolog_query)
+
+  ;;; An engine: a machine and its program, over a connection of its own where there
+  ;;; is a knowledge base
+  (struct cocolog
+    (member coco_machine  m)
+    (member coco_store    st)
+    (member coco_zg       z)
+    (member zg_conn *     conn)
+    (member pthread_t     owner)
+    (member int           inside)      ;; a call is under way, set and asked at once
+    (member int           dead)        ;; refused memory: to be closed and no more
+    (member cocolog_query * q)
+    (member int           halt_code)
+    (member char *        ball)
+    (member char          err [4096]))
+
+  (struct cocolog_query
+    (member cocolog *     c)
+    (member coco_engine   e)
+    (member char **       names)
+    (member size_t *      cells)       ;; a root of the collector's
+    (member size_t        n)
+    (member int           held)        ;; ...once it is registered
+    (member int           ran)
+    (member int           answered)
+    (member int           done))       ;; 1 its answers are at an end, 2 it halted
+
+  ;;; ---- the process's --------------------------------------------------------
+
+  (static) (var pthread_mutex_t host_mx . PTHREAD_MUTEX_INITIALIZER)
+  (static) (var int host_ready . 0)
+  ;; the C locale, and what the thread was in before the call it is inside
+  (static) (var void * host_loc . nil)
+  (thread-local) (var void * host_was . nil)
+
+  ;;; A C FUNCTION AS A PREDICATE: a table of the process's that never moves, read
+  ;;; by whoever calls one while another is put in; the module `cocolog_host' over it
+  (struct host_fn
+    (member char *  name)
+    (member u32     arity)
+    (member cocolog_fn fn)
+    (member void *  data))
+  (static) (var host_fn host_fns [1024])
+  (static) (var size_t host_nfns . 0)
+
+  (static)
+  (func host_dispatch ((coco_engine * e) (const char * nm) (u32 ar) (size_t g) (int * found)) (out int)
+        (let ((size_t n . #'(code "__atomic_load_n(&host_nfns, __ATOMIC_ACQUIRE)")))
+          (for ((size_t i . 0)) (< i n) ((++ i))
+            (let ((host_fn * f . #'(aof (nth i host_fns))))
+              (if (and (== (-> f arity) ar) (== 0 (strcmp (-> f name) nm)))
+                  (let ((void * was . host_was) (int rc . 0))
+                    (set (cof found) 1)
+                    ;; in the program's own locale, where this thread is inside a
+                    ;; call of the program's
+                    (if (!= was nil) (uselocale was))
+                    (set rc (code "f->fn((cocolog_call *) e, g, f->data)"))
+                    (if (!= was nil) (uselocale host_loc))
+                    (return rc)))))
+          (set (cof found) 0)
+          (return 0)))
+
+  (static)
+  (func host_thread_begin () (if (!= host_loc nil) (uselocale host_loc)))
+
+  ;;; The directory this library's file is in, and the file global, for the objects
+  ;;; of the modules it loads. dladdr(3) is GNU's in <dlfcn.h>, so its shape is said
+  ;;; here where the header keeps it to itself
+  (static)
+  (func host_self ((char * out) (size_t cap))
+        (let ((char full [4096]) (size_t cut . 0))
+          (set (nth 0 out) (cast char 0))
+          (set (nth 0 full) (cast char 0))
+          (@ifdef (code "__APPLE__"))
+          (code "{ Dl_info d; if (dladdr((void *) host_self, &d) == 0 || d.dli_fname == NULL || realpath(d.dli_fname, full) == NULL) return; }")
+          (@else)
+          (code "{ typedef struct { const char *f; void *b; const char *s; void *a; } dl_shape; extern int dladdr(const void *, dl_shape *); dl_shape d; if (dladdr((void *) host_self, &d) == 0 || d.f == NULL || realpath(d.f, full) == NULL) return; }")
+          (@endif)
+          (dlopen full (code "RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL"))
+          (for ((size_t i . 0)) (!= (nth i full) (cast char 0)) ((++ i))
+            (if (== (nth i full) (cast char 47)) (set cut i)))
+          (set (nth cut full) (cast char 0))
+          (snprintf out cap "%s" full)))
+
+  ;;; ONCE A PROCESS, under the lock: the libraries found and the modules registered.
+  ;;; DIR is where the program says they are, or nil. 1, or 0 with ERR
+  (static)
+  (func host_start ((const char * dir) (char * err) (size_t errlen)) (out int)
+        (let ((char home [4096]) (size_t n0 . 0))
+          (if host_ready (return 1))
+          (host_self home (sizeof home))
+          (if (and (!= dir nil) (!= (nth 0 dir) (cast char 0)))
+              (if (not (coco_f_normalise dir home (sizeof home))) (snprintf home (sizeof home) "%s" dir)))
+          (coco_library_home home)
+          (if (== host_loc nil) (set host_loc (newlocale (code "LC_ALL_MASK") "C" nil)))
+          (if (== host_loc nil) (block (snprintf err errlen "%s" "out of memory") (return 0)))
+          (if (not (install_modules)) (block (snprintf err errlen "%s" "a compiled-in module would not register") (return 0)))
+          ;; what the command reads beside its binary is not optional in a program
+          ;; that never sees a warning: without it assoc, yall, print_message/2 and
+          ;; async are unknown procedures one by one
+          (if (or (== (coco_module_find "print_message") nil) (== (coco_module_find "assoc") nil))
+              (block (snprintf err errlen "cocolog's libraries, library/ and lib/swipl/, are not in %s: name their directory (options.library, or COCOLOG_LIBRARY)"
+                               (? (== (nth 0 home) (cast char 0)) "any place this process can name" home))
+                     (return 0)))
+          (set n0 (coco_module_count))
+          (if (not (coco_module_register "cocolog_host" host_dispatch nil nil))
+              (block (snprintf err errlen "%s" "out of memory") (return 0)))
+          (coco_module_set_foreign n0)
+          (coco_m_kb_install thread_kb_open thread_kb_close)
+          (coco_thread_begin_install host_thread_begin)
+          (coco_noexit_set 1)
+          (set host_ready 1)
+          (return 1)))
+
+  (func cocolog_register ((const char * name) (uint32_t arity) (cocolog_fn fn) (void * data)) (out int)
+        (let ((int rc . 0) (size_t i . 0))
+          (pthread_mutex_lock (aof host_mx))
+          (while (and (< i host_nfns) (or (!= ($ (nth i host_fns) arity) arity)
+                                          (!= 0 (strcmp ($ (nth i host_fns) name) name))))
+            (set i (+ i 1)))
+          (if (< i 1024)
+              (let ((char * own . #'(? (< i host_nfns) ($ (nth i host_fns) name) (strdup name))))
+                (if (!= own nil)
+                    (block
+                      (set ($ (nth i host_fns) name) own)
+                      (set ($ (nth i host_fns) arity) arity)
+                      (set ($ (nth i host_fns) data) data)
+                      (set ($ (nth i host_fns) fn) fn)
+                      (if (== i host_nfns) (code "__atomic_store_n(&host_nfns, i + 1, __ATOMIC_RELEASE)"))
+                      ;; a goal of the name that found no owner asks again
+                      (coco_extern_moved)
+                      (coco_claims_moved)
+                      (set rc 1)))))
+          (pthread_mutex_unlock (aof host_mx))
+          (return (? rc COCOLOG_YES COCOLOG_MEMORY))))
+
+  (func cocolog_version () (out const char *) (return (coco_version_text)))
+  (func cocolog_free ((void * text)) (free text))
+  (func cocolog_error ((const cocolog * c)) (out const char *) (return (-> c err)))
+  (func cocolog_error_term ((const cocolog * c)) (out char *)
+        (return (? (== (-> c ball) nil) nil (strdup (-> c ball)))))
+  (func cocolog_halt_status ((const cocolog * c)) (out int) (return (-> c halt_code)))
+
+  ;;; ---- a call begins and ends ------------------------------------------------
+
+  (static)
+  (func host_say ((cocolog * c) (int rc) (const char * what)) (out int)
+        (snprintf (-> c err) (sizeof (-> c err)) "%s" what)
+        (return rc))
+
+  ;;; 1; or what is wrong: the engine is to be closed, belongs to the thread that
+  ;;; opened its connection, or is in a call already -- whose error text stays its own
+  (static)
+  (func host_enter ((cocolog * c)) (out int)
+        (if (and (!= (-> c conn) nil) (not (pthread_equal (-> c owner) (pthread_self)))) (return COCOLOG_MISUSE))
+        (if (!= 0 (code "__atomic_exchange_n(&c->inside, 1, __ATOMIC_ACQUIRE)")) (return COCOLOG_MISUSE))
+        (if (-> c dead)
+            (block (code "__atomic_store_n(&c->inside, 0, __ATOMIC_RELEASE)") (return COCOLOG_MEMORY)))
+        (set host_was (uselocale host_loc))
+        (return 1))
+
+  (static)
+  (func host_leave ((cocolog * c) (int rc)) (out int)
+        (if ($ (-> c m) oom)
+            (block (set (-> c dead) 1)
+                   (set rc (host_say c COCOLOG_MEMORY "out of memory"))))
+        (uselocale host_was)
+        (set host_was nil)
+        (code "__atomic_store_n(&c->inside, 0, __ATOMIC_RELEASE)")
+        (return rc))
+
+  ;;; ---- an engine -------------------------------------------------------------
+
+  ;; whether A is what every engine of the process is over already, and B said
+  (static)
+  (func host_same ((const char * a) (const char * b)) (out int)
+        (if (or (== a nil) (== b nil)) (return (== a b)))
+        (return (== 0 (strcmp a b))))
+
+  ;;; THE KNOWLEDGE BASE IS THE PROCESS'S: a thread that a goal starts opens a
+  ;;; connection of its own by what `opts' says (`thread_kb_open'), and the store
+  ;;; in a process is one. 1, or 0 with ERR
+  (static)
+  (func host_arrange ((const cocolog_options * o) (char * err) (size_t errlen)) (out int)
+        (let ((int local . #'(and (and (== (-> o store) nil) (== (-> o kb) nil)) (and (== (-> o host) nil) (== (-> o port) nil))))
+              (const char * kb . #'(? (== (-> o kb) nil) "main" (-> o kb)))
+              (const char * host . #'(? (== (-> o host) nil) "127.0.0.1" (-> o host)))
+              (const char * port . #'(? (== (-> o port) nil) "2160" (-> o port))))
+          (if (== host_ready 2)
+              (if (or (!= local ($ opts local))
+                      (and (not local)
+                           (or (not (host_same (-> o store) ($ opts store)))
+                               (or (not (host_same kb ($ opts kb)))
+                                   (and (== (-> o store) nil)
+                                        (or (not (host_same host ($ opts host))) (not (host_same port ($ opts port)))))))))
+                  (block
+                    (snprintf err errlen "this process's engines are over %s%s%s, and a process has one knowledge base"
+                              (? ($ opts local) "none" (? (!= ($ opts store) nil) "the store in " "the server at "))
+                              (? ($ opts local) "" (? (!= ($ opts store) nil) ($ opts store) ($ opts host)))
+                              (? ($ opts local) "" (? (!= ($ opts store) nil) "" ", ")))
+                    (return 0))
+                (return 1)))
+          (set ($ opts local) local)
+          (set ($ opts kb) (strdup kb))
+          (set ($ opts host) (strdup host))
+          (set ($ opts port) (strdup port))
+          (if (!= (-> o store) nil) (set ($ opts store) (strdup (-> o store))))
+          (if (> (-> o timeout) 0) (set ($ opts timeout) (-> o timeout)))
+          (if (or (or (== ($ opts kb) nil) (== ($ opts host) nil))
+                  (or (== ($ opts port) nil) (and (!= (-> o store) nil) (== ($ opts store) nil))))
+              (block (snprintf err errlen "%s" "out of memory") (return 0)))
+          (return 1)))
+
+  ;; as `open_connection' opens the command's, with what is wrong in ERR
+  (static)
+  (func host_connect ((char * err) (size_t errlen)) (out zg_conn *)
+        (let ((zg_conn * c . nil))
+          (if (!= ($ opts store) nil) (return (zg_open_embed ($ opts store) err errlen)))
+          (set c (zg_open ($ opts host) ($ opts port) ($ opts timeout) err errlen))
+          (if (and (!= c nil) (not (coco_zg_probe c)))
+              (block (zg_close c)
+                     (set c (zg_open ($ opts host) ($ opts port) ($ opts timeout) err errlen))))
+          (return c)))
+
+  (func cocolog_open ((const cocolog_options * options) (char * err) (size_t errlen)) (out cocolog *)
+        (let ((cocolog_options o) (cocolog * c . nil) (char why [1024]) (int ok . 0))
+          (memset (aof o) 0 (sizeof o))
+          (snprintf why (sizeof why) "%s" "out of memory")
+          ;; a program compiled with a shorter one says nothing of what came since
+          (if (!= options nil)
+              (memcpy (aof o) options (? (< (-> options size) (sizeof o)) (-> options size) (sizeof o))))
+          (pthread_mutex_lock (aof host_mx))
+          (set ok (and (host_start ($ o library) why (sizeof why)) (host_arrange (aof o) why (sizeof why))))
+          (if ok (set c (cast (cocolog *) (calloc 1 (sizeof cocolog)))))
+          (if (!= c nil)
+              (if (not (coco_machine_init (aof (-> c m)))) (block (free c) (set c nil))))
+          (if (!= c nil)
+              (let ((void * was . #'(uselocale host_loc)))
+                (coco_store_init (aof (-> c st)))
+                ;; its halt is its own, and runs no hook of the process's
+                (set ($ (-> c st) isolated) 1)
+                (if (> ($ o stack_limit) 0) (set ($ (-> c m) slimit) (cast i64 ($ o stack_limit))))
+                (set (-> c owner) (pthread_self))
+                (if (not ($ opts local))
+                    (block
+                      (set (-> c conn) (host_connect why (sizeof why)))
+                      (if (== (-> c conn) nil)
+                          (block (coco_store_free (aof (-> c st)))
+                                 (coco_machine_free (aof (-> c m)))
+                                 (free c)
+                                 (set c nil))
+                        (block
+                          (coco_zg_attach (aof (-> c z)) (-> c conn) (aof (-> c m)) (aof (-> c st)) ($ opts kb))
+                          (gate_vacuum (aof (-> c st)))
+                          (coco_zg_batch (aof (-> c z)) 1)))))
+                (uselocale was)))
+          (if (!= c nil) (set host_ready 2))
+          (pthread_mutex_unlock (aof host_mx))
+          (if (and (!= err nil) (> errlen 0)) (snprintf err errlen "%s" (? (== c nil) why "")))
+          (return c)))
+
+  ;; Q's search given up, inside a call of its engine's
+  (static)
+  (func host_query_free ((cocolog_query * q))
+        (let ((cocolog * c . #'(-> q c)))
+          ;; what a cleanup of its still pending does is done, as a cut's
+          (if (and (-> q answered) (and (not (-> q done)) (not (-> c dead)))) (coco_engine_cut (aof (-> q e))))
+          (if (-> q held) (coco_heap_root_pop (aof (-> c m))))
+          (set ($ (-> c m) keep_eng) nil)
+          (coco_engine_free (aof (-> q e)))
+          (for ((size_t i . 0)) (< i (-> q n)) ((++ i)) (free (nth i (-> q names))))
+          (free (cast (void *) (-> q names)))
+          (free (-> q cells))
+          (free q)
+          (set (-> c q) nil)))
+
+  (func cocolog_query_close ((cocolog_query * q)) (out int)
+        (if (== q nil) (return COCOLOG_YES))
+        (let ((cocolog * c . #'(-> q c)) (int rc . #'(host_enter c)))
+          (if (== rc COCOLOG_MISUSE) (return rc))
+          (host_query_free q)
+          (if (== rc 1) (return (host_leave c COCOLOG_YES)))
+          (return COCOLOG_YES)))
+
+  (func cocolog_close ((cocolog * c)) (out int)
+        (if (== c nil) (return COCOLOG_YES))
+        (let ((int rc . #'(host_enter c)))
+          (if (== rc COCOLOG_MISUSE) (return rc))
+          (if (!= (-> c q) nil) (host_query_free (-> c q)))
+          (if (!= (-> c conn) nil)
+              (block (coco_zg_forget_dirty (aof (-> c z)))
+                     (coco_zg_batch (aof (-> c z)) 0)
+                     (zg_rollback (-> c conn))))
+          (coco_store_free (aof (-> c st)))
+          (coco_machine_free (aof (-> c m)))
+          (if (!= (-> c conn) nil) (zg_close (-> c conn)))
+          (if (== rc 1) (block (uselocale host_was) (set host_was nil)))
+          (free (-> c ball))
+          (free c)
+          (return COCOLOG_YES)))
+
+  ;;; ---- a program ---------------------------------------------------------------
+
+  (static)
+  (func host_consult ((cocolog * c) (const char * text) (int cls) (const char * name) (int again) (size_t * clauses)) (out int)
+        (let ((coco_machine * m . #'(aof (-> c m))) (coco_store * st . #'(aof (-> c st))) (int n . 0) (int code . 0))
+          (set (nth 0 (-> c err)) (cast char 0))
+          (if (!= clauses nil) (set (cof clauses) 0))
+          ;; a search that has begun has cells of its own that a directive's
+          ;; collection would not see: a program is read before it, or after
+          (if (!= (-> c q) nil)
+              (if ($ (cof (-> c q)) ran)
+                  (return (host_say c COCOLOG_MISUSE "a query is open: close it before a program is read"))))
+          (set (-> m dgc) (? (== (-> c q) nil) 1 0))
+          (set (-> m ldefs) 0)
+          (set (-> m lcls) cls)
+          (set n (coco_consult_again st m text name again (-> c err) (sizeof (-> c err))))
+          (set (-> m dgc) 0)
+          (if (coco_load_halted st m (aof code))
+              (block (set (-> c halt_code) code) (return COCOLOG_HALT)))
+          (coco_load_ball_drop st m)
+          (if (< n 0) (return COCOLOG_ERROR))
+          (if (!= clauses nil) (set (cof clauses) (cast size_t n)))
+          (return COCOLOG_YES)))
+
+  (func cocolog_consult_text ((cocolog * c) (const char * text) (const char * name) (size_t * clauses)) (out int)
+        (let ((int rc . #'(host_enter c)))
+          (if (!= rc 1) (return rc))
+          (return (host_leave c (host_consult c text 0 (? (== name nil) "text" name) 0 clauses)))))
+
+  (func cocolog_consult_file ((cocolog * c) (const char * path) (size_t * clauses)) (out int)
+        (let ((int rc . #'(host_enter c)) (int cls . 0) (int again . 0) (char * text . nil) (char shown [4096]))
+          (if (!= rc 1) (return rc))
+          (set text (coco_source_text path 0 (aof cls)))
+          (if (== text nil)
+              (block (snprintf (-> c err) (sizeof (-> c err)) "cannot read %s" path)
+                     (return (host_leave c COCOLOG_ERROR))))
+          (if (not (coco_f_normalise path shown (sizeof shown))) (snprintf shown (sizeof shown) "%s" path))
+          (set again (coco_library_note_load (aof (-> c st)) path))
+          (set rc (host_consult c text cls shown again clauses))
+          (coco_library_note_read (aof (-> c st)) path (!= ($ (-> c m) ldefs) 0))
+          (free text)
+          (return (host_leave c rc))))
+
+  ;; the turn given back, in the store and in the program's memory
+  (static)
+  (func host_undo ((cocolog * c)) (out int)
+        (coco_zg_forget_dirty (aof (-> c z)))
+        (coco_zg_batch (aof (-> c z)) 0)
+        (let ((int ok . #'(zg_renew (-> c conn))))
+          (if ok (coco_zg_rolled_back (aof (-> c z)))
+            (snprintf (-> c err) (sizeof (-> c err)) "rollback: %s" (zg_error (-> c conn))))
+          (coco_zg_batch (aof (-> c z)) 1)
+          (return ok)))
+
+  (func cocolog_commit ((cocolog * c)) (out int)
+        (let ((int rc . #'(host_enter c)))
+          (if (!= rc 1) (return rc))
+          (set (nth 0 (-> c err)) (cast char 0))
+          (if (!= (-> c conn) nil)
+              (if (and (coco_zg_batch (aof (-> c z)) 0) (zg_commit (-> c conn)))
+                  (block (coco_zg_committed (aof (-> c z))) (coco_zg_batch (aof (-> c z)) 1))
+                (block
+                  (snprintf (-> c err) (sizeof (-> c err)) "commit refused: %s"
+                            (? (!= (nth 0 ($ (-> c z) err)) (cast char 0)) ($ (-> c z) err) (zg_error (-> c conn))))
+                  (coco_zg_batch (aof (-> c z)) 1)
+                  (set rc COCOLOG_ERROR))))
+          (return (host_leave c rc))))
+
+  (func cocolog_rollback ((cocolog * c)) (out int)
+        (let ((int rc . #'(host_enter c)))
+          (if (!= rc 1) (return rc))
+          (set (nth 0 (-> c err)) (cast char 0))
+          (if (!= (-> c q) nil)
+              (return (host_leave c (host_say c COCOLOG_MISUSE "a query is open: close it before a rollback"))))
+          (if (!= (-> c conn) nil) (if (not (host_undo c)) (set rc COCOLOG_ERROR)))
+          (return (host_leave c rc))))
+
+  ;;; ---- a goal's search ----------------------------------------------------------
+
+  (static)
+  (func host_query_new ((cocolog * c) (size_t names)) (out cocolog_query *)
+        (let ((cocolog_query * q . #'(cast (cocolog_query *) (calloc 1 (sizeof cocolog_query)))))
+          (if (== q nil) (return nil))
+          (set (-> q c) c)
+          (set (-> q names) (cast (char **) (calloc (+ names 1) (sizeof (char *)))))
+          (set (-> q cells) (cast (size_t *) (calloc (+ names 1) (sizeof size_t))))
+          (if (or (== (-> q names) nil) (== (-> q cells) nil))
+              (block (free (cast (void *) (-> q names))) (free (-> q cells)) (free q) (return nil)))
+          (coco_engine_init (aof (-> q e)) (aof (-> c m)) (aof (-> c st)))
+          (set (-> c q) q)
+          (return q)))
+
+  ;; its variables' cells the collector's to move, and its open calls the store's to
+  ;; see between two answers
+  (static)
+  (func host_query_hold ((cocolog_query * q)) (out int)
+        (let ((coco_machine * m . #'(aof ($ (cof (-> q c)) m))))
+          (set (-> q held) (coco_heap_root_push m (aof (-> q cells)) (aof (-> q n))))
+          (set ($ (-> q e) gc) (-> q held))
+          (set (-> m keep_eng) (cast (void *) (aof (-> q e))))
+          (return (-> q held))))
+
+  (func cocolog_query_open ((cocolog * c) (const char * goal)) (out cocolog_query *)
+        (let ((coco_reader r) (size_t g . 0) (cocolog_query * q . nil) (coco_machine * m . #'(aof (-> c m))))
+          (if (!= (host_enter c) 1) (return nil))
+          (set (nth 0 (-> c err)) (cast char 0))
+          (if (!= (-> c q) nil)
+              (block (host_say c 0 "a query is open: an engine has one at a time") (host_leave c 0) (return nil)))
+          (coco_reader_init (aof r) m goal)
+          (if (not (coco_read_goal (aof r) (aof g)))
+              (host_say c 0 (? ($ r cshort) "the goal is too deep to read" ($ r err)))
+            (block
+              (set q (host_query_new c ($ r nvars)))
+              (if (!= q nil)
+                  (block
+                    (for ((size_t i . 0)) (< i ($ r nvars)) ((++ i))
+                      (if (!= (nth 0 (nth i ($ r var_names))) (cast char 95))
+                          (let ((char * nm . #'(strdup (nth i ($ r var_names)))))
+                            (if (== nm nil) (coco_oom m)
+                              (block (set (nth (-> q n) (-> q names)) nm)
+                                     (set (nth (-> q n) (-> q cells)) (nth i ($ r var_cells)))
+                                     (set (-> q n) (+ (-> q n) 1)))))))
+                    (coco_engine_ask (aof (-> q e)) g)
+                    (if (not (host_query_hold q)) (coco_oom m)))
+                (coco_oom m))))
+          (coco_reader_free (aof r))
+          (if (and (-> m oom) (!= q nil)) (block (set (-> q done) 1) (host_query_free q) (set q nil)))
+          (host_leave c 1)
+          (return q)))
+
+  ;; the term at cell T as text, the caller's; nil where there was no memory for all
+  ;; of it
+  (static)
+  (func host_text ((coco_machine * m) (size_t t) (int quoted)) (out char *)
+        (let ((coco_strbuf b) (size_t r0 . #'(coco_refusals)))
+          (coco_sb_init (aof b))
+          (coco_sb_putc (aof b) (cast char 32))
+          (coco_write_term m (aof b) t quoted 0)
+          (if (or (!= (coco_refusals) r0) (== ($ b s) nil)) (block (coco_sb_free (aof b)) (return nil)))
+          ;; (a space first, or an empty text is no buffer)
+          (memmove ($ b s) (+ ($ b s) 1) ($ b len))
+          (return ($ b s))))
+
+  (func cocolog_next ((cocolog_query * q) (uint64_t inferences)) (out int)
+        (let ((cocolog * c . #'(-> q c)) (coco_engine * e . #'(aof (-> q e))) (int rc . #'(host_enter c)))
+          (if (!= rc 1) (return rc))
+          (if (-> q done) (return (host_leave c (? (== (-> q done) 2) COCOLOG_HALT COCOLOG_NO))))
+          (set (nth 0 (-> c err)) (cast char 0))
+          (free (-> c ball)) (set (-> c ball) nil)
+          (set (-> q ran) 1)
+          ;; a limit in inferences, so that a search a builtin runs inside the goal
+          ;; is not cut short by it (a ceiling in steps alone would)
+          (set (-> e tcap) 0)
+          (set (-> e max_inf) (? (> inferences 0) (+ (- (-> e steps) (-> e frees)) inferences) 0))
+          (set (-> e max_steps) (? (> inferences 0) (+ (-> e steps) inferences) 0))
+          (set rc (coco_engine_next e))
+          (cond
+            ((== rc 1) (set (-> q answered) 1) (set rc COCOLOG_YES))
+            ((== (-> e halted) 1)
+             (set (-> q done) 2) (set (-> c halt_code) (-> e halt_code)) (set rc COCOLOG_HALT))
+            ((== rc 0) (set (-> q done) 1) (set rc COCOLOG_NO))
+            ;; stopped before a step that it counted and did not take
+            ((and (> inferences 0) (and (not (-> e has_ball)) (== 0 (strcmp (-> e err) "inference limit reached"))))
+             (set (-> e steps) (- (-> e steps) 1)) (set rc COCOLOG_MORE))
+            (#t
+             (set (-> q done) 1)
+             (if (not (coco_engine_error_text e (-> c err) (sizeof (-> c err))))
+                 (snprintf (-> c err) (sizeof (-> c err)) "%s" (-> e err)))
+             (if (-> e has_ball)
+                 (set (-> c ball) (host_text (aof (-> c m)) (coco_store_read (aof (-> c m)) (? (== (-> e ball_st) nil) (aof (-> c st)) (cast (coco_store *) (-> e ball_st))) (-> e ball_cell)) 1)))
+             (coco_bt_say (aof (-> c m)) 0)
+             (set rc COCOLOG_ERROR)))
+          (return (host_leave c rc))))
+
+  (func cocolog_last ((const cocolog_query * q)) (out int)
+        (return (or (-> q done) (== ($ (-> q e) nchoices) 0))))
+  (func cocolog_inferences ((const cocolog_query * q)) (out uint64_t)
+        (return (- ($ (-> q e) steps) ($ (-> q e) frees))))
+  (func cocolog_vars ((const cocolog_query * q)) (out size_t) (return (-> q n)))
+  (func cocolog_var ((const cocolog_query * q) (size_t i)) (out const char *)
+        (return (? (< i (-> q n)) (nth i (-> q names)) nil)))
+
+  (static)
+  (func host_value ((cocolog_query * q) (const char * var) (int quoted)) (out char *)
+        (let ((char * out . nil))
+          (if (!= (host_enter (-> q c)) 1) (return nil))
+          (for ((size_t i . 0)) (< i (-> q n)) ((++ i))
+            (if (== 0 (strcmp (nth i (-> q names)) var))
+                (block (set out (host_text (aof ($ (cof (-> q c)) m)) (nth i (-> q cells)) quoted)) break)))
+          (host_leave (-> q c) 1)
+          (return out)))
+
+  (func cocolog_value ((cocolog_query * q) (const char * var)) (out char *) (return (host_value q var 1)))
+  (func cocolog_text ((cocolog_query * q) (const char * var)) (out char *) (return (host_value q var 0)))
+  (func cocolog_answer ((cocolog_query * q)) (out char *)
+        (let ((char * out . nil))
+          (if (!= (host_enter (-> q c)) 1) (return nil))
+          (set out (host_text (aof ($ (cof (-> q c)) m)) ($ (-> q e) query) 1))
+          (host_leave (-> q c) 1)
+          (return out)))
+
+  ;;; ---- the search as text ---------------------------------------------------------
+
+  ;;; `cocolog-query 1 N DONE', a line a variable, its cell and its name, and then the
+  ;;; machine (`coco_freeze'), whose heap is written word for word: a cell's index is
+  ;;; the same one when it is read back
+  (func cocolog_freeze ((cocolog_query * q)) (out char *)
+        (let ((cocolog * c . #'(-> q c)) (coco_strbuf b) (char t [96]) (int ok . 0))
+          (if (!= (host_enter c) 1) (return nil))
+          (set (nth 0 (-> c err)) (cast char 0))
+          (coco_sb_init (aof b))
+          (snprintf t (sizeof t) "cocolog-query 1 %llu %d\n" (cast ullong (-> q n)) (-> q done))
+          (coco_sb_put (aof b) t)
+          (for ((size_t i . 0)) (< i (-> q n)) ((++ i))
+            (snprintf t (sizeof t) "%llu " (cast ullong (nth i (-> q cells))))
+            (coco_sb_put (aof b) t)
+            (coco_sb_put (aof b) (nth i (-> q names)))
+            (coco_sb_putc (aof b) (cast char 10)))
+          (set ok (coco_freeze (aof (-> q e)) (aof b)))
+          (if (not ok) (block (coco_sb_free (aof b)) (host_say c 0 "out of memory")))
+          (host_leave c 1)
+          (return (? ok ($ b s) nil))))
+
+  (func cocolog_thaw ((cocolog * c) (const char * frozen)) (out cocolog_query *)
+        (let ((cocolog_query * q . nil) (ullong n . 0) (int done . 0) (const char * s . frozen)
+              (coco_machine * m . #'(aof (-> c m))) (coco_store * st . #'(aof (-> c st))) (int ok . 1))
+          (if (!= (host_enter c) 1) (return nil))
+          (set (nth 0 (-> c err)) (cast char 0))
+          (if (!= (-> c q) nil)
+              (block (host_say c 0 "a query is open: an engine has one at a time") (host_leave c 0) (return nil)))
+          (if (or (!= (sscanf s "cocolog-query 1 %llu %d" (aof n) (aof done)) 2) (> n (strlen s)))
+              (block (host_say c 0 "this is no query that cocolog_freeze wrote") (host_leave c 0) (return nil)))
+          (set q (host_query_new c (cast size_t n)))
+          (if (== q nil) (block (coco_oom m) (host_leave c 0) (return nil)))
+          (set s (strchr s 10))
+          (while (and ok (< (-> q n) (cast size_t n)))
+            (let ((char * end . nil) (const char * nl . nil))
+              (if (== s nil) (set ok 0)
+                (block
+                  (set (nth (-> q n) (-> q cells)) (cast size_t (strtoull (+ s 1) (aof end) 10)))
+                  (if (!= (nth 0 end) (cast char 32)) (set ok 0)
+                    (block
+                      (set nl (strchr end 10))
+                      (if (== nl nil) (set ok 0)
+                        (block
+                          (set (nth (-> q n) (-> q names)) (strndup (+ end 1) (cast size_t (- (- nl end) 1))))
+                          (if (== (nth (-> q n) (-> q names)) nil) (set ok 0))
+                          (set (-> q n) (+ (-> q n) 1))
+                          (set s nl)))))))))
+          (if (and ok (!= s nil))
+              (block
+                (set ok (coco_thaw (aof (-> q e)) m st (+ s 1)))
+                (if (not ok) (host_say c 0 ($ (-> q e) err))
+                  ;; the thaw emptied the store, and read what it could of the
+                  ;; knowledge base's: attached over that
+                  (if (!= (-> c conn) nil)
+                      (block (coco_zg_attach_again (aof (-> c z)) m st)
+                             (gate_vacuum st)
+                             (coco_zg_batch (aof (-> c z)) 1)))))
+            (host_say c 0 "this is no query that cocolog_freeze wrote"))
+          (for ((size_t i . 0)) (and ok (< i (-> q n))) ((++ i))
+            (if (>= (nth i (-> q cells)) (-> m heap_len))
+                (block (set ok 0) (host_say c 0 "this is no query that cocolog_freeze wrote"))))
+          (if ok (set ok (host_query_hold q)))
+          (if ok
+              (block (set (-> q done) done) (set (-> q answered) ($ (-> q e) resume)))
+            (block (set (-> q done) 1) (host_query_free q) (set q nil)))
+          (host_leave c 1)
+          (return q)))
+
+  ) ; impl-host

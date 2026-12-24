@@ -41,7 +41,8 @@
 # no plain install builds (libtorch, TensorFlow's C API, raylib and a screen,
 # NumPy, OpenCV). Allowed on the Macs besides: files and trace, which compare
 # with the reference swipl 9.0.4 -- Ubuntu 24.04's swi-prolog-nox is it, and no
-# Mac package is, so the Macs have no swipl at all and the comparison is Linux's.
+# Mac package is, so the Macs have no swipl at all and the comparison is Linux's;
+# and libcocolog, whose test program has not been tried on a Mac yet.
 #
 # Each case that is red, or skipped where it should not have been, is then run
 # again alone, because the runner keeps only five FAIL lines of a case and none
@@ -98,12 +99,12 @@ jobs:
             name: macOS 15 (Apple silicon), the suite with a server
             runner: macos-15
             install: install/install-macos.sh
-            allowed_skips: tensors torch-graph torch-grad torch-replay tensorflow ray numpy opencv files trace
+            allowed_skips: tensors torch-graph torch-grad torch-replay tensorflow ray numpy opencv files trace libcocolog
           - os: macos-intel
             name: macOS 26 (Intel), the suite with a server
             runner: macos-26-intel
             install: install/install-macos.sh
-            allowed_skips: tensors torch-graph torch-grad torch-replay tensorflow ray numpy opencv files trace
+            allowed_skips: tensors torch-graph torch-grad torch-replay tensorflow ray numpy opencv files trace libcocolog
     env:
       # Homebrew as the image has it: no update of every tap before an install
       HOMEBREW_NO_AUTO_UPDATE: 1

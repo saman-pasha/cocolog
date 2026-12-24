@@ -950,6 +950,26 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
     which waits for no turn, and kept only while the note is the one it was
     judged by. `cocolog reap [all]` clears what dead workers left. A test's
     live worker is a `work`: `step` claims nothing.
+* **cocolog is a library too** (4.9.0; lib/host.cicili, client/cocolog.h,
+  `make lib`, test/libcocolog.pl over test/libcocolog.c; MODULES.md's "cocolog in
+  a C program"). host.cicili is emitted at the end of cocolog.cicili, so one object
+  is linked as the command and as libcocolog. What a session must keep:
+  - **A call of the header begins with `host_enter` and ends with `host_leave`** (one
+    call at a time, the opener's thread over a knowledge base, the C locale, the
+    machine finished), and a new one goes into client/cocolog.h; the maps
+    (client/libcocolog.map, .exp) show `cocolog_*` and `coco_m_*` by themselves.
+  - **No load ends the process there**: a halt in one is `'$halt'(CODE)` on `lball`,
+    `lhalt` set (`coco_noexit`, `coco_halt_load`), taken by `coco_load_halted`. **A new
+    place that runs a goal of a load's asks for it as it asks for a ball**, or a halt
+    is lost there -- and never calls exit(3).
+  - **A new thread the engine starts calls `coco_thread_begins`** first, or its floats
+    are the program's locale's.
+  - What is looked for in the working directory is looked for by the command alone
+    (`lb_hosted`).
+* **A text that is cut is written by `coco_write_some`** (4.9.0): a hundred thousand
+  terms, ten thousand levels. N cells may be 2^N parts, and `coco_write_term` of a goal
+  that was to be cut to 240 characters never ended. **A new report that shows the
+  beginning of a term goes through it.**
 * **Raise the server detached**, with its libraries on the path:
 
   ```sh
@@ -971,8 +991,8 @@ together are refused. TLS takes `--cacert`, `--capath`, `--cert`, `--key`,
 the seven `test/*.cicili` binaries through Cicili with `--release` (term,
 syntax, solve, module, state, zigurat, shared; a build that links the
 engine takes about a hundred seconds on the Linux box, solve and its run
-105 s on 2.14.1) and runs the 74 `.pl` cases in `pl_names/1`
--- **81 lines**, each with its seconds. There is no `.sh` under `test/`.
+105 s on 2.14.1) and runs the 75 `.pl` cases in `pl_names/1`
+-- **82 lines**, each with its seconds. There is no `.sh` under `test/`.
 **A build has ten minutes** (`build_ceiling/1`), and a failed one names its
 exit status, 124 for that ceiling: on the prelude's two minutes a slow Intel
 Mac runner stopped the four that link the engine (run 40975575257), and the
@@ -1753,6 +1773,9 @@ much later.
   `1e-300` guard was `0.0`. A macro that computes a float as it expands
   computes a double -- `(sqrt 2.0)`, never `(sqrt 2)`, which prints `f0`.
 * **`break` and `continue` are bare symbols.** Use `bitand`, `bitor`, `xor`.
+* **A local named `self` is `pthread_self` to `sizeof`**: `(sizeof self)` came out
+  `sizeof(pthread_self)`, 1, with no word (4.9.0). `left`, `new` and `short` are
+  taken too. A size that reads wrong is worth a look at the emitted C.
 * **There is no character literal**: use the macros (`coco-ch-between`) or
   the code with a comment.
 * **`defer` is an attribute of a `let`/`var` binding**, not a statement.
@@ -6488,6 +6511,12 @@ than its cause:
   which removes that name under C++17. Were that back: copy the home config, add
   `-D_LIBCPP_ENABLE_CXX17_REMOVED_BINARY_FUNCTION` to `CPP_FLAGS`, run
   `ZIGURATIP_CONF=that-file make schema`.
+* **What stands under `@ifdef __APPLE__` is compiled by no build here**:
+  `sh tools/cc/mac-parts.sh` reads it in what the build emitted, over stand-ins
+  for the Mac's headers (2 s; the lint case runs it, 4.9.0). A name of Darwin's
+  that a new part uses goes into the stand-ins. **A `(code "...")` statement
+  there ends its own text**, in braces: Cicili adds the `;` in C, and did not in
+  embed.cpp, which stopped every Mac's build from 4.4.0 to 4.8.1.
 * **A raylib photograph is one frame behind**: draw a frame twice before a
   screenshot or a pixel read. **A sleeping screen opens no window**
   (`GLFW: Failed to determine Monitor`); `test/ray.pl` probes and SKIPs;
@@ -6523,6 +6552,7 @@ than its cause:
 | `lib/library.cicili` | `use_module`, the library path, directive goals |
 | `lib/builtins.cicili`, `builtins-format`, `builtins-time`, `builtins-db`, `lists`, `apply`, `files`, `dcg`, `state` | tier-1 modules (`files` has `get_time/1` and, since 3.8.0, `sleep/1`; builtins keeps its table and Prolog half first, format and character classes in `builtins-format`, the clock in `builtins-time` since 3.77.0, its dispatcher last in `builtins-db`) |
 | `lib/zigurat-kb.cicili`, `lib/zeytun-kb.cicili` | the binary-protocol and HTTP backends |
+| `lib/host.cicili`, `lib/cocolog-h.cicili`, `client/cocolog.h` | cocolog in a C program: the header's functions, its binding, and the header |
 | `lib/swipl/` | SWI's vendored libraries -- do not edit |
 | `client/` | pure C wire client; `client/tls.c` the one TLS unit |
 | `embed/` | the embedded store, part of the binary |

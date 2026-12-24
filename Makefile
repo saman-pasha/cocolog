@@ -122,7 +122,8 @@ ZT_TLS_LIBS    :=
 endif
 LIB_SOURCES    := $(wildcard lib/*.cicili)
 
-.PHONY: all client schema test clean check-cicili modules index dialect-check lint docker docker-save
+# `lib' is a directory too, the interpreter's sources, so the target must be phony
+.PHONY: all lib client schema test clean check-cicili modules index dialect-check lint docker docker-save
 
 all: client cocolog
 
@@ -132,9 +133,11 @@ all: client cocolog
 
 client: $(CLIENT_LIB)
 
+# -fPIC, as the interpreter's and the embedded store's objects are built: the
+# same ones go into libcocolog.
 $(BUILD)/%.o: client/%.c client/zigurat.h client/zeytun.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(ZT_TLS_CFLAGS) -Iclient -c $< -o $@
+	$(CC) $(CFLAGS) -fPIC $(ZT_TLS_CFLAGS) -Iclient -c $< -o $@
 
 $(CLIENT_LIB): $(CLIENT_OBJS)
 	$(AR) rcs $@ $(CLIENT_OBJS)
@@ -211,6 +214,42 @@ cocolog: check-cicili cocolog.cicili $(LIB_SOURCES) $(CLIENT_LIB) $(BUILD)/tls.o
 	  -rdynamic -ldl \
 	  $(BUILD)/tls.o -Lbuild -lcocologc $(ZT_TLS_LIBS) -lm -lpthread \
 	  $(EMBED_LIBS)
+
+# ---- cocolog in a C program (4.9.0) ------------------------------------------
+# THE SAME OBJECTS, linked as a library: client/cocolog.h is what it offers, and
+# what it shows (client/libcocolog.map) is that header's names and the functions a
+# loadable module calls. The rest -- three thousand names, `main' and `usage' among
+# them -- is its own, or a program's would take their place and its theirs. It
+# stands beside the binary because its libraries do: it looks for library/ and
+# lib/swipl/ in its own directory.
+#
+#   make lib        ./libcocolog.so (.dylib) and ./libcocolog.a
+#
+# The archive is one object with every other name made local, for a program that
+# is to hold cocolog itself: link it with -rdynamic, or a loadable module does not
+# find the functions it calls, and with the libraries in LIB_LINK.
+LIB_OBJS := .libs/cocolog.o $(EMBED_OBJ) $(BUILD)/tls.o $(CLIENT_OBJS)
+LIB_LINK := $(EMBED_LIBS) $(ZT_TLS_LIBS) -lm -lpthread -ldl
+ifeq ($(shell uname -s),Darwin)
+LIB_SO   := libcocolog.dylib
+LIB_SHOW := -dynamiclib -Wl,-exported_symbols_list,client/libcocolog.exp -Wl,-install_name,@rpath/libcocolog.dylib
+else
+LIB_SO   := libcocolog.so
+LIB_SHOW := -shared -Wl,--version-script=client/libcocolog.map -Wl,-soname,libcocolog.so
+endif
+
+# out of the objects `make' left, which it makes only where there are none: `cocolog'
+# is a target that is always made again
+lib:
+	@[ -f .libs/cocolog.o ] && [ -f $(BUILD)/tls.o ] || $(MAKE) cocolog
+	$(CXX) -O3 $(LIB_OBJS) -o $(LIB_SO) $(LIB_SHOW) $(LIB_LINK)
+ifeq ($(LIB_SO),libcocolog.so)
+	ld -r -o $(BUILD)/libcocolog.o $(LIB_OBJS)
+	objcopy --wildcard --keep-global-symbol='cocolog_*' --keep-global-symbol='coco_m_*' \
+	  --keep-global-symbol='coco_g_foreign_*' --keep-global-symbol=coco_module_register --keep-global-symbol=coco_child_env $(BUILD)/libcocolog.o
+	rm -f libcocolog.a
+	$(AR) rcs libcocolog.a $(BUILD)/libcocolog.o
+endif
 
 # ---- the loadable modules ---------------------------------------------------
 # EVERY ONE OF THESE USED TO BE IN THE BINARY, or on its critical path.
@@ -323,7 +362,7 @@ docker-save: docker
 	ls -l $(DIST)
 
 clean:
-	rm -rf $(BUILD) cocolog cocolog.c *.o *.lo .libs
+	rm -rf $(BUILD) cocolog cocolog.c *.o *.lo .libs libcocolog.so libcocolog.dylib libcocolog.a
 	rm -rf modules/torch/coco-torch.cpp modules/torch/*.o modules/torch/*.lo modules/torch/.libs \
 	  modules/tcp/tcp.c modules/tcp/sdk.cicili modules/curl/curl.c modules/curl/sdk.cicili \
   modules/ray/ray.c modules/ray/sdk.cicili \

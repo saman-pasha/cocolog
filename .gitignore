@@ -1,6 +1,8 @@
 # build output
 build/
 cocolog
+libcocolog.so
+libcocolog.dylib
 *.o
 *.o.tmp
 *.lo
@@ -13,6 +15,8 @@ test/*.c
 # ...but for the two C sources a case builds itself (test/prelude.pl, `shim/3')
 !test/refuse.c
 !test/cut.c
+# ...and the program test/libcocolog.pl builds over the library
+!test/libcocolog.c
 test/cocolog_*_test
 # test/run.sh keeps each case's build log next to it
 test/.*.build

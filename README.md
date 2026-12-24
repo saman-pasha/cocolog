@@ -328,13 +328,17 @@ make modules                           # the loadable modules this box can build
 ./cocolog -s tutorials/basics/01-facts-and-rules.pl
 ```
 
+`make lib` makes the same interpreter a library for a C or C++ program,
+`libcocolog.so` and `libcocolog.a` with `client/cocolog.h` (MODULES.md, "cocolog in
+a C program").
+
 `sudo sh install/install-linux.sh` installs from scratch on Linux; a Docker
 image and a macOS section are in the long tour. `make EMBED=0` builds the same
 binary without ZiguratIP.
 
 The suite is one cocolog script -- `make test` -- and it ends `red: 0` over
-**78 lines: seven Cicili test binaries (term, syntax, solve, module, state,
-zigurat, shared) and seventy-one Prolog cases**. Cases that need a server,
+**82 lines: seven Cicili test binaries (term, syntax, solve, module, state,
+zigurat, shared) and seventy-five Prolog cases**. Cases that need a server,
 a reference Prolog 9.0.4, raylib, libtensorflow or a CUDA toolkit say `SKIP`
 by name rather than failing, so read the lines and count the SKIPs, not only
 the verdict.

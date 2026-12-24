@@ -1,0 +1,12 @@
+/* what libcocolog.so shows: client/cocolog.h's names, and what a loadable module calls
+   (lib/sdk.cicili). libcocolog.exp is the same for a Mac */
+{
+  global:
+    cocolog_*;
+    coco_m_*;
+    coco_g_foreign_*;
+    coco_module_register;
+    coco_child_env;
+  local:
+    *;
+};

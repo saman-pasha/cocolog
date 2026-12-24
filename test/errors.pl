@@ -82,6 +82,7 @@ main :-
     qualified_guard_said,
     det_said,
     stack_limit_said,
+    shared_halves,
     portray_stops,
     file_no_ceiling,
     shell_signalled,
@@ -1569,6 +1570,31 @@ det_said :-
     shell(Cmd5, Out5, _),
     has('a determinism error that is no det one', 'Unknown error term: determinism_error(foo/0,semidet,fail,property)', Out5),
     shl(['rm -rf ', D]).
+
+%% ---- a term of shared halves in a report (4.9.0) ----------------------------
+%%
+%% N cells may stand for a tree of 2^N parts. A backtrace shows 240 characters of
+%% a goal and a message 500 of a culprit, and through 4.8.1 each was written whole
+%% before it was cut: the stack limit ended `l(X) :- l([X|X]).' and the report of
+%% it was never finished. swipl's prints a term of the backtrace to a depth.
+shared_halves :-
+    section('a report of a term whose tree is past counting ends'),
+    scratch(D),
+    cocolog(C),
+    atom_concat(D, '/half.pl', F),
+    fixture(F, [ 'l(X) :- l([X|X]).',
+                 't(0, a) :- !.', 't(N, f(X, X)) :- M is N - 1, t(M, X).',
+                 'u :- t(60, T), v(T, end).', 'v(_, _) :- atom_length(_, _).',
+                 'w :- X = g(X, Y), t(60, Y), v(X, end).',
+                 'x :- t(3, T), throw(T).', 'y :- t(17, T), atom_length(T, _).',
+                 'c :- X = f(X), v(X, end).', 'n :- numlist(1, 300, L), v(L, end).' ]),
+    forall(member(G-Say, [ 'l(a)'-'Stack limit (19.1Mb) exceeded', u-'v(f(f(', w-'@(v(S_1,end),[S_1=g(S_1,f(',
+                           x-'Unknown message: f(f(f(a,a),f(a,a)),f(f(a,a),f(a,a)))', y-'atom_length(f(f(f(',
+                           c-'@(v(S_1,end),[S_1=f(S_1)])', n-'v([1,2,3,4,5,6,7,8,9,10,', n-' ...' ]),
+           ( sh_join(['COCOLOG_STACK_LIMIT=20000000 ', C, ' --backtrace --local run ', F, ' "', G, '" 2>&1'], Cmd),
+             shell(Cmd, Out, Rc, 20000),
+             atomic_list_concat([G, ' ends'], Ends), check(Ends, Rc, 2),
+             has(Say, Say, Out) )).
 
 %% ---- a search the stack limit stops (3.32.0) -------------------------------
 %%

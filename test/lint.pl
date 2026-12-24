@@ -37,6 +37,9 @@
 %%   5. the whole tree lints clean, and the blocklist still matches what the
 %%      running store says
 %%
+%%   6. what the build emitted for a Mac alone compiles too, over stand-ins for
+%%      its headers (tools/cc/mac-parts.sh, 4.9.0)
+%%
 %% A FINDING IN 5 IS A LINTER BUG OR A DEFECT IN THE TREE, and neither is
 %% pinned: the corpus is every Prolog file the repository holds, and the
 %% findings it is held to are none. A form a file commits on purpose -- a
@@ -55,7 +58,7 @@
 main :-
     ( exists_file('tools/cocolint/lint.pl') -> true ; skip('no tools/cocolint') ),
     Agent = 'tools/cocolint',
-    the_card(Agent), the_verdicts(Agent), the_index(Agent),
+    the_card(Agent), the_verdicts(Agent), the_index(Agent), the_mac_parts,
     shl([ 'sh ', Agent, '/tool.sh build >/dev/null 2>&1 || echo BUILD-FAILED' ]),
     ( sh_exit('sh tools/cocolint/tool.sh build >/dev/null 2>&1', 0) -> true ; skip('blocklist would not build') ),
     ( sh_exit('sh tools/cocolint/tool.sh card --facts >/dev/null 2>&1', 0) -> true ; skip('traps.pl would not build') ),
@@ -65,6 +68,18 @@ main :-
     the_auto(Agent),
     the_findings(Agent),
     checks_done.
+
+%% A FAULT IN A PART THAT ONLY A MAC COMPILES is met by whoever builds there next, and
+%% three releases' worth of Macs met two (tools/cc/mac-parts.sh says which). On a Mac
+%% the build is the check.
+the_mac_parts :-
+    section('the parts that only a Mac compiles'),
+    sh_exit('case $(uname -s) in Darwin) exit 2;; esac; sh tools/cc/mac-parts.sh > /dev/null 2>&1', Rc),
+    (   Rc =:= 2
+    ->  format("   (skipped: a Mac, no clang, or nothing emitted -- make)~n", [])
+    ;   shell('sh tools/cc/mac-parts.sh 2>&1 | head -n 5', Said, _),
+        check('compile, over stand-ins for its headers', Rc-Said, 0-'')
+    ).
 
 %% ---- 1. the dialect card's citations -------------------------------------
 the_card(Agent) :-

@@ -4080,6 +4080,15 @@
   (static) (decl) (func coco_write_rec ((coco_machine * m) (coco_strbuf * b) (size_t t)
                                       (int mode) (int maxprec) (u32 depth)) (out int))
 
+  ;;; Whether DEPTH is past the limit a write has (1024 in its mode, WMAX). What a
+  ;;; write with a budget cuts, there or here, is the end of it: WMAX 0, so that
+  ;;; everything after is cut too (`coco_write_some').
+  (static)
+  (func coco_write_past ((coco_machine * m) (i64 depth)) (out int)
+        (if (< depth (-> m wmax)) (return 0))
+        (if (!= (-> m wleft) 0) (set (-> m wmax) 0))
+        (return 1))
+
   ;;; A CYCLE STOPS THE WRITE (1.10.18): WCYC set, and WDEEP 0, so that every
   ;;; compound still to be written answers at once -- `X = f(X, X)' would
   ;;; otherwise write both arguments of every level above the one it was
@@ -4384,7 +4393,7 @@
             (set t (coco_deref m (coco_arg m t 1)))
             (if (and (coco-tag-is ATOM (nth t (-> m heap))) (coco_is_nil m t))
                 (block (coco_sb_put b "[]") break))
-            (if (and cut (>= (+ (cast i64 depth) (+ (cast i64 k) 1)) (-> m wmax)))
+            (if (and cut (coco_write_past m (+ (cast i64 depth) (+ (cast i64 k) 1))))
                 (block (coco_sb_put b "...") break))
             (if (not (coco_is_cons m t))
                 (block (coco_write_rec m b t kids 999 (? cut (+ depth (+ k 1)) (+ depth 1)))
@@ -4422,7 +4431,7 @@
             (coco_write_rec m b (coco_arg m t 0) kids 999 (+ depth k))
             (set t (coco_deref m (coco_arg m t 1)))
             (if (and (coco-tag-is ATOM (nth t (-> m heap))) (coco_is_nil m t)) break)
-            (if (>= (+ (cast i64 depth) (+ (cast i64 k) 1)) (-> m wmax))
+            (if (coco_write_past m (+ (cast i64 depth) (+ (cast i64 k) 1)))
                 (return (coco_sb_put b "|...]")))
             (if (not (coco_is_cons m t))
                 (block (coco_sb_putc b (cast char (coco-ch "|")))
@@ -4958,8 +4967,12 @@
   (weak) (cold)
   (func coco_write_ask ((coco_machine * m) (coco_strbuf * b) (size_t t)
                         (int mode) (int maxprec) (u32 depth)) (out int)
-        (if (and (!= 0 (bitand mode 1024)) (>= (cast i64 depth) (-> m wmax)))
-            (return (coco_sb_put b "...")))
+        (if (!= 0 (bitand mode 1024))
+            (block
+              ;; a write with a budget (`coco_write_some'), a term less of it
+              (if (> (-> m wleft) 1) (set (-> m wleft) (- (-> m wleft) 1))
+                (if (== (-> m wleft) 1) (set (-> m wmax) 0)))
+              (if (coco_write_past m (cast i64 depth)) (return (coco_sb_put b "...")))))
         (if (== 0 (bitand mode 8192)) (return -1))
         (set t (coco_deref m t))
         ;; a write a goal stopped, or a cycle, writes no more
@@ -5256,6 +5269,39 @@
   (func coco_write_term ((coco_machine * m) (coco_strbuf * b) (size_t t)
                        (int quoted) (int ignore_ops)) (out int)
         (return (coco_write_top m b t (bitor (? quoted 1 0) (? ignore_ops 2 0)) 1)))
+
+  ;;; A TERM OF WHICH ONLY THE BEGINNING IS SHOWN (4.9.0): `coco_write_term''s
+  ;;; text up to a hundred thousand terms or ten thousand levels, and past the
+  ;;; first thing cut nothing but `...'. For a text that is itself cut -- a
+  ;;; backtrace's goal, a message's culprit -- whose term may be a tree of 2^N
+  ;;; parts though the heap holds N cells (`l(X) :- l([X|X]).'): through 4.8.1 the
+  ;;; stack limit stopped that goal and the report of it was never finished. It is
+  ;;; the depth limit's road (1024), which every other write passes by. A write
+  ;;; that ran out of C stack is made again to five hundred levels; a cyclic term
+  ;;; is written in its factors, as there.
+  (func coco_write_some ((coco_machine * m) (coco_strbuf * b) (size_t t)
+                         (int quoted)) (out int)
+        (let ((size_t from . #'(-> b len)) (int mode . #'(bitor (? quoted 1 0) 1024))
+              (int rc . 0) (int cut . 0))
+          (for ((int round . 0)) (< round 3) ((++ round))
+            (set (-> m wmax) (? (== round 1) 500 10000)) (set (-> m wleft) 100000)
+            (set (-> m wshort) 0) (set (-> m wcyc) 0) (set (-> m wdeep) 1024)
+            (coco_write_context m b)
+            (if (== round 2) (set rc (coco_write_cyclic m b t mode 1))
+              (set rc (coco_write_rec m b t mode 1200 0)))
+            (set cut (== (-> m wmax) 0))
+            ;; whole, or cut and no cycle, or the factors
+            (if (and (not (-> m wcyc)) (or (== round 2) (or (not cut) (!= 0 (coco_acyclic m t))))) break)
+            (if (and (-> m wcyc) (> round 0)) break)
+            (if (< round 2)
+                (block (set (-> b len) from)
+                       (if (!= (-> b s) nil) (set (nth from (-> b s)) (cast char 0)))
+                       ;; not for want of C stack: a cycle
+                       (if (not (-> m wcyc)) (set round 1)))))
+          (if (-> m wcyc) (set rc (coco_write_short_end m b from)))
+          (set (-> m wcyc) 0) (set (-> m wdeep) 1024) (set (-> m wshort) 0)
+          (set (-> m wmax) 0) (set (-> m wleft) 0)
+          (return rc)))
 
   ;;; A part of a clause a listing lays out, at MAXPREC: an acyclic term,
   ;;; which the listing factored first, so a stop is one for want of C

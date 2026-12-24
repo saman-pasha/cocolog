@@ -1,0 +1,35 @@
+;;;; What Cicili is to know of client/cocolog.h (4.9.0), whose C comes from there
+;;;;
+;;;; NOTHING HERE EMITS C, as in lib/zigurat.cicili: it says the shapes, so that
+;;;; lib/host.cicili can reach into them, and the target includes the header, which
+;;;; holds what that file defines to what a program that links cocolog is told.
+(DEFPACKAGE :cocolog-h
+  (:USE :COMMON-LISP)
+  (:IMPORT-FROM :COMMON-LISP-USER "import" "generic" "cicili"))
+
+(IN-PACKAGE :cocolog-h)
+
+(DEFMACRO init-macro ()
+  `($$$
+     (decl) (struct cocolog_options
+       (member size_t       size)
+       (member const char * library)
+       (member const char * store)
+       (member const char * kb)
+       (member const char * host)
+       (member const char * port)
+       (member int          timeout)
+       (member uint64_t     stack_limit))
+     (decl) (struct cocolog_call)
+     ;; the header's answers, named as lib/std/c names a #define
+     (typedef int COCOLOG_NO)
+     (typedef int COCOLOG_YES)
+     (typedef int COCOLOG_MORE)
+     (typedef int COCOLOG_HALT)
+     (typedef int COCOLOG_ERROR)
+     (typedef int COCOLOG_MEMORY)
+     (typedef int COCOLOG_MISUSE)
+     ;; <locale.h>'s two, which Cicili's std does not declare: a locale_t is a
+     ;; pointer on both systems
+     (decl) (func newlocale ((int mask) (const char * name) (void * base)) (out void *))
+     (decl) (func uselocale ((void * locale)) (out void *))))
